@@ -1,16 +1,20 @@
 /**
- * Живое окружение карты офиса: смена дня и ночи по местному времени, небо в окнах,
- * мигающие огоньки серверов, код на мониторах, пинги на карте мира, гирлянда и звёзды во дворе.
- * Рисуется в два canvas размером с карту поверх картинки, под персонажами.
+ * Живое окружение карты офиса. Смена дня и ночи — это готовые картинки карты в разное
+ * время суток (нарисованы в ChatGPT в той же геометрии), которые плавно проступают
+ * поверх ночной: один реальный час — одни сутки в офисе. Поверх них canvas с мелкими
+ * анимациями: огоньки серверов, код на мониторах, пинги на карте мира, гирлянда и звёзды.
  * Экраны оживают сильнее, когда в их зоне кто-то работает.
  */
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { MAP, type MapZone } from '../lib/office-map'
-import { STEAM_AT, analyzeScene, skyColor, sunAt, mix, type Scene } from '../lib/office-fx'
+import { OFFICE_DAY_MS, STEAM_AT, analyzeScene, officeHour, sunAt, type Scene } from '../lib/office-fx'
 
 const FRAME_MS = 125
 // В демо сутки проходят за две минуты, чтобы было видно смену дня и ночи.
 const DEMO_DAY_MS = 120_000
+// Картинки карты по времени суток: ночная — основа, остальные проступают поверх.
+const DAY_SRC = '/office/office-day.png'
+const DUSK_SRC = '/office/office-dusk.png'
 
 let sceneCache: Promise<Scene> | null = null
 function loadScene(): Promise<Scene> {
@@ -39,9 +43,7 @@ function rnd(a: number, b = 0, c = 0) {
 }
 
 function hourNow(demo: boolean) {
-  if (demo) return ((Date.now() % DEMO_DAY_MS) / DEMO_DAY_MS) * 24
-  const d = new Date()
-  return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600
+  return officeHour(Date.now(), demo ? DEMO_DAY_MS : OFFICE_DAY_MS)
 }
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -49,7 +51,6 @@ const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce
 const CODE = ['#8be9fd', '#ffb86c', '#c3e88d', '#ff79c6', '#e9e4ff']
 
 export const OfficeFx = memo(function OfficeFx({ busy, demo }: { busy: Partial<Record<MapZone, number>>; demo: boolean }) {
-  const still = useRef<HTMLCanvasElement>(null)
   const live = useRef<HTMLCanvasElement>(null)
   const [scene, setScene] = useState<Scene | null>(null)
   const [hour, setHour] = useState(() => hourNow(demo))
@@ -58,33 +59,13 @@ export const OfficeFx = memo(function OfficeFx({ busy, demo }: { busy: Partial<R
 
   useEffect(() => { loadScene().then(setScene).catch(() => {}) }, [])
 
-  // Час суток: раз в 20 с (в демо — чаще, там сутки за две минуты)
+  // Час в офисе: обновляем часто, а саму смену картинок сглаживает CSS-переход прозрачности
   useEffect(() => {
     setHour(hourNow(demo))
-    const timer = setInterval(() => setHour(hourNow(demo)), demo ? 500 : 20_000)
+    const timer = setInterval(() => setHour(hourNow(demo)), demo ? 250 : 5_000)
     return () => clearInterval(timer)
   }, [demo])
   const sun = sunAt(hour)
-
-  // Неподвижный слой: небо в окнах и над двором — перерисовывается со сменой времени суток
-  useEffect(() => {
-    const ctx = still.current?.getContext('2d')
-    if (!ctx || !scene) return
-    const img = ctx.createImageData(MAP.w, MAP.h)
-    const put = (x: number, y: number, rgb: number[], a = 255) => {
-      const i = (y * MAP.w + x) * 4
-      img.data[i] = rgb[0]; img.data[i + 1] = rgb[1]; img.data[i + 2] = rgb[2]; img.data[i + 3] = a
-    }
-    for (const g of scene.glass) {
-      const { rgb, k } = skyColor((g.pt[1] - 10) / 15, sun)
-      if (k > 0.02) put(g.pt[0], g.pt[1], mix(g.rgb, rgb, g.light ? Math.min(1, k * 1.1) : k))
-    }
-    for (const g of scene.sky) {
-      const { rgb, k } = skyColor(g.pt[1] / 12, sun)
-      if (k > 0.02) put(g.pt[0], g.pt[1], mix(g.rgb, rgb, k))
-    }
-    ctx.putImageData(img, 0, 0)
-  }, [scene, sun.day, sun.dusk])
 
   // Живой слой: ~8 кадров в секунду, пауза на скрытой вкладке
   useEffect(() => {
@@ -96,7 +77,9 @@ export const OfficeFx = memo(function OfficeFx({ busy, demo }: { busy: Partial<R
       if (document.hidden) return
       const f = frame++
       const b = busyRef.current
-      const night = sunAt(hourNow(demo)).night
+      const sun = sunAt(hourNow(demo))
+      const night = sun.night
+      const dark = Math.max(0, 1 - sun.day)
       ctx.clearRect(0, 0, MAP.w, MAP.h)
       const px = (x: number, y: number, color: string, alpha = 1) => {
         ctx.globalAlpha = alpha
@@ -191,10 +174,10 @@ export const OfficeFx = memo(function OfficeFx({ busy, demo }: { busy: Partial<R
       }
 
       // Двор: гирлянда переливается, ночью мерцают звёзды
-      scene.yardLights.forEach(([x, y], i) => {
+      if (dark > 0.3) scene.yardLights.forEach(([x, y], i) => {
         const glow = rnd(i, Math.floor((f + i) / 5))
-        if (glow > 0.7) px(x, y, '#fff6c8', 0.9)
-        else if (glow < 0.15) px(x, y, '#7a3d22', 0.6)
+        if (glow > 0.7) px(x, y, '#fff6c8', 0.9 * dark)
+        else if (glow < 0.15) px(x, y, '#7a3d22', 0.6 * dark)
       })
       if (night > 0.2) {
         scene.stars.forEach(([x, y], i) => {
@@ -203,7 +186,7 @@ export const OfficeFx = memo(function OfficeFx({ busy, demo }: { busy: Partial<R
         })
         // Огни города в окнах: ночью некоторые гаснут и загораются
         scene.glass.forEach((g, i) => {
-          if (g.light && rnd(i, Math.floor((f + i) / 40), 5) < 0.18) px(g.pt[0], g.pt[1], '#2a2050', night)
+          if (g.light && night > 0.6 && rnd(i, Math.floor((f + i) / 40), 5) < 0.18) px(g.pt[0], g.pt[1], '#2a2050', (night - 0.6) * 2.5)
         })
       }
       ctx.globalAlpha = 1
@@ -214,18 +197,11 @@ export const OfficeFx = memo(function OfficeFx({ busy, demo }: { busy: Partial<R
     return () => clearInterval(timer)
   }, [scene, demo])
 
-  const tint = {
-    '--day': sun.day.toFixed(3),
-    '--dusk': sun.dusk.toFixed(3),
-    '--night': sun.night.toFixed(3),
-  } as CSSProperties
+  const fade = { transitionDuration: demo ? '0.3s' : '6s' }
   return (
     <>
-      {/* Свет суток — прямо в карте (без обёртки), чтобы смешивание цветов действовало на картинку */}
-      <i className="office-light is-day" style={tint} />
-      <i className="office-light is-dusk" style={tint} />
-      <i className="office-light is-night" style={tint} />
-      <canvas ref={still} width={MAP.w} height={MAP.h} className="office-fx" />
+      <img src={DUSK_SRC} alt="" draggable={false} className="office-floor office-tod" style={{ ...fade, opacity: sun.dusk.toFixed(3) }} />
+      <img src={DAY_SRC} alt="" draggable={false} className="office-floor office-tod" style={{ ...fade, opacity: sun.day.toFixed(3) }} />
       <canvas ref={live} width={MAP.w} height={MAP.h} className="office-fx" />
     </>
   )

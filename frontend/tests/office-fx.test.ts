@@ -1,7 +1,7 @@
 // Свет суток на карте офиса. Запуск: node --test frontend/tests/office-fx.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { skyColor, sunAt } from '../src/lib/office-fx.ts'
+import { OFFICE_DAY_MS, officeHour, sunAt } from '../src/lib/office-fx.ts'
 
 test('полдень — день, без заката и ночи', () => {
   const s = sunAt(13)
@@ -24,7 +24,10 @@ test('рассвет и закат тёплые, переход плавный',
   }
 })
 
-test('ночью небо в окнах не трогаем, днём — почти полностью', () => {
-  assert.ok(skyColor(0.5, sunAt(2)).k < 0.02)
-  assert.ok(skyColor(0.5, sunAt(13)).k > 0.85)
+test('один реальный час — одни сутки в офисе', () => {
+  const start = 1_800_000_000_000 - (1_800_000_000_000 % OFFICE_DAY_MS) // начало реального часа
+  assert.equal(officeHour(start), 0)
+  assert.equal(officeHour(start + 30 * 60_000), 12)      // полчаса — полдень
+  assert.equal(officeHour(start + 2.5 * 60_000), 1)      // 2,5 минуты — офисный час
+  assert.equal(officeHour(start + OFFICE_DAY_MS), 0)     // через час всё сначала
 })

@@ -13,6 +13,14 @@ const smooth = (a: number, b: number, x: number) => {
 }
 const bell = (center: number, width: number, x: number) => Math.exp(-(((x - center) / width) ** 2))
 
+/** Сутки в офисе длятся один реальный час. */
+export const OFFICE_DAY_MS = 3_600_000
+
+/** Час в офисе (0–24) в момент now: от эпохи, поэтому одинаковый на всех устройствах. */
+export function officeHour(now: number, dayMs = OFFICE_DAY_MS) {
+  return ((now % dayMs) / dayMs) * 24
+}
+
 /**
  * Свет по часам (0–24, местное время): day — дневной свет 0…1, dusk — тёплый свет
  * рассвета и заката 0…1, night — глубокая ночь 0…1 (звёзды, огни города).
@@ -23,10 +31,6 @@ export function sunAt(hour: number) {
   const dusk = Math.max(bell(6.8, 1.1, h), bell(19.2, 1.3, h))
   const night = 1 - Math.max(day, smooth(4, 6.5, h) * (1 - smooth(19.5, 22.5, h)))
   return { day, dusk, night: Math.max(0, night) }
-}
-
-export function mix(a: Rgb, b: Rgb, k: number): Rgb {
-  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
 }
 
 function hsv([r, g, b]: Rgb): [number, number, number] {
@@ -109,13 +113,4 @@ export function analyzeScene(data: Uint8ClampedArray, w: number): Scene {
     terminal: pick(TERMINAL, (h, s, v) => h > 0.15 && h < 0.42 && s > 0.35 && v > 0.45),
     yardLights: pick(YARD_LIGHTS, (h, s, v) => (h < 0.14 || h > 0.95) && s > 0.3 && v > 0.85),
   }
-}
-
-/** Цвет неба на высоте t (0 — верх окна, 1 — низ) при данном свете. */
-export function skyColor(t: number, sun: { day: number; dusk: number }): { rgb: Rgb; k: number } {
-  const day = mix([96, 160, 236], [178, 216, 250], t)
-  const dusk = mix([116, 90, 178], [255, 150, 96], t)
-  const weight = sun.day + sun.dusk
-  const rgb = weight ? mix(day, dusk, sun.dusk / weight) : day
-  return { rgb, k: Math.min(0.9, sun.day * 0.9 + sun.dusk * 0.7) }
 }
