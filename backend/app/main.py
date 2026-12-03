@@ -36,6 +36,7 @@ from .delegation import Call as DelegationCall, Team as DelegationTeam
 from .hidden_projects import HiddenProjects
 from .runner import Conn, Manager
 from .terminal import TerminalAccess
+from .updater import UpdateError, Updater, build_id
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ hidden_projects = HiddenProjects(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
 browser = Browser(cfg)
 mgr.browser = browser
+updater = Updater(lambda msg: mgr.publish_all(msg), lambda: bool(mgr.running()))
 browser.agent_busy = lambda sid: bool((worker := mgr.workers.get(sid)) and (worker.busy or not worker.queue.empty()))
 # Claude and Codex of one shared chat use the chat's window; other sessions and job runs get their own.
 browser.lane_of = lambda sid: chat.sid if (chat := mgr.conversations.owners.get(sid)) else sid
@@ -124,7 +126,9 @@ async def lifespan(_: FastAPI):
     desktop.start()
     codex_tasks.start()
     asyncio.create_task(refresh_models())
+    update_checks = asyncio.create_task(updater.loop())
     yield
+    update_checks.cancel()
     await desktop.shutdown()
     await codex_tasks.shutdown()
     await mgr.shutdown()
@@ -176,7 +180,8 @@ class LoginIn(BaseModel):
 
 @app.get("/api/health")
 async def health() -> dict:
-    return {"ok": True}
+    # build — версия собранного интерфейса: открытая вкладка сравнивает её со своей и перезагружается.
+    return {"ok": True, "build": build_id()}
 
 @app.get("/api/auth/me")
 async def me(request: Request) -> dict:
@@ -228,6 +233,23 @@ async def logout(request: Request, response: Response) -> dict:
     terminal.logout(bearer_token(request))
     response.delete_cookie(auth.COOKIE_NAME, path="/")
     return {"ok": True}
+
+# --- обновление из GitHub ---
+@app.get("/api/update", dependencies=[Depends(require_auth)])
+async def update_status() -> dict:
+    return updater.public()
+
+@app.post("/api/update/check", dependencies=[Depends(require_auth)])
+async def update_check() -> dict:
+    return await updater.check(force=True)
+
+@app.post("/api/update/apply", dependencies=[Depends(require_auth)])
+async def update_apply() -> dict:
+    try:
+        await updater.apply()
+    except UpdateError as e:
+        raise HTTPException(409, str(e)) from None
+    return updater.public()
 
 # --- проекты и сессии ---
 @app.get("/api/meta", dependencies=[Depends(require_auth)])
@@ -1330,8 +1352,9 @@ async def ws(websocket: WebSocket) -> None:
     try:
         conn.queue.put_nowait({"type": "hello", "running": sorted(mgr.running()), "limits": mgr.limits_by,
                               "accountLogins": [job.public() for job in mgr.accounts.jobs.values()],
-                              "hiddenProjects": hidden_projects.public(),
+                              "hiddenProjects": hidden_projects.public(), "build": build_id(),
                               **mgr.accounts.public()})
+        conn.queue.put_nowait(updater.public())
         while True:
             data = await websocket.receive_json()
             try:

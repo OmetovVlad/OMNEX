@@ -1,4 +1,4 @@
-import { AlarmClock, ArchiveRestore, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Plus, Search, SquarePen, Store, SunMoon, Trash2, UsersRound, X } from 'lucide-react'
+import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Plus, Search, SquarePen, Store, SunMoon, Trash2, UsersRound, X } from 'lucide-react'
 import { isMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 import type { AgentNode, SessionInfo } from '../types'
@@ -15,6 +15,7 @@ import { useElementSize } from '../lib/use-element-size'
 import { openWindow } from '../lib/windows'
 import { plural, timeAgo } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
+import { openUpdate, useUpdate } from '../update'
 import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, listedSessions, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
 import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
 
@@ -43,6 +44,21 @@ function IconButton({ label, hotkey, onClick, children }: { label: string; hotke
     >
       {children}
     </button>
+  )
+}
+
+/** Значок в шапке, пока есть новая версия или идёт обновление. */
+function UpdateButton() {
+  const status = useUpdate((s) => s.status)
+  const working = status?.state === 'updating' || status?.state === 'restarting'
+  if (!status?.available && !working) return null
+  return (
+    <IconButton label={working ? 'Идёт обновление OMNEX' : 'Доступна новая версия OMNEX'} onClick={openUpdate}>
+      <span className="relative">
+        <ArrowUpCircle size={17} className={working ? 'animate-pulse text-accent' : 'text-accent'} />
+        {!working && <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface" />}
+      </span>
+    </IconButton>
   )
 }
 
@@ -138,6 +154,9 @@ function AccountMenu() {
   const current = accounts.find((a) => a.id === defaults[engine])
   const name = current ? accountLabel(current) : ENGINE_NAME[engine]
   const onlyMine = chatFilter === 'profile'
+  const update = useUpdate((s) => s.status)
+  const updateReady = !!update?.available
+  const updateHint = updateReady ? 'доступна новая версия' : update?.current.short ? `версия ${update.current.short}` : undefined
   const close = () => { setOpen(false); setShowRemoved(false) }
   const go = (fn: () => void) => () => { close(); fn() }
   return (
@@ -191,6 +210,8 @@ function AccountMenu() {
           <MenuLabel>Настройки</MenuLabel>
           <MenuItem icon={<UsersRound size={16} className="text-muted" />} label="Аккаунты" hint="вход, лимиты, статус" onClick={go(() => toggleAccounts(true))} />
           <MenuItem icon={<KeyRound size={16} className="text-muted" />} label="API-провайдеры" hint="tooken.club, OpenRouter и другие" onClick={go(() => toggleProviders(true))} />
+          <MenuItem icon={<ArrowUpCircle size={16} className="text-muted" />} label="Обновление OMNEX" hint={updateHint}
+            right={updateReady ? <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" /> : undefined} onClick={go(openUpdate)} />
           <button
             role="menuitemcheckbox"
             aria-checked={onlyMine}
@@ -506,6 +527,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                 <img src="/logo.png" alt="" width={22} height={22} className="size-[22px] shrink-0" draggable={false} />
                 <span className="truncate font-brand text-[13px] font-semibold tracking-[0.1em]">OMNEX</span>
               </a>
+              <UpdateButton />
               <IconButton label="Поиск чатов" hotkey="Ctrl+K" onClick={startSearch}><Search size={17} /></IconButton>
               <IconButton label="Новая сессия" hotkey="Alt+N или Ctrl+Shift+O" onClick={onNew}><SquarePen size={17} className="text-accent" /></IconButton>
             </>

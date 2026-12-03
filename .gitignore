@@ -11,6 +11,9 @@ screenshots/
 backend/.venv/
 node_modules/
 frontend/dist/
+frontend/dist-next/
+frontend/dist-old/
+backend/.update-pending.json
 __pycache__/
 *.pyc
 *.tsbuildinfo

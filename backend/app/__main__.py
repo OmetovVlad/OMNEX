@@ -3,7 +3,13 @@ import sys
 
 if sys.version_info < (3, 12):
     raise SystemExit(f"Нужен Python 3.12 или новее, сейчас {sys.version.split()[0]}")
-from logging.handlers import RotatingFileHandler
+
+# До импорта зависимостей: после обновления могут понадобиться новые Python-пакеты.
+from .updater import finish_pending  # noqa: E402
+
+finish_pending()
+
+from logging.handlers import RotatingFileHandler  # noqa: E402
 
 import uvicorn  # noqa: E402
 

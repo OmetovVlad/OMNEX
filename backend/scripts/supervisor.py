@@ -129,6 +129,8 @@ class Backend:
         if TEST:
             keys.discard("PORT")
         child_env = {k: v for k, v in os.environ.items() if k not in keys}
+        # После обновления из интерфейса бэкенд просто завершается — перезапуск делает супервизор.
+        child_env["OMNEX_SUPERVISED"] = "1"
         self.proc = subprocess.Popen([str(PY), "-m", "app"], cwd=ROOT, creationflags=NO_WINDOW, env=child_env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         log("бэкенд запущен, pid", self.proc.pid)
@@ -215,8 +217,8 @@ def serve_tunnel(kind: str) -> None:
     delay, started, last_check, fails = 5, 0.0, time.time(), 0
     while True:
         if not backend.alive():
-            log("бэкенд упал — перезапускаю")
-            time.sleep(2)
+            log("бэкенд остановлен (код %s) — перезапускаю" % backend.proc.returncode)
+            time.sleep(1)
             backend.start()
         if tunnel is None or tunnel.poll() is not None:
             if tunnel is not None:
@@ -244,10 +246,10 @@ def keep_backend(note: str) -> None:
     backend = Backend()
     backend.start()
     while True:
-        time.sleep(5)
+        time.sleep(2)
         if not backend.alive():
-            log("бэкенд упал — перезапускаю,", note)
-            time.sleep(2)
+            log(f"бэкенд остановлен (код {backend.proc.returncode}) — перезапускаю,", note)
+            time.sleep(1)
             backend.start()
 
 
