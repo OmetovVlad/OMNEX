@@ -26,8 +26,10 @@ from dotenv import dotenv_values
 log = logging.getLogger(__name__)
 CLI_ENGINES = ("claude", "codex")
 ENGINES = (*CLI_ENGINES, "api")  # api — сторонние API-провайдеры (providers.py)
-SYSTEM_DIR = {"claude": Path.home() / ".claude", "codex": Path.home() / ".codex"}
 HOME_VAR = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+DEFAULT_DIR = {e: Path.home() / f".{e}" for e in CLI_ENGINES}
+CONFIGURED_DIR = {e: Path(value).expanduser().resolve() for e, var in HOME_VAR.items() if (value := os.getenv(var))}
+SYSTEM_DIR = {**DEFAULT_DIR, **CONFIGURED_DIR}
 AUTH_VARS = {
     "claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"),
@@ -110,11 +112,10 @@ class Account:
         return Path(self.dir) if self.dir else SYSTEM_DIR[self.engine]
 
     def env(self) -> dict[str, str]:
-        if self.kind == "managed":
-            return {HOME_VAR[self.engine]: str(self.home)}
-        if self.kind == "token" and self.token:
-            return {"CLAUDE_CODE_OAUTH_TOKEN": self.token}
-        return {}
+        env = {"CLAUDE_CODE_OAUTH_TOKEN": self.token} if self.kind == "token" and self.token else {}
+        if self.kind == "managed" or (self.engine in CONFIGURED_DIR and self.home == CONFIGURED_DIR[self.engine]):
+            env[HOME_VAR[self.engine]] = str(self.home)
+        return env
 
     def process_env(self) -> dict[str, str]:
         blocked = (*AUTH_VARS[self.engine], HOME_VAR[self.engine], "CLAUDECODE", "ANTHROPIC_BASE_URL")

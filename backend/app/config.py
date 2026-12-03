@@ -22,6 +22,13 @@ def norm_path(p: str) -> str:
     return os.path.normcase(os.path.normpath(os.path.realpath(p)))
 
 
+def path_in_roots(path: str, roots: tuple[str, ...]) -> bool:
+    if "*" in roots:
+        return True
+    p = Path(norm_path(path))
+    return any(p.is_relative_to(Path(norm_path(root))) for root in roots)
+
+
 def _list(name: str, default: str = "") -> list[str]:
     return [x.strip() for x in os.getenv(name, default).split(",") if x.strip()]
 
@@ -61,14 +68,7 @@ class Config:
     def path_allowed(self, path: str | None) -> bool:
         if not path:
             return False
-        if "*" in self.project_roots:  # доступ ко всему ПК
-            return True
-        p = norm_path(path)
-        for root in (*self.project_roots, str(self.data_dir / "workspaces")):
-            r = norm_path(root)
-            if p == r or p.startswith(r.rstrip("\\/") + os.sep):
-                return True
-        return False
+        return path_in_roots(path, (*self.project_roots, str(self.data_dir / "workspaces")))
 
 
 def load_config() -> Config:

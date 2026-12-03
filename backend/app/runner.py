@@ -590,7 +590,9 @@ class Manager:
         self.cfg = cfg
         self.prefs = Prefs(cfg)
         self.accounts = Accounts(cfg.data_dir, env_path, getattr(cfg, "cli_path", None))
-        self.codex = CodexStore(cfg.data_dir, lambda sid: self.account_for(sid, "codex"))
+        self.codex = CodexStore(cfg.data_dir, lambda sid: self.account_for(sid, "codex"),
+                                native_allowed=lambda cwd: cfg.path_allowed(cwd)
+                                and not sessinfo.is_internal_workspace(cwd, cfg.data_dir))
         self.api = providers.Store(cfg.data_dir)
         self.api_protocols: dict[tuple[str, str], str] = {}  # (провайдер, модель) → протокол, который сработал
         self.api_no_tools: set[tuple[str, str]] = set()  # модели, отказавшиеся от инструментов
@@ -744,6 +746,8 @@ class Manager:
         worker = self.workers.get(sid)
         if worker is None and self.codex.exists(sid):
             data = await asyncio.to_thread(self.codex.get, sid) or {}
+            if not self.cfg.path_allowed(data.get("cwd")):
+                raise ValueError("Папка проекта не разрешена")
             worker = self.workers.get(sid)  # A turn may have started while reading the rollout.
             snap = {"type": "snapshot", "sid": sid, "cwd": data.get("cwd"), "items": data.get("items", []), "engine": "codex",
                     "seq": 0, "state": {"running": False, "queued": 0, "model": None, "started": None,
@@ -754,6 +758,8 @@ class Manager:
             items, info, ctx = await asyncio.to_thread(self._load_full, sid)
             worker = self.workers.get(sid)  # мог запуститься, пока читали диск
             if worker is None:
+                if info and not self.cfg.path_allowed(info.cwd):
+                    raise ValueError("Папка проекта не разрешена")
                 snap = {"type": "snapshot", "sid": sid, "cwd": (info.cwd if info else cwd), "items": items, "engine": "claude",
                         "seq": 0, "state": {"running": False, "queued": 0, "model": None, "started": None, "context": ctx},
                         "prefs": self.prefs.get(sid)}
@@ -774,7 +780,7 @@ class Manager:
         info = sessinfo.get_session_info(sid)
         if info is None:
             return [], None, None
-        msgs = sdk.get_session_messages(sid, directory=info.cwd)
+        msgs = sdk.get_session_messages(sid)
         ctx = None
         for m in reversed(msgs):
             if m.type == "user" and _is_compact_summary(m):
@@ -790,7 +796,7 @@ class Manager:
         info = sessinfo.get_session_info(sid)
         if info is None:
             return [], None
-        return convert(sdk.get_session_messages(sid, directory=info.cwd)), info
+        return convert(sdk.get_session_messages(sid)), info
 
     # --- управление сессиями ---
     async def send(self, sid: str, text: str, cwd: str | None, images: list[dict] | None = None,

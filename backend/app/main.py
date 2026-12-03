@@ -24,13 +24,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocke
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from .config import ENV_PATH, PERMISSION_MODES, load_config
 from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace
 from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
 from .codex_tasks import CodexTasks, RETRY_REASONS, RETRY_SCOPES
 from .browser import Browser, BrowserError
-from .config import ENV_PATH, PERMISSION_MODES, load_config
 from .desktop_tasks import DesktopTasks
 from .delegation import Call as DelegationCall, Team as DelegationTeam
 from .hidden_projects import HiddenProjects
@@ -41,9 +41,6 @@ from .updater import UpdateError, Updater, build_id
 log = logging.getLogger(__name__)
 
 cfg = load_config()
-# The SDK's public history readers use the process environment. All Claude history
-# is stored in the system projects directory, including managed sessions.
-os.environ.pop("CLAUDE_CONFIG_DIR", None)
 mgr = Manager(cfg, ENV_PATH)
 hidden_projects = HiddenProjects(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
@@ -315,7 +312,7 @@ def _listed_workspace(cwd: str | None) -> bool:
 
 
 @app.get("/api/sessions", dependencies=[Depends(require_auth)])
-async def sessions(cwd: str | None = None, limit: int = 200) -> list[dict]:
+async def sessions(cwd: str | None = None, limit: int | None = None) -> list[dict]:
     if cwd is not None and not cfg.path_allowed(cwd):
         raise HTTPException(403, "Папка не разрешена")
     items = await asyncio.to_thread(sessinfo.list_sessions, cwd, None)

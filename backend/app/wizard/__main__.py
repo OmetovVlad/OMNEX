@@ -21,7 +21,7 @@ if sys.version_info < (3, 12):
 from dotenv import dotenv_values  # noqa: E402
 
 from app.auth import TotpVerifier, new_totp_secret  # noqa: E402
-from app.config import ENV_PATH  # noqa: E402
+from app.config import ENV_PATH, ROOT, norm_path, path_in_roots  # noqa: E402
 from app.setup import login_values, print_totp, update_env  # noqa: E402
 
 from . import autostart, cloudflare, system, telegram, ui, vps  # noqa: E402
@@ -123,16 +123,33 @@ class Wizard:
         ui.warn("2FA не включена.")
 
     def projects(self) -> None:
-        current = self.env().get("PROJECT_ROOTS") or str(Path.home() / "Projects")
+        from app import codex_history, sessinfo
+        from app.accounts import CONFIGURED_DIR, HOME_VAR, SYSTEM_DIR
+
+        current = self.env().get("PROJECT_ROOTS") or os.getenv("PROJECT_ROOTS") or str(Path.home() / "Projects")
+        roots = tuple(os.path.expanduser(path.strip()) for path in current.split(",") if path.strip())
+        data_dir = ROOT / (os.getenv("DATA_DIR") or "data")
+        found = [s.cwd for s in sessinfo.list_sessions() if s.cwd]
+        found.extend(s.cwd for s in codex_history.scan(SYSTEM_DIR["codex"]))
+        detected = {}
+        for cwd in found:
+            path = Path(cwd)
+            if (path.is_absolute() and path.is_dir() and path.parent != path and norm_path(cwd) != norm_path(str(Path.home()))
+                    and "," not in cwd and not path_in_roots(cwd, (*roots, str(data_dir)))
+                    and not sessinfo.is_internal_workspace(cwd, data_dir)):
+                detected.setdefault(norm_path(cwd), cwd)
+
         ui.info("Агенты работают только в разрешённых папках. Несколько папок — через запятую.")
-        roots = ui.ask("Папка с проектами", current)
-        for root in roots.split(","):
+        if detected:
+            ui.info("К списку предложенных папок добавлены проекты из локальных чатов Claude Code и Codex.")
+        selected = ui.ask("Папки с проектами", ", ".join((*roots, *detected.values())))
+        for root in selected.split(","):
             root = root.strip()
             if root and root != "*":
                 path = Path(os.path.expanduser(root))
                 if not path.exists() and ui.confirm(f"Папки {path} нет. Создать?"):
                     path.mkdir(parents=True, exist_ok=True)
-        self.save({"PROJECT_ROOTS": roots})
+        self.save({"PROJECT_ROOTS": selected, **{HOME_VAR[e]: str(p) for e, p in CONFIGURED_DIR.items()}})
         ui.ok("Папки проектов сохранены")
 
     def publish(self) -> None:
