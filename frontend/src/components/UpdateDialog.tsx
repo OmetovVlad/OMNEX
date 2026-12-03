@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { closeWindow } from '../lib/windows'
 import { plural, timeAgo } from '../lib/format'
 import { checkForUpdate, startUpdate, useUpdate, type UpdateStatus } from '../update'
-import { errorBox, Frame, ghost, listBox, primary } from './Accounts'
+import { errorBox, ghost, listBox, primary } from './Accounts'
+import { Window, WindowBody } from './Window'
 
 const when = (iso: string | null | undefined) => (iso ? timeAgo(Date.parse(iso)) : '')
 
@@ -29,7 +30,7 @@ export function UpdateDialog() {
   const status = useUpdate((s) => s.status)
   const [busy, setBusy] = useState<'check' | 'apply' | null>(null)
   const [error, setError] = useState('')
-  const run = (kind: 'check' | 'apply', action: () => Promise<void>) => {
+  const run = (kind: 'check' | 'apply', action: () => Promise<UpdateStatus>) => {
     setBusy(kind)
     setError('')
     action().catch((e) => setError((e as Error).message)).finally(() => setBusy(null))
@@ -43,8 +44,8 @@ export function UpdateDialog() {
   const shownError = error || status?.error
 
   return (
-    <Frame id="update" title="Обновление OMNEX" onClose={() => closeWindow('update')}>
-      <div className="space-y-4">
+    <Window id="update" title="Обновление OMNEX" onClose={() => closeWindow('update')} mobile="sheet" size={{ w: 540, h: 520 }} min={{ w: 380, h: 280 }}>
+      <WindowBody className="space-y-4 pt-4">
         <div className="flex items-center gap-3 text-sm">
           <div className="min-w-0 flex-1">
             <div className="text-muted">Установленная версия</div>
@@ -129,7 +130,7 @@ export function UpdateDialog() {
             История изменений на GitHub
           </a>
         )}
-      </div>
-    </Frame>
+      </WindowBody>
+    </Window>
   )
 }

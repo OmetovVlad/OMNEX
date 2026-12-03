@@ -86,6 +86,23 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(self.up._apply_sync())
         self.assertEqual(self.built, [['frontend/src/a.ts']])
 
+    def test_running_revision_changes_only_after_restart(self):
+        old = git(self.app, 'rev-parse', 'HEAD')
+        head = self.release({'backend/app/x.py': 'A = 2\n'}, 'Правка сервера')
+        statuses = []
+        self.up.publish = statuses.append
+
+        async def run():
+            await self.up.apply()
+            await self.up._task
+
+        with mock.patch.object(updater, 'restart_process') as restart, mock.patch.object(updater.asyncio, 'sleep'):
+            asyncio.run(run())
+        restart.assert_called_once_with()
+        self.assertEqual(statuses[-1]['state'], 'restarting')
+        self.assertTrue(all(status['current']['sha'] == old for status in statuses))
+        self.assertEqual(self.make(self.app).public()['current']['sha'], head)
+
     def test_requirements_change_installs_on_next_start(self):
         self.release({'backend/requirements.txt': 'fastapi\npsutil\n'}, 'Новая зависимость')
         self.assertTrue(self.up._apply_sync())
@@ -133,6 +150,16 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(self.up.available())  # в своей ветке обновление не предлагаем
         with self.assertRaisesRegex(UpdateError, 'feature'):
             self.up._apply_sync()
+
+    def test_configured_remote_overrides_origin(self):
+        alternate = Path(self.temp.name) / 'other.git'
+        git(self.dev, 'clone', '-q', '--bare', str(self.dev), str(alternate))
+        head = self.release({'backend/app/x.py': 'A = 8\n'}, 'Другая копия')
+        git(self.app, 'remote', 'set-url', 'origin', str(alternate))
+        with mock.patch.dict(os.environ, {'UPDATE_REMOTE': str(self.remote)}):
+            self.assertEqual(self.up._check_sync()['sha'], head)
+            self.assertTrue(self.up._apply_sync())
+        self.assertEqual(git(self.app, 'rev-parse', 'HEAD'), head)
 
     def test_zip_install_becomes_git_clone_and_keeps_settings(self):
         head = self.release({'backend/app/x.py': 'A = 5\n'}, 'Свежая версия')

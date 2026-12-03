@@ -121,7 +121,9 @@ class Updater:
                 "branch": self.git("rev-parse", "--abbrev-ref", "HEAD", check=False) or None, "git": True}
 
     def _fetch(self) -> str:
-        source = "origin" if self.git("remote", check=False).split().count("origin") else self.remote_url()
+        configured = (os.getenv("UPDATE_REMOTE") or "").strip()
+        origin = self.git("remote", "get-url", "origin", check=False)
+        source = "origin" if origin and configured in ("", origin) else configured or DEFAULT_REMOTE
         self.git("fetch", "--quiet", source, self.branch, timeout=180)
         return self.git("rev-parse", "FETCH_HEAD")
 
@@ -164,9 +166,9 @@ class Updater:
     async def check(self, force: bool = False) -> dict:
         if not self.enabled and not force:
             return self.public()
-        if self.state in ("updating", "restarting"):
-            return self.public()
         async with self._lock:
+            if self.updating:
+                return self.public()
             if not force and self.checked and time.time() - self.checked < 60:
                 return self.public()
             self.state, self.error = "checking", None
@@ -212,14 +214,19 @@ class Updater:
 
     # --- применение ---
 
+    @property
+    def updating(self) -> bool:
+        return self.state in ("updating", "restarting")
+
     async def apply(self) -> None:
-        if self.state in ("updating", "restarting"):
-            raise UpdateError("Обновление уже идёт")
-        if self.busy():
-            raise UpdateError("Сейчас работают агенты. Дождитесь окончания ответов и обновите.")
-        self.state, self.error, self.log_tail, self.step = "updating", None, "", "Подготовка"
-        self.emit()
-        self._task = asyncio.create_task(self._run())
+        async with self._lock:
+            if self.updating:
+                raise UpdateError("Обновление уже идёт")
+            if self.busy():
+                raise UpdateError("Сейчас работают агенты. Дождитесь окончания ответов и обновите.")
+            self.state, self.error, self.log_tail, self.step = "updating", None, "", "Подготовка"
+            self.emit()
+            self._task = asyncio.create_task(self._run())
 
     def _set_step(self, text: str) -> None:
         self.step = text
@@ -237,15 +244,16 @@ class Updater:
             self.state, self.step, self.error = "error", None, str(exc)
             self.emit()
             return
-        self._current = self._slug = None
         self.latest = {**(self.latest or {}), "behind": 0, "commits": [], "zip": False}
         self.checked = time.time()
         if restart:
+            # В статусе остаётся версия работающего процесса, пока новый сервер не примет подключение.
             self.state, self.step = "restarting", "Перезапуск сервера"
             self.emit()
             await asyncio.sleep(1.5)  # статус успевает уйти в браузеры
             restart_process()
         else:
+            self._current = self._slug = None
             self.state, self.step = "idle", None
             self.emit()
 

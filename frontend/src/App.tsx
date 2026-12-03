@@ -41,7 +41,7 @@ function Welcome({ onNew }: { onNew: () => void }) {
   return (
     <div className="flex h-full flex-1 flex-col">
       <header className="pt-safe flex h-12 shrink-0 items-center px-2 md:hidden">
-        <button className="rounded-md p-1.5 text-muted hover:bg-surface2" onClick={() => toggleSidebar(true)}>
+        <button aria-label="Меню" className="rounded-md p-1.5 text-muted hover:bg-surface2" onClick={() => toggleSidebar(true)}>
           <Menu size={19} />
         </button>
       </header>

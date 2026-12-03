@@ -181,7 +181,7 @@ class LoginIn(BaseModel):
 @app.get("/api/health")
 async def health() -> dict:
     # build — версия собранного интерфейса: открытая вкладка сравнивает её со своей и перезагружается.
-    return {"ok": True, "build": build_id()}
+    return {"ok": True, "build": build_id(), "updating": updater.updating}
 
 @app.get("/api/auth/me")
 async def me(request: Request) -> dict:

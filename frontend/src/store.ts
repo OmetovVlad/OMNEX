@@ -6,7 +6,7 @@ import { ATTACH_MARK, fileSize, saveSessionFiles, type Uploaded } from './lib/fi
 import type { Attachment } from './lib/images'
 import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
-import { applyUpdateStatus, checkBuild, openUpdate, takeJustUpdated } from './update'
+import { applyUpdateStatus, openUpdate } from './update'
 import { chatSessions, folderLabel, jobKey, projectKey, removedChecker, sessionFolder } from './lib/sessions'
 import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView, SyncStatus } from './types'
 
@@ -334,8 +334,6 @@ function handle(m: any) {
       if (m.accountLogins) set({ accountLogins: Object.fromEntries(m.accountLogins.map((login: AccountLogin) => [login.id, login])) })
       if (Array.isArray(m.hiddenProjects)) set({ hiddenProjects: m.hiddenProjects })
       loadOffice()  // после переподключения могли пропустить события офиса
-      if (checkBuild(m.build)) break // сервер раздаёт новую версию интерфейса — страница перезагрузится
-      if (takeJustUpdated()) toast('OMNEX обновлён')
       break
     }
     case 'update': {
