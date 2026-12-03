@@ -33,11 +33,39 @@ const SEEN_KEY = 'updateSeen'
  * Только в собранном интерфейсе: у dev-сервера своя версия.
  */
 export function checkBuild(server: string | null | undefined): boolean {
+  if (reloading) return true
   if (!import.meta.env.PROD || !server || server === BUILD_ID) return false
   if (sessionStorage.getItem(RELOADED_KEY) === server) return false // уже перезагружались ради неё — не зацикливаемся
-  sessionStorage.setItem(RELOADED_KEY, server)
-  location.reload()
+  reloading = true
+  void reloadWhenReady()
   return true
+}
+
+let reloading = false
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Перезагружаемся, только когда сервер точно на связи: во время перезапуска страница открылась бы с ошибкой
+ * соединения — в Telegram Mini App её не обновить жестом.
+ */
+async function reloadWhenReady() {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    const state = useUpdate.getState().status?.state
+    if (state !== 'updating' && state !== 'restarting') {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' })
+        const build = res.ok ? (await res.json())?.build : null
+        if (build && build !== BUILD_ID) {
+          sessionStorage.setItem(RELOADED_KEY, build)
+          location.reload()
+          return
+        }
+        if (build === BUILD_ID) break // сборку вернули обратно — перезагрузка не нужна
+      } catch { /* сервер ещё перезапускается */ }
+    }
+    await sleep(1000)
+  }
+  reloading = false
 }
 
 /** Страница только что загрузилась после обновления — сказать «OMNEX обновлён» один раз. */
