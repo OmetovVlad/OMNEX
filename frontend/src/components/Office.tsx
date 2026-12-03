@@ -7,6 +7,7 @@ import { ENGINE_NAME, accountLabel, folderLabel, sessionFolder } from '../lib/se
 import { duration, plural, tokens } from '../lib/format'
 import { MIN_DWELL, settleStage, stepStages, type Stages } from '../lib/office-stage'
 import { useElementSize } from '../lib/use-element-size'
+import { OfficeFx } from './OfficeFx'
 import { useAccountLimits, useLimitRows } from './Limits'
 import type { AccountInfo, AgentEngine, Engine, OfficeAgent, OfficeEvent, OfficeZone, SessionInfo } from '../types'
 
@@ -258,7 +259,9 @@ function Walker({ entity, target, scale, selected, onSelect, onSettled }: {
 // Сколько пикселей карты помещается на экране: на широком — четыре зоны, уже — меньше, но не мельче ×2.
 const MIN_SCALE = 2, MAX_SCALE = 3, VISIBLE_W = 376
 
-function OfficeMap({ entities: live, selected, onSelect }: { entities: Entity[]; selected: string | null; onSelect: (sid: string) => void }) {
+function OfficeMap({ entities: live, selected, onSelect, demo }: {
+  entities: Entity[]; selected: string | null; onSelect: (sid: string) => void; demo: boolean
+}) {
   const { shown: entities, settled } = useStaged(live)
   const scroller = useRef<HTMLDivElement>(null)
   const { width } = useElementSize(scroller)
@@ -269,6 +272,13 @@ function OfficeMap({ entities: live, selected, onSelect }: { entities: Entity[];
     for (const e of entities) if (!e.robot) out[e.zone] = (out[e.zone] || 0) + 1
     return out
   }, [entities])
+  // Где сейчас кипит работа: экраны и серверы в этих зонах оживают сильнее
+  const busyKey = entities.filter((e) => e.running).map((e) => e.zone).sort().join(',')
+  const busy = useMemo(() => {
+    const out: Partial<Record<MapZone, number>> = {}
+    for (const zone of busyKey ? busyKey.split(',') as MapZone[] : []) out[zone] = (out[zone] || 0) + 1
+    return out
+  }, [busyKey])
   const label = { fontSize: Math.max(8, Math.min(11, scale * 4.2)) }
 
   // Выбрали агента в списке, а он за краем карты — подкручиваем карту к нему.
@@ -315,6 +325,7 @@ function OfficeMap({ entities: live, selected, onSelect }: { entities: Entity[];
       onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onClickCapture={onClickCapture}>
       <div className="office-map" style={scale ? { width: MAP.w * scale, height: MAP.h * scale } : { height: MAP.h * MIN_SCALE }}>
         <img src={MAP.src} alt="" draggable={false} className="office-floor" />
+        <OfficeFx busy={busy} demo={demo} />
         {scale > 0 && ZONE_ORDER.map((zone) => {
           const a = labelAnchor(zone)
           return (
@@ -647,7 +658,7 @@ export function Office({ compact = false, onClose }: { compact?: boolean; onClos
 
       <div className={`grid min-h-0 grid-cols-[minmax(0,1fr)] gap-4 pb-6 ${pad} ${compact ? '' : '2xl:grid-cols-[minmax(0,1fr)_360px]'}`}>
         <section className="min-w-0 space-y-3" aria-label="Карта офиса">
-          <OfficeMap entities={entities} selected={selected} onSelect={pick} />
+          <OfficeMap entities={entities} selected={selected} onSelect={pick} demo={demo} />
           {chosen && <Spotlight agent={chosen} names={names} t={t} onClose={() => setSelected(null)} />}
           {!demo && office.loaded && !source.length && (
             <p className="text-sm text-muted">
