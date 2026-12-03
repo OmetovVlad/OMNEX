@@ -7,7 +7,7 @@ import { ENGINE_NAME, accountLabel, folderLabel, sessionFolder } from '../lib/se
 import { duration, plural, tokens } from '../lib/format'
 import { MIN_DWELL, settleStage, stepStages, type Stages } from '../lib/office-stage'
 import { useElementSize } from '../lib/use-element-size'
-import { rows as limitRows, useAccountLimits } from './Limits'
+import { useAccountLimits, useLimitRows } from './Limits'
 import type { AccountInfo, AgentEngine, Engine, OfficeAgent, OfficeEvent, OfficeZone, SessionInfo } from '../types'
 
 // Агенты без работы дольше этого не показываются в лаунже, только в списке.
@@ -416,8 +416,8 @@ function AgentRow({ agent, names, selected, onSelect, t }: {
 
 function AccountCard({ account, agents, demo }: { account: AccountInfo; agents: OfficeAgent[]; demo: boolean }) {
   const cli = account.engine === 'api' || demo ? null : (account.engine as Engine)
-  const limits = useAccountLimits(cli ?? 'claude', cli ? account.id : '__none__')
-  const list = cli && limits ? limitRows(limits).filter((r) => ['five_hour', 'seven_day', 'primary', 'secondary'].includes(r.key)) : []
+  const limits = useAccountLimits(cli, account.id)
+  const { list } = useLimitRows(limits)
   const busy = agents.filter((a) => a.running).length
   return (
     <div className="office-account">
@@ -430,7 +430,7 @@ function AccountCard({ account, agents, demo }: { account: AccountInfo; agents: 
           </span>
         </span>
       </div>
-      {list.map((r) => (
+      {list.filter((r) => ['five_hour', 'seven_day', 'primary', 'secondary'].includes(r.key)).map((r) => (
         <div key={r.key} className="mt-1.5">
           <div className="flex justify-between text-[11px] text-muted"><span>{r.name}</span><span className="tabular-nums">{r.pct}%</span></div>
           <div className="office-bar"><i style={{ width: `${Math.min(100, r.pct)}%` }} className={r.pct >= 90 ? 'bg-bad' : r.pct >= 70 ? 'bg-warn' : 'bg-ok'} /></div>

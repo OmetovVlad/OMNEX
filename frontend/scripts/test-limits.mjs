@@ -11,12 +11,26 @@ try {
     page.setDefaultTimeout(10_000)
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
+    const accounts = [
+      { id: 'c1', engine: 'claude', name: 'First', email: 'first@example.com', kind: 'system', status: 'ok', isDefault: true },
+      { id: 'c2', engine: 'claude', name: 'Second', email: 'second@example.com', kind: 'managed', status: 'ok', isDefault: false },
+      { id: 'x1', engine: 'codex', name: 'Codex', email: 'codex@example.com', kind: 'system', status: 'ok', isDefault: true },
+      { id: 'x2', engine: 'codex', name: 'Codex Flex', email: null, kind: 'managed', status: 'ok', isDefault: false },
+    ]
+    const defaultAccount = { claude: 'c1', codex: 'x1' }
     let codexLimits = { windows: { primary: { utilization: .14, resetsAt: null, name: '5 ч' }, secondary: { utilization: .02, resetsAt: null, name: 'Неделя' } }, updated: Date.now() / 1000, account: 'codex@example.com' }
     let release
     await page.route('**/api/**', async route => {
-      if (route.request().url().endsWith('/api/auth/me')) return route.fulfill({ json: { authenticated: false, totp: false } })
-      if (route.request().url().includes('/api/limits/codex')) {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
+      if (url.pathname === '/api/accounts') return route.fulfill({ json: { accounts, defaultAccount } })
+      if (url.pathname === '/api/limits/codex') {
         if (release) await new Promise(resolve => { release.resolve = resolve })
+        if (url.searchParams.get('account') === 'x2') {
+          return route.fulfill({ json: { limits: {
+            windows: { primary: { utilization: .55, resetsAt: null, name: '1 ч' } }, updated: Date.now() / 1000,
+          } } })
+        }
         return route.fulfill({ json: { limits: codexLimits } })
       }
       throw new Error(`Unexpected API request: ${route.request().url()}`)
@@ -29,12 +43,12 @@ try {
     }, patch)
     const claudeLimits = { windows: { five_hour: { utilization: .79, resetsAt: null }, seven_day: { utilization: .34, resetsAt: null } }, updated: Date.now() / 1000 }
     const view = { sid: 'usage-test', cwd: 'D:/Projects/claude-web', items: [], seq: 0, state: { running: false, queued: 0, model: null, started: null }, prefs: { model: null, mode: 'default', effort: null }, loaded: true, engine: 'claude', accounts: { claude: 'c1', codex: 'x1' } }
-    await update({ auth: 'in', conn: 'online', current: view.sid, views: { [view.sid]: view }, limits: { c1: claudeLimits }, defaultAccount: { claude: 'c1', codex: 'x1' }, accounts: [{ id: 'c1', engine: 'claude', name: 'First', email: 'first@example.com', kind: 'system', status: 'ok', isDefault: true }, { id: 'c2', engine: 'claude', name: 'Second', email: 'second@example.com', kind: 'managed', status: 'ok', isDefault: false }, { id: 'x1', engine: 'codex', name: 'Codex', email: null, kind: 'system', status: 'ok', isDefault: true }] })
+    await update({ auth: 'in', conn: 'online', current: view.sid, views: { [view.sid]: view }, limits: { c1: claudeLimits }, defaultAccount, accounts })
     const badge = provider => page.locator(`button[title^="Лимиты подписки ${provider} —"]`)
     await badge('Claude').waitFor()
     assert.match(await badge('Claude').getAttribute('title'), /79%/)
     await badge('Claude').click()
-    await page.getByText('first@example.com', { exact: true }).waitFor()
+    await page.getByTitle('first@example.com', { exact: true }).waitFor()
 
     // An existing Codex chat must use Codex usage even if the global selection is Claude.
     await update({ views: { [view.sid]: { ...view, engine: 'codex' } } })
@@ -43,7 +57,7 @@ try {
     assert.equal(await badge('Claude').count(), 0)
     await badge('Codex').click()
     await page.getByText('codex@example.com', { exact: true }).waitFor()
-    assert.equal(await page.getByText('first@example.com', { exact: true }).count(), 0)
+    assert.equal(await page.getByTitle('first@example.com', { exact: true }).count(), 0)
 
     // The chat's own Claude account decides which limits are shown.
     Object.assign(view, { accounts: { claude: 'c2', codex: 'x1' } })
@@ -71,10 +85,61 @@ try {
     const response = page.waitForResponse(response => response.url().includes('/api/limits/codex'))
     release.resolve()
     await response
+    release = null
     assert.match(await badge('Claude').getAttribute('title'), /43%/)
     assert.equal(await badge('Codex').count(), 0)
+
+    // Both account views and the composer use the reset time from each window.
+    await page.clock.install()
+    const now = await page.evaluate(() => Date.now() / 1000)
+    const first = { updated: now, windows: {
+      five_hour: { utilization: .79, resetsAt: now + 35 },
+      seven_day: { utilization: .34, resetsAt: null },
+      seven_day_opus: { utilization: .25, resetsAt: null },
+      extra: { utilization: .16, resetsAt: null, name: 'Дополнительное окно' },
+    } }
+    const second = { updated: now, windows: { five_hour: { utilization: .43, resetsAt: now + 10 } } }
+    codexLimits = { updated: now, windows: {
+      primary: { utilization: .02, resetsAt: null, name: 'Неделя' },
+      secondary: { utilization: .14, resetsAt: now + 35, name: '5 ч' },
+    } }
+    await update({ engine: 'claude', limits: { c1: first, c2: second } })
+    await badge('Claude').click()
+    const countdown = page.getByText('сброс через 1 мин', { exact: true })
+    await countdown.waitFor()
+    await page.clock.fastForward(11_000)
+    await page.getByText('0% · осталось 100%', { exact: true }).waitFor()
+    assert.match(await badge('Claude').getAttribute('title'), /0%/)
+    assert.equal(await countdown.count(), 0)
+    await page.keyboard.press('Escape')
+
+    if (mobile) await page.getByRole('button', { name: 'Меню', exact: true }).click()
+    await page.getByTitle('Claude · first@example.com', { exact: true }).click()
+    const choice = name => page.getByRole('menuitem', { name })
+    await choice(/^first@example\.com/).getByText('5 ч · 79%', { exact: true }).waitFor()
+    await choice(/^second@example\.com/).getByText('5 ч · 0%', { exact: true }).waitFor()
+    await choice(/^codex@example\.com/).getByText('5 ч · 14%', { exact: true }).waitFor()
+    await choice(/^Codex Flex/).getByText('5 ч · —', { exact: true }).waitFor()
+    await page.clock.fastForward(25_000)
+    await choice(/^first@example\.com/).getByText('5 ч · 0%', { exact: true }).waitFor()
+    await choice(/^codex@example\.com/).getByText('5 ч · 0%', { exact: true }).waitFor()
+
+    await choice(/^Аккаунты/).click()
+    const modal = page.getByRole('dialog', { name: 'Аккаунты' })
+    await modal.getByText('Неделя · Opus', { exact: true }).waitFor()
+    await modal.getByText('Дополнительное окно', { exact: true }).waitFor()
+    await modal.getByText('34% · осталось 66%', { exact: true }).waitFor()
+    await modal.getByText('2% · осталось 98%', { exact: true }).waitFor()
+    await modal.getByText('1 ч', { exact: true }).waitFor()
+    const refreshedAt = await page.evaluate(() => Date.now() / 1000)
+    await update({ limits: { c1: first, c2: { updated: refreshedAt, windows: { five_hour: { utilization: .12, resetsAt: refreshedAt + 10 } } } } })
+    const refreshed = modal.getByText('12% · осталось 88%', { exact: true })
+    await refreshed.waitFor()
+    await page.clock.fastForward(11_000)
+    await refreshed.waitFor({ state: 'hidden' })
+
     assert.deepEqual(errors, [])
-    console.log(`${mobile ? 'Mobile' : 'Desktop'}: account/provider usage, unavailable data, delayed response passed`)
+    console.log(`${mobile ? 'Mobile' : 'Desktop'}: account windows, scheduled resets, unavailable data, delayed response passed`)
     await context.close()
   }
 } finally {

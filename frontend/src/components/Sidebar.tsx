@@ -6,6 +6,7 @@ import { isActive, listSessionAgents, STATUS_LABEL, useAgents } from '../agents'
 import { ThemeSwitch } from './ThemeSwitch'
 import { ProjectAvatar } from './ProjectAvatar'
 import { AccountAvatar } from './AccountAvatar'
+import { AccountUsage } from './Limits'
 import { UnreadBadge } from './UnreadBadge'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ResizeHandle } from './ResizeHandle'
@@ -200,7 +201,7 @@ function AccountMenu() {
             if (!choices.length) return [<MenuItem key={provider} icon={<AccountAvatar name={ENGINE_NAME[provider]} size={22} />} label={ENGINE_NAME[provider]}
               selected={engine === provider} onClick={() => { setEngine(provider); setOpen(false) }} />]
             return choices.map((a) => <MenuItem key={a.id} icon={<AccountAvatar name={accountLabel(a)} size={22} />} label={accountLabel(a)} hint={ENGINE_NAME[provider]}
-              selected={engine === provider && a.isDefault} onClick={() => {
+              selected={engine === provider && a.isDefault} right={<AccountUsage account={a} compact />} onClick={() => {
                 setOpen(false)
                 setDefaultAccount(provider, a.id).then(() => setEngine(provider)).catch((e) => toast(e.message))
               }} />)

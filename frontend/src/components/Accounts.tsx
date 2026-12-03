@@ -6,6 +6,7 @@ import { applyAccounts, refreshAccounts, saveAccountLogin, setDefaultAccount, to
 import type { AccountInfo, AccountLogin, AccountsState, Engine } from '../types'
 import { Window, WindowBody } from './Window'
 import { AccountAvatar } from './AccountAvatar'
+import { AccountUsage } from './Limits'
 
 /** Плавающее окно (на телефоне — нижняя шторка) с прокручиваемым содержимым. */
 export function Frame({ id, title, onClose, onBack, children }: { id: string; title: ReactNode; onClose: () => void; onBack?: () => void; children: ReactNode }) {
@@ -239,7 +240,9 @@ export function Accounts({ onClose }: { onClose: () => void }) {
                               <button className={iconButton} disabled={busy} title="Переименовать" aria-label="Переименовать" onClick={() => edit(engine, a)}><Pencil size={15} /></button>
                               <button className={dangerIcon} disabled={busy} title="Удалить" aria-label="Удалить" onClick={() => { setDeleteId(a.id); setError('') }}><Trash2 size={15} /></button>
                             </>}
-                          />
+                          >
+                            <AccountUsage account={a} />
+                          </ListRow>
                         )
                       })}
                     </div> : <div className="rounded-2xl border border-dashed border-line px-4 py-5 text-center text-sm text-faint">Нет аккаунтов</div>}
