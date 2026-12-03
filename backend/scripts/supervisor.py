@@ -170,6 +170,75 @@ def serve_external() -> None:
     keep_backend("постоянный адрес сохраняется")
 
 
+def data_dir(settings: dict) -> Path:
+    folder = Path(settings.get("DATA_DIR") or "data")
+    return folder if folder.is_absolute() else ROOT / folder
+
+
+def ssh_binary() -> str:
+    candidates = [shutil.which("ssh") or "", r"C:\Windows\System32\OpenSSH\ssh.exe"]
+    found = next((c for c in candidates if c and Path(c).is_file()), None)
+    if not found:
+        raise RuntimeError("ssh не найден: установите клиент OpenSSH")
+    return found
+
+
+def ssh_command(settings: dict) -> list[str]:
+    """Обратный туннель: порт на VPS (только 127.0.0.1) → локальный бэкенд. Ключ и отпечаток сервера — от мастера."""
+    folder = data_dir(settings) / "tunnel"
+    known = str(folder / "known_hosts").replace("\\", "/")
+    return [ssh_binary(), "-N", "-T", "-i", str(folder / "id_ed25519"), "-p", settings.get("TUNNEL_SSH_PORT") or "22",
+            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
+            "-o", "StrictHostKeyChecking=yes", "-o", f'UserKnownHostsFile="{known}"',
+            "-R", f"127.0.0.1:{settings['TUNNEL_REMOTE_PORT']}:127.0.0.1:{port()}",
+            f"{settings.get('TUNNEL_SSH_USER') or 'omnex-tunnel'}@{settings['TUNNEL_SSH_HOST']}"]
+
+
+def cloudflare_command(settings: dict) -> list[str]:
+    config = data_dir(settings) / "cloudflare" / "config.yml"
+    if not config.exists():
+        raise RuntimeError(f"Нет {config}: запустите мастер установки (шаг publish)")
+    return [cloudflared(), "tunnel", "--no-autoupdate", "--config", str(config), "run"]
+
+
+def serve_tunnel(kind: str) -> None:
+    """Постоянный адрес через свой туннель (ssh-tunnel или cloudflare): держит бэкенд и туннель, проверяет адрес."""
+    settings = env()
+    url = (settings.get("PUBLIC_URL") or "").rstrip("/")
+    command = ssh_command(settings) if kind == "ssh-tunnel" else cloudflare_command(settings)
+    log(f"режим {kind}: {url}")
+    backend = Backend()
+    backend.start()
+    tunnel: subprocess.Popen | None = None
+    output = open(ROOT / "tunnel.log", "a", encoding="utf-8", buffering=1)
+    delay, started, last_check, fails = 5, 0.0, time.time(), 0
+    while True:
+        if not backend.alive():
+            log("бэкенд упал — перезапускаю")
+            time.sleep(2)
+            backend.start()
+        if tunnel is None or tunnel.poll() is not None:
+            if tunnel is not None:
+                log(f"туннель завершился (код {tunnel.returncode}) — перезапуск через {delay} с, подробности в tunnel.log")
+                time.sleep(delay)
+                delay = min(delay * 2, 120)
+            tunnel = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=output,
+                                      stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+            started = time.time()
+            log("туннель запущен, pid", tunnel.pid)
+        elif time.time() - started > 60:
+            delay = 5
+        if url and time.time() - last_check > 120:
+            last_check = time.time()
+            fails = 0 if healthy(url) else fails + 1
+            if fails >= 3:
+                log("адрес не отвечает 6 минут — перезапускаю туннель")
+                fails = 0
+                tunnel.kill()
+        time.sleep(5)
+
+
 def keep_backend(note: str) -> None:
     """Держит бэкенд запущенным без туннеля."""
     backend = Backend()
@@ -191,10 +260,13 @@ def main() -> None:
         return
     log("супервизор запущен")
     mode = (env().get("EXPOSURE_MODE") or "quick-tunnel").strip()
-    if mode not in ("local", "quick-tunnel", "external"):
-        raise ValueError("EXPOSURE_MODE должен быть local, quick-tunnel или external")
+    if mode not in ("local", "quick-tunnel", "external", "ssh-tunnel", "cloudflare"):
+        raise ValueError("EXPOSURE_MODE должен быть local, quick-tunnel, ssh-tunnel, cloudflare или external")
     if mode == "external" and not TEST:
         serve_external()
+        return
+    if mode in ("ssh-tunnel", "cloudflare") and not TEST:
+        serve_tunnel(mode)
         return
     if mode == "local" and not TEST:
         log("локальный режим: только http://127.0.0.1:%s, без туннеля" % port())
@@ -249,4 +321,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:  # pythonw/служба: без лога ошибку никто не увидит
+        log("ошибка запуска:", exc)
+        raise

@@ -46,7 +46,8 @@ RestartSec=5
 WantedBy=default.target
 EOF
     systemctl --user daemon-reload
-    systemctl --user enable --now "$NAME.service"
+    systemctl --user enable "$NAME.service"
+    systemctl --user restart "$NAME.service"  # применить новые настройки, если служба уже работала
     echo "Автозапуск включён: $unit"
     echo "Логи: journalctl --user -u $NAME -f   и   backend/supervisor.log"
     if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then

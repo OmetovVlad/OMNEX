@@ -8,55 +8,49 @@
 
 Работает на **Windows 10/11, macOS и Linux**.
 
-## Требования
+## Установка
 
-- Python **3.12+** (рекомендуется 3.13)
-- Node.js 20+ и npm
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) и/или [Codex CLI](https://github.com/openai/codex), выполнен вход
-- Git
-- Для встроенного браузера: Chromium ставится автоматически; для режима с окном — Microsoft Edge или Chrome
+Установщик сам ставит всё, чего не хватает, и по шагам задаёт вопросы. Нужно только скачать проект
+(кнопка **Code → Download ZIP** или `git clone`) и запустить установку.
 
-## Установка на macOS и Linux
+**Windows 10/11** — двойной щелчок по `install.cmd`.
+
+**macOS и Linux:**
 
 ```bash
 git clone https://github.com/OmetovVlad/OMNEX.git
 cd OMNEX
-./install.sh      # venv, зависимости, сборка интерфейса, логин/пароль/2FA
-./run.sh          # затем откройте http://127.0.0.1:8787
+./install.sh
 ```
 
-Автозапуск при входе в систему (systemd на Linux, launchd на macOS):
+Что делает установщик:
 
-```bash
-./autostart.sh install     # включить и запустить
-./autostart.sh status
-./autostart.sh uninstall
-```
+1. Проверяет и ставит недостающее: Python 3.12+, Node.js 20+, Git — через winget, Homebrew, apt, dnf,
+   pacman или zypper. Может попросить пароль администратора или sudo.
+2. Собирает интерфейс и ставит браузер для агентов.
+3. Ставит Claude Code и/или Codex и помогает войти в аккаунт.
+4. Создаёт логин и пароль для входа в OMNEX, по желанию — двухфакторную защиту (код из приложения на телефоне).
+5. Спрашивает папку с проектами.
+6. Настраивает доступ из интернета — один из вариантов:
+   - **только этот компьютер** — `http://127.0.0.1:8787`;
+   - **свой домен через свой VPS** — установщик сам заходит на сервер по SSH, ставит nginx и сертификат
+     Let's Encrypt и поднимает защищённый SSH-туннель с компьютера. Нужны VPS на Ubuntu/Debian и домен,
+     A-запись которого указывает на IP сервера. Порты 80/443 на сервере не должны быть заняты другими программами;
+   - **свой домен через Cloudflare Tunnel** — без VPS, домен должен быть подключён к Cloudflare;
+   - **временный адрес Cloudflare** — без домена, адрес меняется при каждом перезапуске.
+7. Подключает Telegram-бота: проверяет токен, сам определяет ваш Telegram ID, когда вы нажимаете
+   «Запустить» у бота, и добавляет в меню бота кнопку OMNEX.
+8. Включает автозапуск при входе в систему и запускает OMNEX.
 
-Python 3.12+ на macOS: `brew install python@3.13`. На Ubuntu 22.04 и Debian 12 системный Python
-слишком старый — поставьте новее через [uv](https://docs.astral.sh/uv/) или pyenv.
+Повторный запуск установщика ничего не ломает: можно перенастроить любой шаг. Отдельные шаги:
+`backend/.venv/bin/python -m app.wizard --only publish,telegram` (на Windows — `backend\.venv\Scripts\python.exe`).
 
-## Установка на Windows
+## Запуск вручную
 
-```powershell
-git clone https://github.com/OmetovVlad/OMNEX.git
-cd OMNEX
-
-# интерфейс
-cd frontend
-npm ci
-npm run build
-cd ..
-
-# бэкенд
-cd backend
-py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m playwright install chromium
-.venv\Scripts\python.exe -m app.setup   # логин, пароль и 2FA, создаёт backend\.env
-```
-
-Запуск: `backendun.bat`, затем откройте <http://127.0.0.1:8787>.
+- Windows: `backend\run.bat`; macOS/Linux: `./run.sh` — только этот компьютер, без туннеля.
+- Супервизор с туннелем и перезапуском при сбоях: `python scripts/supervisor.py` из папки `backend`.
+- Автозапуск на macOS/Linux: `./autostart.sh install | status | uninstall` (systemd или launchd);
+  на Windows установщик добавляет ярлык в папку «Автозагрузка».
 
 ## Настройка
 
@@ -65,9 +59,9 @@ py -3.13 -m venv .venv
 ```ini
 # папки с проектами, через запятую; по умолчанию ~/Projects
 PROJECT_ROOTS=~/Projects,~/work
+# local | ssh-tunnel | cloudflare | quick-tunnel | external
+EXPOSURE_MODE=local
 ```
-
-После установки приложение доступно только с этого компьютера по <http://127.0.0.1:8787>.
 
 ### Отличия между системами
 
@@ -78,14 +72,12 @@ PROJECT_ROOTS=~/Projects,~/work
 | Задания Claude Desktop | да | пока нет |
 | Задания Codex | да | да |
 
-## Доступ снаружи и Telegram
+## Безопасность
 
-- `EXPOSURE_MODE=quick-tunnel` в `backend/.env`: супервизор (`scripts/supervisor.py`, его же запускает
-  `./autostart.sh`) поднимает временный адрес Cloudflare и присылает новую ссылку в Telegram.
-  Нужен установленный [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
-- Для Telegram Mini App создайте своего бота в [@BotFather](https://t.me/BotFather), укажите
-  `TELEGRAM_BOT_TOKEN` и свои Telegram ID в `TELEGRAM_ALLOWED_IDS`.
-- При доступе из интернета обязательно используйте HTTPS, `COOKIE_SECURE=true` и 2FA (`TOTP_SECRET`).
+- При доступе из интернета включайте двухфакторную защиту: установщик это предложит.
+- SSH-ключ туннеля на VPS ограничен: им можно только открыть один порт на `127.0.0.1` сервера,
+  без входа в оболочку. Пароль от VPS используется только во время установки и нигде не сохраняется.
+- Токен бота, пароль и ключи хранятся в `backend/.env` и `backend/data/` — не публикуйте эти файлы.
 
 > ⚠️ Агенты выполняют команды с правами вашей учётной записи. Не открывайте доступ
 > посторонним и ограничивайте `PROJECT_ROOTS` нужными папками.
