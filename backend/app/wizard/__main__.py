@@ -28,7 +28,7 @@ from . import autostart, cloudflare, system, telegram, ui, vps  # noqa: E402
 
 STEPS = ["build", "browser", "cli", "login", "projects", "publish", "telegram", "start"]
 NAMES = {"build": "Интерфейс", "browser": "Браузер для агентов", "cli": "Claude Code и Codex",
-         "login": "Вход в OMNEX", "projects": "Папка проектов", "publish": "Доступ из интернета",
+         "login": "Вход в OMNEX", "projects": "Доступ к файлам", "publish": "Доступ из интернета",
          "telegram": "Telegram", "start": "Запуск"}
 HTTPS_MODES = ("ssh-tunnel", "cloudflare", "quick-tunnel")
 
@@ -123,11 +123,24 @@ class Wizard:
         ui.warn("2FA не включена.")
 
     def projects(self) -> None:
-        from app import codex_history, sessinfo
-        from app.accounts import CONFIGURED_DIR, HOME_VAR, SYSTEM_DIR
+        from app.accounts import CONFIGURED_DIR, HOME_VAR
 
-        current = self.env().get("PROJECT_ROOTS") or os.getenv("PROJECT_ROOTS") or str(Path.home() / "Projects")
-        roots = tuple(os.path.expanduser(path.strip()) for path in current.split(",") if path.strip())
+        current = self.env().get("PROJECT_ROOTS") or os.getenv("PROJECT_ROOTS") or ""
+        entries = [path.strip() for path in current.split(",") if path.strip()]
+        roots = tuple(os.path.expanduser(path) for path in entries if path != "*")
+        mode = ui.choose("К каким файлам дать доступ OMNEX?", [
+            ("all", "Весь компьютер", "Все диски и папки, доступные вашей учётной записи."),
+            ("projects", "Только выбранные папки", "Проекты и файлы в папках, которые вы укажете."),
+        ], default="all" if not entries or "*" in entries else "projects")
+        selected = ", ".join(("*", *roots)) if mode == "all" else self.project_folders(roots)
+        self.save({"PROJECT_ROOTS": selected, **{HOME_VAR[e]: str(p) for e, p in CONFIGURED_DIR.items()}})
+        ui.ok("Доступ к файлам настроен")
+
+    def project_folders(self, roots: tuple[str, ...]) -> str:
+        from app import codex_history, sessinfo
+        from app.accounts import SYSTEM_DIR
+
+        roots = roots or (str(Path.home() / "Projects"),)
         data_dir = ROOT / (os.getenv("DATA_DIR") or "data")
         found = [s.cwd for s in sessinfo.list_sessions() if s.cwd]
         found.extend(s.cwd for s in codex_history.scan(SYSTEM_DIR["codex"]))
@@ -149,8 +162,7 @@ class Wizard:
                 path = Path(os.path.expanduser(root))
                 if not path.exists() and ui.confirm(f"Папки {path} нет. Создать?"):
                     path.mkdir(parents=True, exist_ok=True)
-        self.save({"PROJECT_ROOTS": selected, **{HOME_VAR[e]: str(p) for e, p in CONFIGURED_DIR.items()}})
-        ui.ok("Папки проектов сохранены")
+        return selected
 
     def publish(self) -> None:
         current = self.env().get("EXPOSURE_MODE") or "local"

@@ -94,6 +94,37 @@ class FilesystemTests(unittest.TestCase):
         self.assert_status(404, fs.preview, self.cfg, str(self.allowed / 'missing.txt'))
         self.assert_status(400, fs.preview, self.cfg, str(self.allowed))
 
+    def test_full_access_opens_files_outside_project_roots(self):
+        outside = self.root / 'outside.txt'
+        outside.write_text('outside', 'utf-8')
+        self.cfg.project_roots = ('*', str(self.allowed))
+        self.assertEqual(fs.preview(self.cfg, str(outside))['content'], 'outside')
+        self.assertEqual(fs.listing(self.cfg, str(self.allowed))['parent'], str(self.root.resolve()))
+
+    def test_drive_shortcuts_respect_project_roots(self):
+        with patch.object(fs, '_drive_paths', return_value=[self.root, self.allowed]):
+            self.assertEqual([drive['path'] for drive in fs.roots(self.cfg)['drives']], [str(self.allowed)])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX volumes')
+    def test_linux_lists_removable_and_wsl_mounts_without_system_mounts(self):
+        root = SimpleNamespace(device='/dev/sda', mountpoint='/', fstype='ext4')
+        duplicate = SimpleNamespace(device='/dev/sda', mountpoint='/mnt/wslg/distro', fstype='ext4')
+        removable = SimpleNamespace(device='/dev/sdb', mountpoint='/media/user/Backup', fstype='ext4')
+        host_drive = SimpleNamespace(device='D:', mountpoint='/mnt/d', fstype='9p')
+        drivers = SimpleNamespace(device='drivers', mountpoint='/usr/lib/wsl/drivers', fstype='9p')
+        with patch.object(fs.sys, 'platform', 'linux'), patch.object(
+            fs.psutil, 'disk_partitions', side_effect=[[root, duplicate, removable], [root, duplicate, removable, host_drive, drivers]]
+        ):
+            self.assertEqual(fs._drive_paths(), [Path('/'), Path('/media/user/Backup'), Path('/mnt/d')])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX volumes')
+    def test_macos_lists_external_volumes_separately_from_system_volumes(self):
+        root = SimpleNamespace(device='/dev/disk1s1', mountpoint='/')
+        data = SimpleNamespace(device='/dev/disk1s2', mountpoint='/System/Volumes/Data')
+        removable = SimpleNamespace(device='/dev/disk2s1', mountpoint='/Volumes/Backup')
+        with patch.object(fs.sys, 'platform', 'darwin'), patch.object(fs.psutil, 'disk_partitions', return_value=[root, data, removable]):
+            self.assertEqual(fs._drive_paths(), [Path('/'), Path('/Volumes/Backup')])
+
     def test_environment_path_expansion(self):
         with patch.dict(os.environ, WEBAPP_EXPLORER_FIXTURE=str(self.allowed)):
             value = '%WEBAPP_EXPLORER_FIXTURE%' if os.name == 'nt' else '$WEBAPP_EXPLORER_FIXTURE'

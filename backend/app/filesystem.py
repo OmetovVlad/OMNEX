@@ -6,8 +6,10 @@ import os
 import shutil
 import stat
 import string
+import sys
 from pathlib import Path
 
+import psutil
 from fastapi import HTTPException
 
 PREVIEW_LIMIT = 256 * 1024
@@ -36,16 +38,43 @@ def checked_path(cfg, value: str) -> Path:
         raise HTTPException(400, 'Не удалось открыть указанный путь') from None
 
 
+def _drive_paths() -> list[Path]:
+    if os.name == 'nt':
+        return [Path(f'{letter}:\\') for letter in string.ascii_uppercase]
+
+    root = Path('/')
+    try:
+        partitions = psutil.disk_partitions()
+        root_device = next((p.device for p in partitions if p.mountpoint == '/'), None)
+        paths = {root: None}
+        for partition in partitions:
+            path = Path(partition.mountpoint)
+            if partition.device == root_device:
+                continue  # повторное подключение корневого тома
+            if sys.platform == 'darwin' and path.is_relative_to('/System/Volumes'):
+                continue  # служебные тома macOS
+            paths[path] = None
+        if sys.platform.startswith('linux'):
+            for partition in psutil.disk_partitions(all=True):
+                path = Path(partition.mountpoint)
+                if partition.fstype in ('9p', 'drvfs', 'cifs', 'smb3', 'nfs', 'nfs4', 'fuse.sshfs') and any(
+                    path.is_relative_to(parent) for parent in ('/mnt', '/media', '/run/media')
+                ):
+                    paths[path] = None
+        return list(paths)
+    except OSError:
+        return [root]
+
+
 def roots(cfg) -> dict:
     drives = []
-    candidates = [Path(f'{letter}:\\') for letter in string.ascii_uppercase] if os.name == 'nt' else [Path('/')]
-    for root in candidates:
+    for root in _drive_paths():
         if cfg.path_allowed(str(root)) and root.is_dir():
             try:
                 total, _, free = shutil.disk_usage(root)
             except OSError:
                 total = free = 0
-            drives.append({'path': str(root), 'name': root.drive or str(root), 'total': total, 'free': free})
+            drives.append({'path': str(root), 'name': root.drive or root.name or str(root), 'total': total, 'free': free})
     home = Path.home()
     folders = {'Desktop': home / 'Desktop', 'Personal': home / 'Documents',
                '{374DE290-123F-4565-9164-39C4925E467B}': home / 'Downloads'}

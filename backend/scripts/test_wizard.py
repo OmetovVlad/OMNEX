@@ -13,7 +13,47 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.wizard import cloudflare, telegram, vps  # noqa: E402
+from app.wizard.__main__ import Wizard  # noqa: E402
 from scripts import supervisor  # noqa: E402
+
+
+class ProjectAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.wizard = Wizard.__new__(Wizard)
+
+    def test_new_install_offers_full_access_by_default(self):
+        with (
+            patch.dict(os.environ, {"PROJECT_ROOTS": ""}),
+            patch.object(self.wizard, "env", return_value={}),
+            patch.object(self.wizard, "save") as save,
+            patch("app.wizard.ui.choose", return_value="all") as choose,
+        ):
+            self.wizard.projects()
+        self.assertEqual(choose.call_args.kwargs["default"], "all")
+        self.assertEqual(save.call_args.args[0]["PROJECT_ROOTS"], "*")
+
+    def test_reconfigure_keeps_existing_restricted_scope_by_default(self):
+        roots = {"PROJECT_ROOTS": str(Path.home() / "Projects")}
+        with (
+            patch.object(self.wizard, "env", return_value=roots),
+            patch.object(self.wizard, "save") as save,
+            patch.object(self.wizard, "project_folders", return_value=roots["PROJECT_ROOTS"]) as select,
+            patch("app.wizard.ui.choose", return_value="projects") as choose,
+        ):
+            self.wizard.projects()
+        self.assertEqual(choose.call_args.kwargs["default"], "projects")
+        select.assert_called_once_with((roots["PROJECT_ROOTS"],))
+        self.assertEqual(save.call_args.args[0]["PROJECT_ROOTS"], roots["PROJECT_ROOTS"])
+
+    def test_full_access_keeps_configured_project_shortcuts(self):
+        roots = {"PROJECT_ROOTS": str(Path.home() / "Projects")}
+        with (
+            patch.object(self.wizard, "env", return_value=roots),
+            patch.object(self.wizard, "save") as save,
+            patch("app.wizard.ui.choose", return_value="all"),
+        ):
+            self.wizard.projects()
+        self.assertEqual(save.call_args.args[0]["PROJECT_ROOTS"], f"*, {roots['PROJECT_ROOTS']}")
 
 
 class VpsTests(unittest.TestCase):
