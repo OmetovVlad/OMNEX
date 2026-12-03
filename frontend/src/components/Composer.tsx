@@ -203,7 +203,10 @@ export function Composer({ view }: { view: SessionView }) {
     }
   }
 
-  useEffect(() => onComposerInsert(view.sid, (t) => { setText(t); ref.current?.focus() }), [view.sid])
+  useEffect(() => onComposerInsert(view.sid, (t, append) => {
+    setText((prev) => (append && prev.trim() ? `${prev.trimEnd()}\n\n${t}` : t))
+    ref.current?.focus()
+  }), [view.sid])
 
   useEffect(() => {
     setText(sessionStorage.getItem(`draft:${view.sid}`) || '')

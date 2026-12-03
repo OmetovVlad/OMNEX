@@ -61,7 +61,8 @@ class MarketplaceTests(unittest.TestCase):
         invalid = [
             ("addon", {**ADDON, "script": "plugin.js"}),
             ("addon", {**ADDON, "actions": [{"label": "Shell", "command": "demo"}]}),
-            ("addon", {**ADDON, "schema_version": 2}),
+            ("addon", {**ADDON, "schema_version": 3}),
+            ("addon", {**ADDON, "schema_version": 2, "actions": []}),
             ("addon", {**ADDON, "actions": []}),
             ("addon", THEME),
             ("theme", {**THEME, "colors": {**COLORS, "bg": "url(example.test)"}}),

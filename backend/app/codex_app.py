@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .accounts import NO_WINDOW, kill_process
+from . import addons
 from .codex import CODEX_HOME, CodexWorker, _codex_cmd, webapp_mcp_args
 
 if TYPE_CHECKING:
@@ -401,17 +402,19 @@ class CodexAppWorker(CodexWorker):
         self._close_children("stopped")
 
     def _config_args(self) -> list[str]:
-        return webapp_mcp_args(self.mgr, self.sid)
+        return webapp_mcp_args(self.mgr, self.sid) + addons.codex_mcp()[0]
 
     async def _ensure_server(self) -> AppServer:
-        if self.server is not None and self.server.alive and self.server_account == self.account.id:
+        # После установки или настройки аддона app-server перезапускается, чтобы подхватить его MCP.
+        if (self.server is not None and self.server.alive and self.server_account == self.account.id
+                and (getattr(self, "server_addons", 0) == addons.generation or self.child_turns)):
             return self.server
         if self.server is not None:
             old, self.server = self.server, None
             await asyncio.to_thread(old.kill)
         args = _codex_cmd(self.account) + self._config_args() + ["app-server"]
         try:
-            server = AppServer(args, self.cwd, self.account.process_env(), asyncio.get_running_loop(),
+            server = AppServer(args, self.cwd, {**self.account.process_env(), **addons.codex_mcp()[1]}, asyncio.get_running_loop(),
                                self._on_message, self._on_exit)
         except OSError as e:
             raise RuntimeError(f"Не удалось запустить Codex app-server: {e}") from e
@@ -423,6 +426,7 @@ class CodexAppWorker(CodexWorker):
             await asyncio.to_thread(server.kill)
             raise RuntimeError(f"Codex app-server не запустился: {e}") from None
         self.server, self.server_account, self.loaded_thread = server, self.account.id, None
+        self.server_addons = addons.generation
         return server
 
     def _on_exit(self, server: AppServer) -> None:

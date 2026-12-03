@@ -9,6 +9,7 @@ export const PANEL_SPECS = {
   terminal: { default: 720, min: 320, max: 1600 },
   office: { default: 560, min: 360, max: 1600 },
   agents: { default: 480, min: 320, max: 1600 },
+  addon: { default: 520, min: 320, max: 1600 },
   content: { default: 768, min: 480, max: 1800 },
   fileDialogWidth: { default: 1152, min: 620, max: 2400 },
   fileDialogHeight: { default: 720, min: 360, max: 1800 },

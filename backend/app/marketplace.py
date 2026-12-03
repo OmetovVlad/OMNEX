@@ -7,7 +7,7 @@ import time
 from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from fastapi import APIRouter, HTTPException, Query
@@ -84,7 +84,109 @@ class Addon(Manifest):
     actions: list[Action] = Field(min_length=1, max_length=8)
 
 
+SETTING_KEY = r"^[a-z][a-z0-9_]{0,31}$"
+HTTPS_URL = r"^https://[^\s{}]{1,2040}$"
+ORIGIN = r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$"
+REPO_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}){0,7}")
+HEADER_NAME = r"^[A-Za-z0-9-]{1,64}$"
+TEMPLATE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
+
+
+class Setting(ManifestModel):
+    key: str = Field(pattern=SETTING_KEY)
+    label: str = Field(min_length=1, max_length=60)
+    secret: bool = False
+    required: bool = False
+    placeholder: str = Field(default="", max_length=80)
+    help: str = Field(default="", max_length=200)
+    link: str = Field(default="", max_length=2048, pattern=r"^(?:https://\S+)?$")
+
+
+Headers = Annotated[dict[Annotated[str, Field(pattern=HEADER_NAME)], Annotated[str, Field(max_length=512)]], Field(max_length=4)]
+
+
+def _check_headers(headers: dict[str, str]) -> None:
+    lowered = [name.lower() for name in headers]
+    if len(set(lowered)) != len(lowered) or {"host", "cookie", "content-length"} & set(lowered):
+        raise ValueError("Forbidden or duplicate header")
+    if any(re.search(r"[\r\n\0]", value) for value in headers.values()):
+        raise ValueError("Invalid header value")
+
+
+class Network(ManifestModel):
+    origin: str = Field(pattern=ORIGIN)
+    headers: Headers = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid(self):
+        _check_headers(self.headers)
+        return self
+
+
+class Mcp(ManifestModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    url: str = Field(pattern=HTTPS_URL)
+    headers: Headers = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid(self):
+        if self.name.startswith("webapp"):
+            raise ValueError("Reserved MCP name")
+        _check_headers(self.headers)
+        return self
+
+
+class Panel(ManifestModel):
+    title: str = Field(min_length=1, max_length=40)
+    entry: str = Field(max_length=200)
+    icon: str = Field(default="", max_length=200)
+    images: list[Annotated[str, Field(pattern=ORIGIN)]] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def paths(self):
+        # Путь внутри репозитория: без «..», начальных точек и обратных слешей.
+        for path in (self.entry, self.icon):
+            if path and (not REPO_PATH.fullmatch(path) or any(part.strip(".") == "" for part in path.split("/"))):
+                raise ValueError("Invalid repository path")
+        return self
+
+
+class AddonV2(ManifestModel):
+    schema_version: Literal[2]
+    type: Literal["addon"]
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=320)
+    version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$", max_length=32)
+    actions: list[Action] = Field(default_factory=list, max_length=8)
+    settings: list[Setting] = Field(default_factory=list, max_length=8)
+    network: list[Network] = Field(default_factory=list, max_length=4)
+    mcp: list[Mcp] = Field(default_factory=list, max_length=2)
+    panel: Panel | None = None
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if not (self.panel or self.mcp or self.actions):
+            raise ValueError("Addon has nothing to install")
+        keys = [setting.key for setting in self.settings]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Duplicate setting key")
+        if len({entry.origin for entry in self.network}) != len(self.network) or len({m.name for m in self.mcp}) != len(self.mcp):
+            raise ValueError("Duplicate network origin or MCP name")
+        for value in (*(v for n in self.network for v in n.headers.values()), *(v for m in self.mcp for v in m.headers.values())):
+            if any(key not in keys for key in TEMPLATE.findall(value)):
+                raise ValueError("Header refers to an unknown setting")
+        return self
+
+
 MANIFEST = TypeAdapter(Annotated[Theme | Addon, Field(discriminator="type")])
+MANIFEST_V2 = TypeAdapter(AddonV2)
+
+
+def parse_manifest(raw: bytes):
+    """v1 — тема или шаблоны; v2 — аддон с панелью, сетью и MCP."""
+    if json.loads(raw).get("schema_version") == 2:
+        return MANIFEST_V2.validate_json(raw)
+    return MANIFEST.validate_json(raw)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -152,12 +254,40 @@ def catalog(kind: Kind, page: int = Query(default=1, ge=1, le=MAX_PAGE)) -> dict
     return _catalog(kind, page, int(time.monotonic() // 300))
 
 
-@router.get("/package/{owner}/{name}")
-def package(owner: str, name: str, kind: Kind) -> dict:
-    repo = f"{owner}/{name}"
-    if not _valid_repo(repo):
-        raise HTTPException(400, "Неверное имя репозитория GitHub.")
-    data = _github_json(f"/repos/{repo}/contents/omnex.json", limit=64 * 1024)
+def github_raw(repo: str, path: str, ref: str, limit: int) -> bytes:
+    """Файл репозитория на конкретном коммите (до 100 МиБ у GitHub, у нас — limit)."""
+    request = Request(f"https://api.github.com/repos/{repo}/contents/{quote(path)}?ref={ref}", headers={
+        "Accept": "application/vnd.github.raw",
+        "X-GitHub-Api-Version": "2026-03-10",
+        "User-Agent": "Omnex-Marketplace",
+    })
+    try:
+        with github.open(request, timeout=20) as response:
+            raw = response.read(limit + 1)
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(404, f"В репозитории нет файла {path}.") from exc
+        if exc.code in (403, 429):
+            raise HTTPException(503, "GitHub ограничил число запросов. Попробуйте позже.") from exc
+        raise HTTPException(502, "GitHub не вернул файл аддона.") from exc
+    except OSError as exc:
+        raise HTTPException(502, "Не удалось получить файл из GitHub.") from exc
+    if len(raw) > limit:
+        raise HTTPException(422, f"Файл {path} больше допустимого размера.")
+    return raw
+
+
+def head_commit(repo: str) -> str:
+    data = _github_json(f"/repos/{repo}/commits/HEAD", limit=4 * 1024 * 1024)
+    sha = data.get("sha")
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise HTTPException(502, "GitHub вернул некорректный коммит.")
+    return sha
+
+
+def read_manifest(repo: str, ref: str | None = None):
+    path = f"/repos/{repo}/contents/omnex.json"
+    data = _github_json(path, {"ref": ref}, limit=64 * 1024) if ref else _github_json(path, limit=64 * 1024)
     revision, size, content = data.get("sha"), data.get("size"), data.get("content")
     try:
         if (data.get("type") != "file" or data.get("encoding") != "base64"
@@ -167,9 +297,23 @@ def package(owner: str, name: str, kind: Kind) -> dict:
         raw = base64.b64decode(content.replace("\n", ""), validate=True)
         if len(raw) != size:
             raise ValueError("Invalid file size")
-        manifest = MANIFEST.validate_json(raw)
-        if manifest.type != kind:
-            raise ValueError("Type does not match the repository topic")
+        return revision, parse_manifest(raw)
     except ValueError as exc:
         raise HTTPException(422, "Файл omnex.json не соответствует формату маркетплейса.") from exc
-    return {"repo": repo, "revision": revision, "manifest": manifest.model_dump(by_alias=True)}
+
+
+@router.get("/package/{owner}/{name}")
+def package(owner: str, name: str, kind: Kind) -> dict:
+    repo = f"{owner}/{name}"
+    if not _valid_repo(repo):
+        raise HTTPException(400, "Неверное имя репозитория GitHub.")
+    revision, manifest = read_manifest(repo)
+    if manifest.type != kind:
+        raise HTTPException(422, "Файл omnex.json не соответствует формату маркетплейса.")
+    result = {"repo": repo, "revision": revision}
+    if manifest.schema_version == 2:
+        # Аддон v2 ставится с конкретного коммита: пользователь видит ровно те разрешения, что будут установлены.
+        commit = head_commit(repo)
+        revision, manifest = read_manifest(repo, commit)
+        result.update(revision=revision, commit=commit)
+    return {**result, "manifest": manifest.model_dump(by_alias=True, exclude_none=True)}

@@ -1,10 +1,13 @@
 import { ArrowDownToLine, ExternalLink, Package, Palette, Store } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
-import { githubRepoUrl, installPackage, removePackage, useMarketplace, type MarketPackage, type PackageKind } from '../lib/marketplace'
+import { githubRepoUrl, installPackage, isV2, removePackage, useMarketplace, type MarketPackage, type PackageKind, type RemotePackage } from '../lib/marketplace'
+import { addonTool, installAddon, openAddonSettings, removeAddon, useAddons, type AddonV2Manifest, type ServerAddon } from '../lib/addons'
 import { getPref, setPref, subscribeTheme, themePreference } from '../lib/theme'
 import { closeWindow } from '../lib/windows'
-import { toast } from '../store'
+import { toast, toggleTool, useStore } from '../store'
+import { AddonIcon } from './AddonIcon'
+import { AddonPermissions } from './AddonSettings'
 import { MarketplaceGuide } from './MarketplaceGuide'
 import { Window, WindowBody } from './Window'
 
@@ -137,12 +140,68 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
   </article>
 }
 
+/** Аддон v2: ставится на сервер с конкретного коммита; разрешения видны до установки. */
+function AddonDetails({ repo, commit, manifest, server, onRemoved }: { repo: string; commit?: string; manifest: AddonV2Manifest; server?: ServerAddon; onRemoved: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const activeTool = useStore((s) => s.activeTool)
+  const current = !!server && (!commit || server.commit === commit)
+  const install = async () => {
+    if (!commit) return
+    setBusy(true)
+    try {
+      const addon = await installAddon(repo, commit)
+      toast(server ? `${manifest.name} обновлён` : `${manifest.name} установлен`)
+      if (!addon.settings.configured) openAddonSettings(addon.repo)
+    } catch (e) { toast((e as Error).message) } finally { setBusy(false) }
+  }
+  const remove = async () => {
+    if (!server || !confirm(`Удалить аддон «${manifest.name}» и его ключи с этого ПК?`)) return
+    try { await removeAddon(server.repo); onRemoved() } catch (e) { toast((e as Error).message) }
+  }
+  const tool = server ? addonTool(server.repo) : null
+  return <article className="space-y-4 rounded-xl border border-line bg-bg p-4">
+    <div className="flex items-start gap-3">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface">{server ? <AddonIcon addon={server} size={20} /> : <Package size={20} />}</span>
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <h3 className="font-semibold wrap-anywhere">{manifest.name}</h3>
+          <span className="meta">v{manifest.version}</span>
+          {server && !current && <span className="meta">· установлена v{server.manifest.version}</span>}
+        </div>
+        <RepoLink repo={repo} />
+        <p className="mt-2 text-sm wrap-anywhere text-muted">{manifest.description}</p>
+      </div>
+    </div>
+    <section className="space-y-2">
+      <h4 className="caption">Что получит аддон</h4>
+      <AddonPermissions manifest={manifest} />
+    </section>
+    {manifest.actions.length > 0 && <section className="space-y-2">
+      <h4 className="caption">Шаблоны для чата</h4>
+      {manifest.actions.map((action, index) => <details key={index} className="rounded-lg border border-line px-3 py-2 text-sm">
+        <summary className="cursor-pointer wrap-anywhere">{action.label}</summary>
+        <pre className="mt-2 max-h-48 overflow-auto text-xs wrap-anywhere whitespace-pre-wrap text-muted">{action.text}</pre>
+      </details>)}
+    </section>}
+    <div className="flex flex-wrap items-center gap-2">
+      {!current && commit && <button className={PRIMARY} disabled={busy} onClick={() => void install()}><ArrowDownToLine size={14} /> {busy ? 'Устанавливаем…' : server ? 'Обновить' : 'Установить'}</button>}
+      {current && manifest.panel && tool && <button className={PRIMARY} onClick={() => { if (activeTool !== tool) toggleTool(tool); closeWindow('marketplace') }}>Открыть панель</button>}
+      {server && <button className={BUTTON} onClick={() => openAddonSettings(server.repo)}>Настройки{server.settings.configured ? '' : ' · не заполнены'}</button>}
+      {server && <button className={`${BUTTON} text-bad`} onClick={() => void remove()}>Удалить</button>}
+    </div>
+    {commit && <p className="meta">Коммит {commit.slice(0, 7)} · обновления ставятся только вручную</p>}
+  </article>
+}
+
 function RemoteDetails({ selection, installed, onRemoved }: { selection: Selection; installed?: MarketPackage; onRemoved: () => void }) {
   const path = selection.repo.split('/').map(encodeURIComponent).join('/')
-  const { result, retry } = useRequest<MarketPackage>(`/api/marketplace/package/${path}?kind=${selection.kind}`)
+  const { result, retry } = useRequest<RemotePackage>(`/api/marketplace/package/${path}?kind=${selection.kind}`)
+  const server = useAddons((s) => s.list.find((a) => a.repo.toLowerCase() === selection.repo.toLowerCase()))
   if (!result) return <p role="status" className="text-sm text-muted">Читаем манифест GitHub…</p>
   if ('error' in result) return <Failed message={result.error} retry={retry} />
-  return <Details pkg={result.data} installed={installed} onRemoved={onRemoved} />
+  const pkg = result.data
+  if (isV2(pkg.manifest)) return <AddonDetails repo={pkg.repo} commit={pkg.commit} manifest={pkg.manifest} server={server} onRemoved={onRemoved} />
+  return <Details pkg={pkg as MarketPackage} installed={installed} onRemoved={onRemoved} />
 }
 
 export function Marketplace() {
@@ -151,6 +210,9 @@ export function Marketplace() {
   const [guideKind, setGuideKind] = useState<PackageKind>('theme')
   const [selected, setSelected] = useState<Selection | null>(null)
   const installed = useMarketplace((state) => state.installed)
+  const serverAddons = useAddons((state) => state.list)
+  const serverSelected = selected?.local ? serverAddons.find((a) => a.repo.toLowerCase() === selected.repo.toLowerCase()) : undefined
+  const installedCount = installed.length + serverAddons.length
   const current = selected ? installed.find((entry) => entry.repo.toLowerCase() === selected.repo.toLowerCase()) : undefined
   const back = () => setSelected(null)
   const showTab = (next: Tab) => {
@@ -166,15 +228,22 @@ export function Marketplace() {
       {TABS.map(([value, title]) => <button key={value} aria-pressed={tab === value}
         className={`tab-pill ${tab === value ? 'is-active' : ''}`}
         onClick={() => showTab(value)}>
-        {title}{value === 'installed' && installed.length > 0 ? ` · ${installed.length}` : ''}
+        {title}{value === 'installed' && installedCount > 0 ? ` · ${installedCount}` : ''}
       </button>)}
     </div>
     <WindowBody className="pt-4">
-      {selected ? selected.local && current ? (
+      {selected ? serverSelected ? (
+        <div className="space-y-3">
+          <AddonDetails repo={serverSelected.repo} manifest={serverSelected.manifest} server={serverSelected} onRemoved={back} />
+          <button className={BUTTON} onClick={() => setSelected({ ...selected, local: false })}>Проверить обновления</button>
+        </div>
+      ) : selected.local && current ? (
         <Details pkg={current} installed={current} onRemoved={back} onCheck={() => setSelected({ ...selected, local: false })} />
       ) : <RemoteDetails key={`${selected.kind}:${selected.repo}`} selection={selected} installed={current} onRemoved={back} />
-        : tab === 'installed' ? installed.length ? (
+        : tab === 'installed' ? installedCount ? (
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3">
+            {serverAddons.map((entry) => <Card key={entry.repo} repo={entry.repo} name={entry.manifest.name} description={entry.manifest.description}
+              kind="addon" onOpen={() => setSelected({ repo: entry.repo, kind: 'addon', local: true })} />)}
             {installed.map((entry) => <Card key={entry.repo} repo={entry.repo} name={entry.manifest.name} description={entry.manifest.description}
               kind={entry.manifest.type} onOpen={() => setSelected({ repo: entry.repo, kind: entry.manifest.type, local: true })} />)}
           </div>

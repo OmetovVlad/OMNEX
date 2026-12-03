@@ -13,6 +13,9 @@ import { Office } from './Office'
 import { ResizeHandle } from './ResizeHandle'
 import { ServicesPanel } from './ServicesPanel'
 import { AgentsPanel } from './Subagents'
+import { AddonIcon } from './AddonIcon'
+import { AddonPanel } from './AddonPanel'
+import { addonTool, useAddons } from '../lib/addons'
 
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
 
@@ -43,9 +46,13 @@ export function WorkspaceTools() {
   const sizes = useLayout((s) => s.sizes)
   const sidebarWidth = clampSize(sizes.sidebar, { min: 220, max: Math.min(480, available.width * .35) })
   const maxWidth = Math.max(320, available.width - sidebarWidth - 52 - 320)
-  const panelWidth = clampSize(sizes[active || 'browser'], { min: 320, max: maxWidth })
+  const sizeKey = active?.startsWith('addon:') ? 'addon' : (active as Exclude<typeof active, `addon:${string}`>) || 'browser'
+  const panelWidth = clampSize(sizes[sizeKey], { min: 320, max: maxWidth })
   const availableTools = terminal ? tools : tools.filter((t) => t.id !== 'terminal')
-  const tool = availableTools.find((t) => t.id === active)
+  // Аддоны с панелью встают в ту же колонку, что и встроенные инструменты.
+  const addons = useAddons((s) => s.list).filter((a) => a.manifest.panel)
+  const addon = addons.find((a) => addonTool(a.repo) === active)
+  const tool = addon ? { panel: `Панель ${addon.manifest.panel!.title}`, width: `Ширина панели ${addon.manifest.panel!.title}` } : availableTools.find((t) => t.id === active)
   const close = () => {
     closeTool()
     rail.current?.querySelector<HTMLButtonElement>(`[data-tool="${active}"]`)?.focus({ preventScroll: true })
@@ -54,10 +61,11 @@ export function WorkspaceTools() {
   return <>
     {active && tool && <aside id="workspace-tool-panel" aria-label={tool.panel}
       style={{ '--tool-panel-width': `${panelWidth}px` } as CSSProperties}
-      className={`app-tool-panel app-${active}-panel`}>
+      className={`app-tool-panel app-${addon ? 'addon' : active}-panel`}>
       <ResizeHandle label={tool.width} edge="left"
-        value={panelWidth} min={320} max={maxWidth} onChange={(width) => setPanelSize(active, width)} onReset={() => resetPanelSize(active)} />
-      {active === 'browser' ? <BrowserPanel onClose={close} />
+        value={panelWidth} min={320} max={maxWidth} onChange={(width) => setPanelSize(sizeKey, width)} onReset={() => resetPanelSize(sizeKey)} />
+      {addon ? <AddonPanel key={addon.repo} addon={addon} onClose={close} />
+        : active === 'browser' ? <BrowserPanel onClose={close} />
         : active === 'git' ? <GitPanel onClose={close} />
         : active === 'services' ? <ServicesPanel onClose={close} />
         : active === 'terminal' ? <Suspense fallback={<div className="p-3 text-sm text-muted">Загрузка терминала…</div>}><TerminalPanel onClose={close} /></Suspense>
@@ -76,6 +84,16 @@ export function WorkspaceTools() {
         {id === 'files' && <span aria-hidden="true" className={`workspace-tool-dot ${CONN[conn].dot}`} />}
         <span className="workspace-tool-label" aria-hidden="true">{label}</span>
       </button>
+      })}
+      {addons.map((a) => {
+        const id = addonTool(a.repo)
+        return <button key={id} type="button" data-tool={id}
+          aria-label={a.manifest.panel!.title} aria-pressed={active === id} aria-expanded={active === id} aria-controls={active === id ? 'workspace-tool-panel' : undefined}
+          onClick={() => toggleTool(id)} className={`workspace-tool ${active === id ? 'is-active' : ''}`}>
+          <AddonIcon addon={a} />
+          {!a.settings.configured && <span aria-hidden="true" className="workspace-tool-dot bg-warn" />}
+          <span className="workspace-tool-label" aria-hidden="true">{a.manifest.panel!.title}</span>
+        </button>
       })}
     </nav>
   </>

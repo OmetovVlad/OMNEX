@@ -12,6 +12,8 @@ import { ChatWindows } from './components/ChatWindows'
 import { Lightbox } from './components/Lightbox'
 import { Login } from './components/Login'
 import { Marketplace } from './components/Marketplace'
+import { AddonSettings } from './components/AddonSettings'
+import { loadAddons } from './lib/addons'
 import { Sidebar } from './components/Sidebar'
 import { UpdateDialog } from './components/UpdateDialog'
 import { baseName, foldPath, timeAgo } from './lib/format'
@@ -105,6 +107,7 @@ export default function App() {
   const providersOpen = useStore((s) => s.providersOpen)
   const marketplaceOpen = useWindows((s) => !!s.open.marketplace)
   const updateOpen = useWindows((s) => !!s.open.update)
+  const addonSettingsOpen = useWindows((s) => !!s.open['addon-settings'])
   const lightbox = useStore((s) => s.lightbox)
 
   useEffect(() => {
@@ -114,17 +117,20 @@ export default function App() {
     checkAuth()
   }, [])
 
+  useEffect(() => { if (auth === 'in') void loadAddons() }, [auth])
+
   // системная кнопка «Назад» в Telegram закрывает открытую панель
   useEffect(() => {
     if (lightbox) setBackButton(closeLightbox)
     else if (providersOpen) setBackButton(() => toggleProviders(false))
     else if (accountsOpen) setBackButton(() => toggleAccounts(false))
     else if (updateOpen) setBackButton(() => closeWindow('update'))
+    else if (addonSettingsOpen) setBackButton(() => closeWindow('addon-settings'))
     else if (marketplaceOpen) setBackButton(() => closeWindow('marketplace'))
     else if (sidebar) setBackButton(() => toggleSidebar(false))
     else if (activeTool) setBackButton(closeTool)
     else setBackButton(null)
-  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, activeTool])
+  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, activeTool])
 
   useEffect(() => {
     const running = view?.state.running
@@ -141,6 +147,7 @@ export default function App() {
       {providersOpen && <Providers onClose={() => toggleProviders(false)} />}
       <ChatWindows />
       {marketplaceOpen && <Marketplace />}
+      {addonSettingsOpen && <AddonSettings />}
       {updateOpen && <UpdateDialog />}
       <main ref={main} className="app-main flex min-w-0 flex-1">
         {page === 'jobs' ? <Jobs /> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}

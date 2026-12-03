@@ -51,7 +51,8 @@ export function MarketplaceGuide({ initialKind }: { initialKind: PackageKind }) 
         <p>Если палитра не проходит проверку, увеличьте контраст: минимум 4,5:1 для <code>fg</code> и <code>muted</code> на всех четырёх фонах и для <code>on-accent</code> на обоих акцентах.</p>
       </> : <>
         <p>В <code>actions</code> добавьте от одного до восьми шаблонов. <code>label</code> — подпись в меню (до 60 символов), <code>text</code> — текст для черновика (до 2000 символов).</p>
-        <p>После установки в поле ввода появится меню «Шаблоны аддонов». Плагины сейчас добавляют только текст: они не отправляют сообщения и не запускают JavaScript или команды.</p>
+        <p>После установки в поле ввода появится меню «Шаблоны аддонов». Такие плагины добавляют только текст: они не отправляют сообщения и не запускают JavaScript или команды.</p>
+        <p><strong className="text-fg">Аддоны v2</strong> (<code>schema_version: 2</code>) умеют больше: свою панель в правой колонке (HTML в песочнице без доступа к Omnex), запросы к объявленным API с ключами пользователя — ключи хранит сервер Omnex, — и MCP-серверы для Claude и Codex. Пользователь видит все разрешения до установки. Формат манифеста и API панели описаны в <a className="text-fg underline underline-offset-2" href="https://github.com/OmetovVlad/OMNEX/blob/main/backend/ADDONS.md" target="_blank" rel="noopener noreferrer">ADDONS.md</a>.</p>
       </>}
     </div>
   </section>

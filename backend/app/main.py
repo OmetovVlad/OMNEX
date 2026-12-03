@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config
-from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace
+from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons
 from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 cfg = load_config()
 mgr = Manager(cfg, ENV_PATH)
 hidden_projects = HiddenProjects(cfg.data_dir)
+addons.configure(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
 browser = Browser(cfg)
 mgr.browser = browser
@@ -168,6 +169,7 @@ def require_auth(request: Request) -> None:
 
 app.include_router(mcp.router, dependencies=[Depends(require_auth)])
 app.include_router(marketplace.router, dependencies=[Depends(require_auth)])
+app.include_router(addons.router, dependencies=[Depends(require_auth)])
 
 # --- вход ---
 class LoginIn(BaseModel):

@@ -1,11 +1,15 @@
 import { create } from 'zustand'
+import type { AddonV2Manifest } from './addons'
 
 export const PALETTE_KEYS = ['bg', 'side', 'surface', 'surface2', 'line', 'fg', 'muted', 'faint', 'accent', 'accent-hi', 'on-accent'] as const
 export type PackageKind = 'theme' | 'addon'
-type Manifest = { name: string; description: string; version: string }
+type Manifest = { schema_version?: 1; name: string; description: string; version: string }
 export type ThemeManifest = Manifest & { type: 'theme'; base: 'light' | 'dark'; colors: Record<typeof PALETTE_KEYS[number], string> }
 type AddonManifest = Manifest & { type: 'addon'; actions: { label: string; text: string }[] }
 export type MarketPackage = { repo: string; revision: string; manifest: ThemeManifest | AddonManifest }
+/** Ответ каталога: аддон v2 приходит с коммитом, на котором его можно установить. */
+export type RemotePackage = { repo: string; revision: string; commit?: string; manifest: ThemeManifest | AddonManifest | AddonV2Manifest }
+export const isV2 = (manifest: RemotePackage['manifest']): manifest is AddonV2Manifest => manifest.schema_version === 2
 
 const STORAGE = 'marketplace:v1'
 

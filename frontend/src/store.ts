@@ -12,7 +12,7 @@ import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine,
 
 type Conn = 'connecting' | 'online' | 'offline'
 export type Toast = { text: string; action?: { label: string; run: () => void } }
-export type WorkspaceTool = 'browser' | 'files' | 'git' | 'services' | 'office' | 'agents' | 'terminal'
+export type WorkspaceTool = 'browser' | 'files' | 'git' | 'services' | 'office' | 'agents' | 'terminal' | `addon:${string}`
 
 type Store = {
   auth: 'unknown' | 'in' | 'out'

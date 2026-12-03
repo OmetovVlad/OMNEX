@@ -1,11 +1,16 @@
 import { Package } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useMarketplace } from '../lib/marketplace'
+import { useAddons } from '../lib/addons'
 import { Dropdown, MenuItem } from './Dropdown'
 
 export function ComposerAddons({ onInsert }: { onInsert: (text: string) => void }) {
   const installed = useMarketplace((state) => state.installed)
-  const addons = installed.flatMap((entry) => entry.manifest.type === 'addon' ? [{ repo: entry.repo, ...entry.manifest }] : [])
+  const server = useAddons((state) => state.list)
+  const addons = [
+    ...installed.flatMap((entry) => entry.manifest.type === 'addon' ? [{ repo: entry.repo, ...entry.manifest }] : []),
+    ...server.filter((entry) => entry.manifest.actions.length).map((entry) => ({ repo: entry.repo, ...entry.manifest })),
+  ]
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   if (!addons.length) return null

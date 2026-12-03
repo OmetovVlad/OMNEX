@@ -20,7 +20,7 @@ import tomllib
 import uuid
 from .codex_compact import compact_thread
 from .codex_context import read_context, read_rate_limits
-from . import codex_history
+from . import addons, codex_history
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from .accounts import Account, NO_WINDOW, SYSTEM_DIR, cli_binary, kill_process, read_json, save_json
@@ -531,7 +531,7 @@ class CodexWorker:
             # в exec-режиме Codex не может спросить разрешение — даём полный доступ, как «Без вопросов»
             args += ["--dangerously-bypass-approvals-and-sandbox"]
         args += ["-c", 'approval_policy="never"']
-        args += webapp_mcp_args(self.mgr, self.sid)
+        args += webapp_mcp_args(self.mgr, self.sid) + addons.codex_mcp()[0]
         model = prefs["model"]
         if model and model != "default":
             args += ["-m", model]
@@ -564,7 +564,7 @@ class CodexWorker:
         self.stopped = False
         self.turn_id = uuid.uuid4().hex[:12]  # id элементов Codex (item_0…) повторяются в каждом ходе
         args = self._args(paths)
-        env = self.account.process_env()
+        env = {**self.account.process_env(), **addons.codex_mcp()[1]}
         loop = asyncio.get_running_loop()
         lines: asyncio.Queue = asyncio.Queue()
 

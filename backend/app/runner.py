@@ -18,7 +18,7 @@ from typing import Any
 
 import claude_agent_sdk as sdk
 
-from . import sessinfo
+from . import addons, sessinfo
 from .config import PERMISSION_MODES, Config
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
@@ -291,6 +291,8 @@ class Worker:
             mcp_servers[DELEGATION_SERVER] = delegation.mcp_config(self.sid)
         if browser := getattr(self.mgr, "browser", None):
             mcp_servers["webapp_browser"] = browser.mcp_config(self.sid)
+        # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
+        mcp_servers = {**addons.claude_mcp(), **mcp_servers}
         options = sdk.ClaudeAgentOptions(
             cwd=self.cwd,
             cli_path=cli_binary("claude", cfg.cli_path),
