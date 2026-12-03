@@ -39,13 +39,14 @@ export function Diff({ oldText, newText }: { oldText: string; newText: string })
     <div className="overflow-hidden rounded-md border border-line/70 bg-code font-mono text-[12.5px] leading-[1.55]">
       <div className="overflow-x-auto">
         {shown.map((l, i) => (
+          // flex + w-max: длинная строка прокручивается целиком, а не переносится между знаком и кодом
           <div
             key={i}
-            className={
+            className={`flex w-max min-w-full ${
               l.type === 'add' ? 'bg-add-bg text-add-fg' : l.type === 'del' ? 'bg-del-bg text-del-fg' : 'text-muted'
-            }
+            }`}
           >
-            <span className="inline-block w-6 select-none text-center opacity-60">
+            <span className="w-6 shrink-0 select-none text-center opacity-60">
               {l.type === 'add' ? '+' : l.type === 'del' ? '−' : ''}
             </span>
             <span className="whitespace-pre pr-3">{l.text || ' '}</span>

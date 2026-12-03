@@ -1,12 +1,117 @@
-# OMNEX
+<p align="center">
+  <img src="docs/images/banner.jpg" alt="OMNEX — ваши агенты Claude Code и Codex в браузере и в Telegram" width="100%">
+</p>
 
-Веб-интерфейс для Claude Code и Codex CLI: чаты с агентами из браузера или Telegram Mini App,
-работа с проектами на своём ПК, git, файлы, задания по расписанию, встроенный браузер для агентов,
-несколько аккаунтов и делегирование задач между агентами.
+<p align="center">
+  <a href="LICENSE"><img alt="Лицензия AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-8b5cf6?style=flat-square"></a>
+  <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-3b5bff?style=flat-square">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-22d3ee?style=flat-square&logo=python&logoColor=white">
+  <img alt="Claude Code" src="https://img.shields.io/badge/Claude%20Code-supported-d97757?style=flat-square">
+  <img alt="Codex" src="https://img.shields.io/badge/Codex-supported-10a37f?style=flat-square">
+  <img alt="Telegram Mini App" src="https://img.shields.io/badge/Telegram-Mini%20App-26a5e4?style=flat-square&logo=telegram&logoColor=white">
+</p>
 
-Приложение работает на вашем компьютере и использует установленные на нём CLI и ваши подписки.
+<p align="center">
+  <a href="#возможности">Возможности</a> ·
+  <a href="#скриншоты">Скриншоты</a> ·
+  <a href="#установка">Установка</a> ·
+  <a href="#как-это-устроено">Как это устроено</a> ·
+  <a href="#безопасность">Безопасность</a>
+</p>
 
-Работает на **Windows 10/11, macOS и Linux**.
+**OMNEX** — веб-интерфейс для **Claude Code** и **Codex CLI**. Агенты работают на вашем компьютере, с вашими
+проектами и подписками, а управлять ими можно откуда угодно: из браузера или прямо из Telegram.
+Установка — один запуск: установщик сам ставит всё нужное и подключает ваш домен и бота.
+
+<p align="center">
+  <img src="docs/images/screen-chat.png" alt="Чат с агентом: план, правки файлов с diff, запуск тестов и итог" width="100%">
+</p>
+
+## Возможности
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**💬 Claude Code и Codex в одном окне**<br>
+Чаты по проектам, план агента, правки файлов с diff, вывод команд. Можно сменить агента посреди чата —
+история сохранится.
+
+</td>
+<td width="50%" valign="top">
+
+**📱 Telegram Mini App**<br>
+Тот же интерфейс в Telegram: поставили задачу с телефона, получили результат. Вход по аккаунту Telegram,
+без пароля.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🌿 Git и файлы рядом с чатом**<br>
+Изменения, ветки, история, коммит в один клик; проводник с предпросмотром файлов — без переключения
+в редактор.
+
+</td>
+<td valign="top">
+
+**🏢 Офис агентов**<br>
+Все агенты всех аккаунтов в одном пиксельном офисе: кто работает, кто ждёт вас, чем занят прямо сейчас.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🌐 Браузер для агентов**<br>
+Агенты открывают сайты, заполняют формы и загружают файлы во встроенном браузере, а вы смотрите
+трансляцию и можете перехватить управление.
+
+</td>
+<td valign="top">
+
+**⏰ Задания по расписанию**<br>
+Утренний отчёт, проверка зависимостей, ночной бэкап — агент запускается сам по расписанию,
+результат виден в истории запусков.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**👥 Несколько аккаунтов и субагенты**<br>
+Рабочий и личный аккаунты Claude, команда в Codex, API-провайдеры. Агенты могут делегировать задачи
+друг другу.
+
+</td>
+<td valign="top">
+
+**🧩 Скиллы, MCP и маркетплейс**<br>
+Свои навыки и MCP-серверы для агентов, темы и дополнения интерфейса. Веб-терминал — для тех,
+кому нужна консоль.
+
+</td>
+</tr>
+</table>
+
+## Скриншоты
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/screen-git.png" alt="Панель git рядом с чатом: изменения и diff"><br><sub><b>Git рядом с чатом</b> — что изменил агент, видно сразу</sub></td>
+<td width="50%"><img src="docs/images/screen-office.png" alt="Офис агентов"><br><sub><b>Офис агентов</b> — кто чем занят по всем аккаунтам</sub></td>
+</tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/phone-chat.png" alt="OMNEX на телефоне: ответ агента" width="32%">
+  &nbsp;
+  <img src="docs/images/phone-diff.png" alt="OMNEX на телефоне: правки и тесты" width="32%">
+</p>
+<p align="center"><sub>На телефоне и в Telegram — тот же интерфейс</sub></p>
+
+> Скриншоты сняты на демо-данных: `backend/scripts/demo_server.py` и `backend/scripts/readme_shots.py`.
 
 ## Установка
 
@@ -23,7 +128,8 @@ cd OMNEX
 ./install.sh
 ```
 
-Что делает установщик:
+<details>
+<summary><b>Что делает установщик</b></summary>
 
 1. Проверяет и ставит недостающее: Python 3.12+, Node.js 20+, Git — через winget, Homebrew, apt, dnf,
    pacman или zypper. Может попросить пароль администратора или sudo.
@@ -45,14 +151,20 @@ cd OMNEX
 Повторный запуск установщика ничего не ломает: можно перенастроить любой шаг. Отдельные шаги:
 `backend/.venv/bin/python -m app.wizard --only publish,telegram` (на Windows — `backend\.venv\Scripts\python.exe`).
 
-## Запуск вручную
+</details>
+
+<details>
+<summary><b>Запуск вручную и автозапуск</b></summary>
 
 - Windows: `backend\run.bat`; macOS/Linux: `./run.sh` — только этот компьютер, без туннеля.
 - Супервизор с туннелем и перезапуском при сбоях: `python scripts/supervisor.py` из папки `backend`.
 - Автозапуск на macOS/Linux: `./autostart.sh install | status | uninstall` (systemd или launchd);
   на Windows установщик добавляет ярлык в папку «Автозагрузка».
 
-## Настройка
+</details>
+
+<details>
+<summary><b>Настройка</b></summary>
 
 Все настройки — в `backend/.env`, с описанием в `backend/.env.example`. Главное:
 
@@ -63,14 +175,29 @@ PROJECT_ROOTS=~/Projects,~/work
 EXPOSURE_MODE=local
 ```
 
-### Отличия между системами
-
 | Возможность | Windows | macOS / Linux |
 |---|---|---|
 | Веб-терминал | PowerShell | ваша оболочка (`$SHELL`) |
 | Встроенный браузер по умолчанию | Edge с окном (`desktop`) | Chromium без окна (`headless`) |
 | Задания Claude Desktop | да | пока нет |
 | Задания Codex | да | да |
+
+</details>
+
+## Как это устроено
+
+```mermaid
+flowchart LR
+    U["🧑‍💻 Браузер<br>или Telegram"] -->|HTTPS| D["Ваш домен<br>VPS + nginx или Cloudflare"]
+    D -->|защищённый туннель| O["OMNEX<br>на вашем компьютере"]
+    O --> C["Claude Code"]
+    O --> X["Codex CLI"]
+    C --> P[("Ваши проекты")]
+    X --> P
+```
+
+Агенты запускаются на вашем компьютере: файлы, ключи и подписки никуда не передаются. Сервер или
+Cloudflare только пробрасывают защищённое соединение до OMNEX.
 
 ## Безопасность
 
@@ -79,7 +206,8 @@ EXPOSURE_MODE=local
   без входа в оболочку. Пароль от VPS используется только во время установки и нигде не сохраняется.
 - Токен бота, пароль и ключи хранятся в `backend/.env` и `backend/data/` — не публикуйте эти файлы.
 
-> ⚠️ Агенты выполняют команды с правами вашей учётной записи. Не открывайте доступ
+> [!WARNING]
+> Агенты выполняют команды с правами вашей учётной записи. Не открывайте доступ
 > посторонним и ограничивайте `PROJECT_ROOTS` нужными папками.
 
 ## Документация
@@ -96,5 +224,5 @@ EXPOSURE_MODE=local
 [GNU AGPL-3.0](LICENSE). Если вы изменяете проект и распространяете его или предоставляете
 доступ к нему по сети, вы обязаны открыть исходный код своих изменений под той же лицензией.
 
-OMNEX — независимый проект, он не связан с Anthropic или OpenAI. Claude — товарный знак Anthropic,
-Codex — товарный знак OpenAI.
+<sub>OMNEX — независимый проект, он не связан с Anthropic или OpenAI. Claude — товарный знак Anthropic,
+Codex — товарный знак OpenAI. Фон баннера сгенерирован в ChatGPT.</sub>

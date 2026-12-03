@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Баннер README и превью для соцсетей. Рендерит backend/scripts/readme_shots.py (?social — превью 1280×640).
+     Фон docs/images/hero-background.jpg сгенерирован в ChatGPT; логотип и текст — настоящие, без генерации. -->
+<html lang="ru">
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Geist; font-weight: 100 900; unicode-range: U+0000-024F;
+    src: url("../frontend/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2"); }
+  @font-face { font-family: Geist; font-weight: 100 900; unicode-range: U+0400-04FF;
+    src: url("../frontend/node_modules/@fontsource-variable/geist/files/geist-cyrillic-wght-normal.woff2") format("woff2"); }
+  * { box-sizing: border-box; margin: 0 }
+  html, body { width: 1280px; height: 427px; overflow: hidden; background: #0b0d17 }
+  body.social { height: 640px }
+  .stage { position: relative; width: 100%; height: 100%; font-family: Geist, system-ui, sans-serif; color: #fff;
+    background: url("images/hero-background.jpg") right center / cover no-repeat; }
+  .stage::before { content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, #0b0d17 0%, rgba(11,13,23,.92) 34%, rgba(11,13,23,.35) 62%, rgba(11,13,23,0) 80%); }
+  .content { position: absolute; left: 72px; top: 50%; transform: translateY(-50%); width: 820px }
+  .brand { display: flex; align-items: center; gap: 22px }
+  .brand img { width: 84px; height: 84px; filter: drop-shadow(0 8px 28px rgba(99,102,241,.45)) }
+  .brand h1 { font-size: 76px; font-weight: 650; letter-spacing: .06em; line-height: 1 }
+  .tagline { margin-top: 24px; font-size: 26px; font-weight: 450; line-height: 1.35; color: rgba(255,255,255,.86) }
+  .tagline b { font-weight: 600; color: #fff }
+  .chips { margin-top: 26px; display: flex; flex-wrap: wrap; gap: 10px }
+  .chip { padding: 8px 16px; border-radius: 999px; font-size: 16px; font-weight: 500; color: rgba(255,255,255,.9);
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); backdrop-filter: blur(6px) }
+  .chip i { font-style: normal; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px;
+    vertical-align: 1px; background: linear-gradient(135deg, #8b5cf6, #22d3ee) }
+  body.social .content { width: 760px; left: 84px }
+  body.social .brand img { width: 104px; height: 104px }
+  body.social .brand h1 { font-size: 96px }
+  body.social .tagline { font-size: 32px }
+</style>
+<body>
+  <div class="stage">
+    <div class="content">
+      <div class="brand"><img src="../omnex-logo.png" alt=""><h1>OMNEX</h1></div>
+      <p class="tagline">Ваши агенты <b>Claude Code</b> и <b>Codex</b> —<br>в браузере и в Telegram, на вашем компьютере</p>
+      <div class="chips">
+        <span class="chip"><i></i>Windows · macOS · Linux</span>
+        <span class="chip"><i></i>Свой домен за пару минут</span>
+        <span class="chip"><i></i>Telegram Mini App</span>
+      </div>
+    </div>
+  </div>
+  <script>if (location.search.includes('social')) document.body.classList.add('social')</script>
+</body>
+</html>
