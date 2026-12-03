@@ -1,0 +1,62 @@
+import type { AccountInfo, AgentEngine, Engine, HiddenProject, Job, JobLink, SessionInfo } from '../types'
+import { baseName } from './format'
+
+export const ENGINES = ['claude', 'codex'] as const
+/** Агенты в выборе чата: API-провайдеры идут последними. */
+export const AGENT_ENGINES: AgentEngine[] = ['claude', 'codex', 'api']
+export const ENGINE_NAME: Record<AgentEngine, string> = { claude: 'Claude', codex: 'Codex', api: 'API' }
+/** Глобальный движок (новые чаты, скиллы, задания) — только CLI. */
+export const cliEngine = (engine?: AgentEngine | null): Engine => (engine === 'codex' ? 'codex' : 'claude')
+export const accountLabel = (account: AccountInfo) => account.email || account.name
+
+/** Older native sessions only have cwd; unassigned chats have an explicit null folder. */
+export function sessionFolder(session?: { cwd: string | null; folder?: string | null }) {
+  return session ? (session.folder === undefined ? session.cwd : session.folder) : null
+}
+
+export function folderLabel(folder: string | null) {
+  return folder ? baseName(folder) : 'Без папки'
+}
+
+/** Ключ проекта в левой панели: папка без учёта регистра; чаты без папки — одна группа. */
+export const projectKey = (folder: string | null | undefined) => folder?.toLowerCase() || 'no-folder'
+
+/**
+ * Проверка «чат убран из панели вместе с проектом». Скрыто только то, что не менялось
+ * после удаления проекта: новые чаты в той же папке снова видны.
+ */
+export function removedChecker(hidden: HiddenProject[]) {
+  const removedAt = new Map(hidden.map((project) => [projectKey(project.path), project.at]))
+  return (session: Pick<SessionInfo, 'cwd' | 'folder' | 'updated'>) => {
+    const at = removedAt.get(projectKey(sessionFolder(session)))
+    return at !== undefined && (session.updated || 0) <= at
+  }
+}
+
+/** Чаты, которые показываются в панели и в «недавних» папках. */
+export function listedSessions(sessions: SessionInfo[], hidden: HiddenProject[]) {
+  if (!hidden.length) return sessions
+  const removed = removedChecker(hidden)
+  return sessions.filter((session) => !removed(session))
+}
+
+export const jobKey = (job: Pick<Job, 'id' | 'engine'> | JobLink) => `${job.engine || 'claude'}:${job.id}`
+
+/**
+ * Чаты запусков живут внутри своего задания. Пока задания не загружены, они тоже скрыты,
+ * а если задание удалено — возвращаются в общий список, чтобы не потеряться.
+ */
+export function chatSessions(sessions: SessionInfo[], jobs: Job[], jobsLoaded: boolean) {
+  const ids = new Set(jobs.map(jobKey))
+  return sessions.filter((session) => !session.job || (jobsLoaded && !ids.has(jobKey(session.job))))
+}
+
+/** The selected account only limits history when its filter is enabled. */
+export function visibleSessions(sessions: SessionInfo[], filter: 'all' | 'profile', engine: Engine, account: string | null, current: string | null = null) {
+  return sessions.filter((session) => {
+    if (filter === 'all' || session.id === current) return true
+    const owner = session.engine || 'claude'
+    const id = session.accounts?.[engine] ?? (engine === 'claude' ? session.profile : null)
+    return (owner === engine || !!session.engines?.includes(engine)) && (id ?? null) === account
+  })
+}

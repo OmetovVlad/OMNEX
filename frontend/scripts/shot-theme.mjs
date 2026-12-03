@@ -1,0 +1,15 @@
+// Скриншоты темы: node scripts/shot-theme.mjs <token> <порт> <папка> <light|dark> <sid>
+import { chromium } from 'playwright-core'
+const [token, port, out, theme, sid] = process.argv.slice(2)
+const b = await chromium.launch({ channel: 'msedge' })
+const c = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: 'ru-RU' })
+await c.addInitScript(([t, th]) => { sessionStorage.setItem('token', t); localStorage.setItem('theme', th) }, [token, theme])
+const p = await c.newPage()
+await p.goto(`http://127.0.0.1:${port}/#/s/${sid}`)
+await p.waitForTimeout(4000)
+await p.screenshot({ path: `${out}/18-chat-${theme}.png` })
+await p.locator('header button').first().click()
+await p.waitForTimeout(600)
+await p.screenshot({ path: `${out}/19-sidebar-${theme}.png` })
+await b.close()
+console.log('ok')

@@ -1,0 +1,379 @@
+import { AlarmClock, ChevronDown, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { groupChatItems } from '../lib/chat-items'
+import { cliEngine, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { when } from '../lib/format'
+import { deleteSession, newSession, openJobs, renameSession, select, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
+import type { Item, Job, SessionView } from '../types'
+import { Dropdown, MenuItem } from './Dropdown'
+import { Composer } from './Composer'
+import { ProjectAvatar } from './ProjectAvatar'
+import { ContextWarning } from './ContextWarning'
+import { ItemView } from './Items'
+import { Todos } from './ToolCard'
+import { ToolGroup } from './ToolGroup'
+import { AgentsStrip } from './Subagents'
+import { UnreadBadge } from './UnreadBadge'
+
+const PAGE = 60
+
+const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
+
+function draftFolderKey(path: string, view?: SessionView) {
+  return (view ? sessionFolder(view) : path)?.toLowerCase() || 'no-folder'
+}
+
+function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const secs = started ? Math.max(0, Math.floor(now / 1000 - started)) : 0
+  const verb = VERBS[Math.floor(secs / 8) % VERBS.length]
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <span className="spin-star text-accent">✻</span>
+      <span className="shimmer font-medium">{compacting ? 'Сжимаю контекст' : verb}…</span>
+      <span className="text-xs text-faint">
+        {secs} с · <span className="hidden md:inline">Esc — остановить</span>
+      </span>
+    </div>
+  )
+}
+
+function TodoPanel({ items }: { items: Item[] }) {
+  const [open, setOpen] = useState(true)
+  const todos = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i]
+      if (it.kind === 'tool' && it.name === 'TodoWrite') return (it.input.todos || []) as any[]
+    }
+    return null
+  }, [items])
+  if (!todos?.length || todos.every((t) => t.status === 'completed')) return null
+  const done = todos.filter((t) => t.status === 'completed').length
+  return (
+    <div className="mx-auto mb-1 layout-content px-3 md:px-6">
+      <div className="rounded-xl border border-line bg-surface/80 px-3 py-2 backdrop-blur">
+        <button className="flex w-full items-center gap-2 text-xs text-muted" onClick={() => setOpen(!open)}>
+          <ListTodo size={14} />
+          План · {done}/{todos.length}
+          <ChevronDown size={13} className={`ml-auto transition-transform ${open ? '' : '-rotate-90'}`} />
+        </button>
+        {open && <div className="mt-1.5 max-h-40 overflow-auto"><Todos todos={todos} /></div>}
+      </div>
+    </div>
+  )
+}
+
+function Header({ view }: { view: SessionView }) {
+  const session = useStore((s) => s.sessions.find((x) => x.id === view.sid))
+  const isDraft = useStore((s) => !!s.drafts[view.sid])
+  const [menu, setMenu] = useState(false)
+  const menuBtn = useRef<HTMLButtonElement>(null)
+  const title = session?.title || (isDraft ? 'Новая сессия' : 'Сессия')
+  const cwd = sessionFolder(view) ?? (view.folder === undefined ? sessionFolder(session) : null)
+  const job = useJobOf(view.sid)
+
+  return (
+    <header className="pt-safe flex h-12 shrink-0 items-center gap-2 border-b border-line/60 px-2 md:px-4">
+      <button className="rounded-md p-1.5 text-muted hover:bg-surface2 md:hidden" onClick={() => toggleSidebar(true)}>
+        <Menu size={19} />
+      </button>
+      <span className="hidden md:block">{job ? <span className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] bg-surface2 text-accent"><AlarmClock size={15} /></span> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={26} />}</span>
+      <div className="min-w-0 flex-1">
+        {/* на мобиле сверху — только проект, чаты переключаются вкладками ниже */}
+        <div className="flex min-w-0 items-center gap-1.5 md:hidden">
+          {job ? <AlarmClock size={15} className="shrink-0 text-accent" /> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={20} />}
+          <span className="truncate text-[15px] font-medium" title={cwd || undefined}>{job ? job.name : folderLabel(cwd)}</span>
+          {session?.branch && session.branch !== 'HEAD' && (
+            <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint">
+              <GitBranch size={11} />
+              {session.branch}
+            </span>
+          )}
+        </div>
+        <div className="hidden truncate text-[14px] font-medium md:block">{title}</div>
+        <div className="meta hidden items-center gap-2.5 md:flex">
+          <span className="flex min-w-0 items-center gap-1" title={cwd || undefined}>
+            <span className="truncate">{cwd ? `~/${folderLabel(cwd)}` : 'без папки'}</span>
+          </span>
+          {job && (
+            <button onClick={openJobs} title="Открыть задания" className="flex min-w-0 items-center gap-1 text-accent/90 hover:text-accent hover:underline">
+              <AlarmClock size={11} className="shrink-0" />
+              <span className="truncate">Задание «{job.name}»</span>
+            </button>
+          )}
+          {session?.branch && session.branch !== 'HEAD' && (
+            <span className="flex items-center gap-1">
+              <GitBranch size={11} />
+              {session.branch}
+            </span>
+          )}
+        </div>
+      </div>
+      {session && (
+        <>
+          <button ref={menuBtn} className="rounded-md p-1.5 text-muted hover:bg-surface2" onClick={() => setMenu(!menu)}>
+            <MoreHorizontal size={18} />
+          </button>
+          {menu && (
+            <Dropdown anchor={menuBtn} onClose={() => setMenu(false)} side="bottom" align="end" width={208} title={title}>
+              <MenuItem
+                icon={<Pencil size={16} className="text-muted" />}
+                label="Переименовать"
+                onClick={async () => {
+                  setMenu(false)
+                  const t = prompt('Название сессии', title)
+                  if (t?.trim()) await renameSession(view.sid, t.trim()).catch((e) => toast(e.message))
+                }}
+              />
+              <MenuItem
+                icon={<Trash2 size={16} />}
+                label="Удалить"
+                danger
+                onClick={async () => {
+                  setMenu(false)
+                  if (confirm(view.unified ? 'Удалить чат из Web? Исходные сессии агентов сохранятся.' : view.engine === 'codex' ? 'Удалить сессию Codex из Web? Исходный тред CLI сохранится.' : 'Удалить сессию? История будет удалена и из Claude Code.'))
+                    await deleteSession(view.sid).catch((e) => toast(e.message))
+                }}
+              />
+            </Dropdown>
+          )}
+        </>
+      )}
+    </header>
+  )
+}
+
+/** Мобильные вкладки: все чаты текущего проекта + «＋» для нового чата в нём. */
+function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
+  const sessions = useChatSessions()
+  const hiddenProjects = useStore((s) => s.hiddenProjects)
+  const drafts = useStore((s) => s.drafts)
+  const views = useStore((s) => s.views)
+  const running = useStore((s) => s.running)
+  const unread = useStore((s) => s.unread)
+  const chatFilter = useStore((s) => s.chatFilter)
+  const engine = cliEngine(view.engine)
+  const account = useStore((s) => s.defaultAccount[engine])
+  const bar = useRef<HTMLDivElement>(null)
+  const key = cwd?.toLowerCase() || 'no-folder'
+  const tabs = useMemo(() => {
+    const draftTabs = Object.entries(drafts)
+      .filter(([id, c]) => draftFolderKey(c, views[id]) === key && (chatFilter === 'all' || id === view.sid ||
+        ((views[id]?.engine || 'claude') === engine && (views[id]?.accounts?.[engine] ?? null) === account)) && !sessions.some((x) => x.id === id))
+      .map(([id]) => ({ id, title: 'Новый чат', engine: views[id]?.engine }))
+    const removed = removedChecker(hiddenProjects) // чаты проекта, убранного из списка, — кроме открытого
+    const list = visibleSessions(sessions, chatFilter, engine, account, view.sid)
+      .filter((x) => projectKey(sessionFolder(x)) === key && (x.id === view.sid || !removed(x)))
+      .map((x) => ({ id: x.id, title: x.title, engine: x.engine }))
+    return [...draftTabs, ...list]
+  }, [sessions, hiddenProjects, drafts, key, engine, view.sid, views, chatFilter, account])
+
+  // активная вкладка — в зоне видимости
+  useEffect(() => {
+    bar.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }, [view.sid, tabs.length])
+
+  const create = () => {
+    // уже есть пустой черновик в этом проекте — открываем его, а не плодим новые
+    const draft = Object.entries(drafts).find(([id, c]) => draftFolderKey(c, views[id]) === key && (views[id]?.engine || 'claude') === (view.engine || 'claude') && !sessions.some((x) => x.id === id))
+    if (draft) select(draft[0])
+    else newSession(cwd, view.engine).catch((e) => toast(e.message))
+  }
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
+      <button onClick={create} title={cwd ? 'Новый чат в этом проекте' : 'Новый чат без папки'} className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
+        <Plus size={17} />
+      </button>
+      <div ref={bar} className="flex min-w-0 flex-1 gap-1 overflow-x-auto pr-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {tabs.map((t) => {
+          const active = t.id === view.sid
+          return (
+            <button
+              key={t.id}
+              data-active={active}
+              onClick={() => select(t.id)}
+              className={`tab-pill max-w-[11rem] ${active ? 'is-active' : ''}`}
+            >
+              <span className={`truncate ${unread.has(t.id) ? 'font-semibold text-fg' : ''}`}>{t.title}</span>
+              <span className="tab-count shrink-0">{t.engine === 'codex' ? 'Codex' : 'Claude'}</span>
+              {running.has(t.id) && <span className="spin-star shrink-0 text-xs text-accent">✻</span>}
+              {!running.has(t.id) && unread.has(t.id) && <UnreadBadge />}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/** Мобильные вкладки чата запуска: другие запуски того же задания + переход к заданиям. */
+function JobTabs({ view, job }: { view: SessionView; job: Job }) {
+  const running = useStore((s) => s.running)
+  const unread = useStore((s) => s.unread)
+  const bar = useRef<HTMLDivElement>(null)
+  const runs = job.runs.filter((r) => r.sid)
+  const tabs = runs.some((r) => r.sid === view.sid) ? runs : [{ sid: view.sid, at: null }, ...runs]
+
+  useEffect(() => {
+    bar.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }, [view.sid, tabs.length])
+
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
+      <button onClick={openJobs} title="Все задания" className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
+        <AlarmClock size={17} />
+      </button>
+      <div ref={bar} className="flex min-w-0 flex-1 gap-1 overflow-x-auto pr-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {tabs.map((r) => {
+          const sid = r.sid!
+          const active = sid === view.sid
+          return (
+            <button
+              key={sid}
+              data-active={active}
+              onClick={() => select(sid)}
+              className={`tab-pill ${active ? 'is-active' : ''}`}
+            >
+              <span className={unread.has(sid) ? 'font-semibold text-fg' : ''}>{r.at ? when(r.at) : 'Запуск'}</span>
+              {running.has(sid) && <span className="spin-star shrink-0 text-xs text-accent">✻</span>}
+              {!running.has(sid) && unread.has(sid) && <UnreadBadge />}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function Empty({ cwd }: { cwd: string | null }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center px-6 pb-16 text-center">
+      <div className="text-3xl leading-none text-accent">✻</div>
+      <h2 className="hero-title mt-5 !text-[clamp(26px,3vw,34px)]">Чем займёмся?<br /><span className="dim">Опишите задачу ниже.</span></h2>
+      {cwd && (
+        <div className="mt-4 flex max-w-full items-center gap-2 rounded-full border border-line bg-surface py-1 pr-3 pl-1.5 font-mono text-xs text-muted">
+          <ProjectAvatar name={folderLabel(cwd)} size={18} />
+          <span className="truncate">{cwd}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Chat({ view }: { view: SessionView }) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
+  const [showDown, setShowDown] = useState(false)
+  const session = useStore((s) => s.sessions.find((x) => x.id === view.sid))
+  const cwd = view.cwd || session?.cwd || null
+  const folder = sessionFolder(view) ?? (view.folder === undefined ? sessionFolder(session) : null)
+  const job = useJobOf(view.sid)
+
+  const waiting = useMemo(() => {
+    const s = new Set<string>()
+    for (const it of view.items) if (it.kind === 'permission' && it.state === 'pending' && it.tool_use_id) s.add(it.tool_use_id)
+    return s
+  }, [view.items])
+
+  // показываем хвост длинной сессии, ранние элементы — по кнопке
+  const [limit, setLimit] = useState(PAGE)
+  useLayoutEffect(() => {
+    stick.current = true
+    setLimit(PAGE)
+  }, [view.sid])
+  const entries = useMemo(() => groupChatItems(view.items), [view.items])
+  const hidden = Math.max(0, entries.length - limit)
+  const visible = hidden ? entries.slice(hidden) : entries
+
+  // «прилипание» к низу: следим за ростом содержимого, а не крутим на каждой перерисовке
+  const content = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = scroller.current
+    const box = content.current
+    if (!el || !box) return
+    const toBottom = () => {
+      if (stick.current) el.scrollTop = el.scrollHeight
+    }
+    toBottom()
+    const ro = new ResizeObserver(toBottom)
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [view.sid, view.loaded, visible.length === 0])
+
+  const onScroll = () => {
+    const el = scroller.current
+    if (!el) return
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+    stick.current = gap < 120
+    setShowDown(gap > 400)
+  }
+
+  // подгрузка ранних элементов без прыжка позиции
+  const showEarlier = () => {
+    const el = scroller.current
+    const before = el ? el.scrollHeight - el.scrollTop : 0
+    stick.current = false
+    setLimit((l) => l + PAGE * 2)
+    requestAnimationFrame(() => {
+      if (el) el.scrollTop = el.scrollHeight - before
+    })
+  }
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 flex-col">
+      <Header view={view} />
+      {job ? <JobTabs view={view} job={job} /> : <ProjectTabs view={view} cwd={folder} />}
+      <div ref={scroller} onScroll={onScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
+        {!view.loaded ? (
+          <div className="flex h-full items-center justify-center text-sm text-faint">Загрузка…</div>
+        ) : view.items.length === 0 ? (
+          <Empty cwd={folder} />
+        ) : (
+          <div ref={content} className="mx-auto layout-content space-y-4 px-4 pt-6 pb-8 md:px-6">
+            {hidden > 0 && (
+              <button onClick={showEarlier} className="mx-auto block rounded-full border border-line px-4 py-1.5 text-xs text-muted hover:bg-surface2 hover:text-fg">
+                Показать ранние ({hidden})
+              </button>
+            )}
+            {visible.map((item, i) => (
+              // всё, кроме последних элементов, браузер не отрисовывает, пока оно вне экрана
+              <div key={`${view.sid}:${item.id}`} className={i < visible.length - 8 ? 'cv-auto' : undefined}>
+                {item.kind === 'text' && item.engine && (
+                  <div className="meta mb-1.5 flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{item.engine === 'api' ? item.model || 'API-провайдер' : `${item.engine === 'codex' ? 'Codex' : 'Claude'}${item.model ? ` · ${item.model}` : ''}`}</div>
+                )}
+                {item.kind === 'user' && item.engine && (
+                  <div className="mb-1 text-right text-[11px] text-faint">Для {item.engine === 'codex' ? 'Codex' : item.engine === 'api' ? 'API-провайдера' : 'Claude'}{item.cancelled ? ' · отменено' : ''}</div>
+                )}
+                {item.kind === 'tools'
+                  ? <ToolGroup items={item.items} cwd={cwd} waiting={waiting} running={view.state.running} />
+                  : <ItemView item={item} sid={view.sid} cwd={cwd} waiting={waiting} />}
+              </div>
+            ))}
+            {view.state.running && <Working started={view.state.started} compacting={view.state.compacting} />}
+          </div>
+        )}
+      </div>
+      {showDown && (
+        <div className="pointer-events-none relative">
+          <button
+            className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg"
+            onClick={() => {
+              stick.current = true
+              scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
+            }}
+          >
+            <ChevronDown size={16} />
+          </button>
+        </div>
+      )}
+      <AgentsStrip sid={view.sid} />
+      <TodoPanel items={view.items} />
+      <ContextWarning view={view} cwd={cwd} />
+      <Composer key={view.sid} view={view} />
+    </div>
+  )
+}

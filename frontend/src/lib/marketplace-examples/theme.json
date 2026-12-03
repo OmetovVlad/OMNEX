@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "type": "theme",
+  "name": "Сумерки",
+  "description": "Тёмная палитра с холодным акцентом.",
+  "version": "1.0.0",
+  "base": "dark",
+  "colors": {
+    "bg": "#10121a",
+    "side": "#0c0e15",
+    "surface": "#181c28",
+    "surface2": "#23293a",
+    "line": "#3f475e",
+    "fg": "#f2f4ff",
+    "muted": "#a9b5d3",
+    "faint": "#8892b2",
+    "accent": "#cad4ff",
+    "accent-hi": "#e4e9ff",
+    "on-accent": "#161b2a"
+  }
+}

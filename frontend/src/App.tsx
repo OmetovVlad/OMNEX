@@ -1,0 +1,162 @@
+import { Menu, Plus } from 'lucide-react'
+import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { ProjectAvatar } from './components/ProjectAvatar'
+import { Chat } from './components/Chat'
+import { WorkspaceTools } from './components/WorkspaceTools'
+import { Jobs } from './components/Jobs'
+import { Office } from './components/Office'
+import { Skills } from './components/Skills'
+import { Accounts } from './components/Accounts'
+import { Providers } from './components/Providers'
+import { ChatWindows } from './components/ChatWindows'
+import { Lightbox } from './components/Lightbox'
+import { Login } from './components/Login'
+import { Marketplace } from './components/Marketplace'
+import { Sidebar } from './components/Sidebar'
+import { baseName, timeAgo } from './lib/format'
+import { listedSessions, sessionFolder, visibleSessions } from './lib/sessions'
+import { initTelegram, setBackButton } from './lib/telegram'
+import { applyTheme, watchSystemTheme } from './lib/theme'
+import { closeWindow, useWindows } from './lib/windows'
+import { checkAuth, closeLightbox, closeToast, closeTool, newSession, toast, toggleAccounts, toggleProviders, toggleSidebar, useStore } from './store'
+import { ResizeHandle } from './components/ResizeHandle'
+import { resetPanelSize, setPanelSize, useLayout } from './lib/layout-store'
+import { useElementSize } from './lib/use-element-size'
+
+function Welcome({ onNew }: { onNew: () => void }) {
+  const sessions = useStore((s) => s.sessions)
+  const hiddenProjects = useStore((s) => s.hiddenProjects)
+  const engine = useStore((s) => s.engine)
+  const chatFilter = useStore((s) => s.chatFilter)
+  const account = useStore((s) => s.defaultAccount[engine])
+  const recent = useMemo(() => {
+    const out: { cwd: string; updated: number }[] = []
+    for (const s of visibleSessions(listedSessions(sessions, hiddenProjects), chatFilter, engine, account)) {
+      const cwd = sessionFolder(s)
+      if (cwd && !out.some((x) => x.cwd.toLowerCase() === cwd.toLowerCase())) out.push({ cwd, updated: s.updated })
+    }
+    return out.slice(0, 6)
+  }, [sessions, hiddenProjects, chatFilter, engine, account])
+  return (
+    <div className="flex h-full flex-1 flex-col">
+      <header className="pt-safe flex h-12 shrink-0 items-center px-2 md:hidden">
+        <button className="rounded-md p-1.5 text-muted hover:bg-surface2" onClick={() => toggleSidebar(true)}>
+          <Menu size={19} />
+        </button>
+      </header>
+      <div className="flex flex-1 flex-col items-center justify-center px-6 pb-16">
+        <img src="/logo.png" alt="" width={64} height={64} className="size-16" draggable={false} />
+        <h1 className="mt-5 text-center font-brand text-[15px] font-semibold tracking-[0.24em]">OMNEX</h1>
+        <p className="hero-title mt-4 text-center">
+          All intelligence. <span className="dim whitespace-nowrap">One place.</span>
+        </p>
+        <p className="mt-5 max-w-md text-center text-[15px] leading-relaxed text-muted text-balance">
+          One workspace for every AI. One context across every device.
+        </p>
+        <div className="mt-8 flex items-center gap-4">
+          <button onClick={onNew} className="flex h-11 items-center gap-2 rounded-full bg-accent px-6 text-[15px] font-medium text-on-accent hover:bg-accent-hi">
+            <Plus size={17} /> Новая сессия
+          </button>
+          <span className="meta max-md:hidden" title="Или Ctrl+Shift+O, если браузер его не перехватывает">Alt+N</span>
+        </div>
+        {recent.length > 0 && (
+          <div className="mt-12 w-full max-w-xl">
+            <div className="caption mb-2.5 px-0.5">Быстрый старт в проекте</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {recent.map((r) => (
+                <button
+                  key={r.cwd}
+                  onClick={() => newSession(r.cwd).catch((e) => toast(e.message))}
+                  className="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-left hover:border-faint/60 hover:bg-surface2"
+                >
+                  <ProjectAvatar name={baseName(r.cwd)} size={26} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] font-medium">{baseName(r.cwd)}</span>
+                    <span className="meta block">{timeAgo(r.updated)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default function App() {
+  const auth = useStore((s) => s.auth)
+  const engine = useStore((s) => s.engine)
+  const current = useStore((s) => s.current)
+  const page = useStore((s) => s.page)
+  const activeTool = useStore((s) => s.activeTool)
+  const view = useStore((s) => (s.current ? s.views[s.current] : undefined))
+  const toastMessage = useStore((s) => s.toast)
+  const startSession = () => { newSession().catch((e) => toast(e.message)) }
+  const main = useRef<HTMLElement>(null)
+  const mainSize = useElementSize(main, { active: auth === 'in' })
+  const contentWidth = useLayout((s) => s.sizes.content)
+  // Стартовый экран не зависит от ширины области — разделитель там двигался бы вхолостую.
+  const welcome = !['jobs', 'office', 'skills', 'agents'].includes(page) && !(current && view)
+
+  const sidebar = useStore((s) => s.sidebar)
+  const accountsOpen = useStore((s) => s.accountsOpen)
+  const providersOpen = useStore((s) => s.providersOpen)
+  const marketplaceOpen = useWindows((s) => !!s.open.marketplace)
+  const lightbox = useStore((s) => s.lightbox)
+
+  useEffect(() => {
+    initTelegram()
+    applyTheme()
+    watchSystemTheme(() => {})
+    checkAuth()
+  }, [])
+
+  // системная кнопка «Назад» в Telegram закрывает открытую панель
+  useEffect(() => {
+    if (lightbox) setBackButton(closeLightbox)
+    else if (providersOpen) setBackButton(() => toggleProviders(false))
+    else if (accountsOpen) setBackButton(() => toggleAccounts(false))
+    else if (marketplaceOpen) setBackButton(() => closeWindow('marketplace'))
+    else if (sidebar) setBackButton(() => toggleSidebar(false))
+    else if (activeTool) setBackButton(closeTool)
+    else setBackButton(null)
+  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, activeTool])
+
+  useEffect(() => {
+    const running = view?.state.running
+    document.title = running ? `✻ ${view?.engine === 'codex' ? 'Codex' : 'Claude'} работает…` : 'OMNEX'
+  }, [view?.state.running, view?.engine])
+
+  if (auth === 'unknown') return <div className="flex h-full items-center justify-center text-4xl text-accent"><span className="spin-star">✻</span></div>
+  if (auth === 'out') return <Login />
+
+  return (
+    <div className="flex h-full overflow-hidden" style={{ '--content-width': `${contentWidth}px` } as CSSProperties}>
+      <Sidebar onNew={startSession} />
+      {accountsOpen && <Accounts onClose={() => toggleAccounts(false)} />}
+      {providersOpen && <Providers onClose={() => toggleProviders(false)} />}
+      <ChatWindows />
+      {marketplaceOpen && <Marketplace />}
+      <main ref={main} className="app-main flex min-w-0 flex-1">
+        {page === 'jobs' ? <Jobs /> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}
+        {mainSize.width >= 600 && page !== 'office' && !welcome && <ResizeHandle label="Ширина области содержимого" value={Math.min(contentWidth, mainSize.width)} min={Math.min(480, mainSize.width)} max={mainSize.width} scale={2} onChange={(width) => setPanelSize('content', width)} onReset={() => resetPanelSize('content')} className="content-width-resizer" />}
+      </main>
+      <WorkspaceTools />
+      <Lightbox />
+      {toastMessage && (
+        <div role="status" className="fixed top-3 left-1/2 z-50 flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-3 rounded-lg border border-line bg-surface px-4 py-2 text-sm shadow-xl">
+          <span className="min-w-0">{toastMessage.text}</span>
+          {toastMessage.action && (
+            <button
+              onClick={() => { toastMessage.action!.run(); closeToast() }}
+              className="-my-1 shrink-0 rounded-md px-2 py-1 font-medium text-accent hover:bg-surface2"
+            >
+              {toastMessage.action.label}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

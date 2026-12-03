@@ -1,0 +1,15 @@
+// Скриншот раздела «Скиллы»: node scripts/shot-skills.mjs <token> <порт> <папка>
+import { chromium } from 'playwright-core'
+const [token, port, out] = process.argv.slice(2)
+const b = await chromium.launch({ channel: 'msedge' })
+const c = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+await c.addInitScript((t) => { sessionStorage.setItem('token', t); localStorage.setItem('theme', 'dark') }, token)
+const p = await c.newPage()
+await p.goto(`http://127.0.0.1:${port}/#/skills`)
+await p.waitForTimeout(3500)
+await p.screenshot({ path: `${out}/20-skills.png` })
+await p.getByRole('button', { name: 'Новый' }).click()
+await p.waitForTimeout(500)
+await p.screenshot({ path: `${out}/21-skill-editor.png` })
+await b.close()
+console.log('ok')

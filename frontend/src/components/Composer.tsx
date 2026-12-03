@@ -1,0 +1,521 @@
+import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from 'lucide-react'
+import { useTeamSize } from './DelegationTeam'
+import { ComposerAddons } from './ComposerAddons'
+import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
+import { FileBrowser } from './FileBrowser'
+import { FolderPicker } from './FolderPicker'
+import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, sessionFolder } from '../lib/sessions'
+import { LimitsBadge } from './Limits'
+import { ModelPicker } from './ModelPicker'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { fileSize, saveSessionFiles, sessionFiles, uploadFile, type Uploaded } from '../lib/files'
+import { prepareImage, type Attachment } from '../lib/images'
+import { agentMention } from '../lib/agent-defs'
+import { usePcName } from '../lib/pc'
+import { openWindow } from '../lib/windows'
+import { onComposerInsert } from '../lib/composer-insert'
+
+type Doc = { id: string; name: string; size: number; uploaded: Uploaded | null }
+import { loadCaps, openLightbox, sendMessage, setPrefs, setSessionAccount, setSessionFolder, stop, switchAgent, toast, toggleAccounts, toggleProviders, useSessionAccountId, useStore } from '../store'
+import type { AccountInfo, AgentEngine, Command, SessionView } from '../types'
+
+// короткие названия режимов для поля ввода; полное описание — в подсказке и выпадающем списке
+export const MODES: Record<string, { label: string; short: string; hint: string; cls: string; icon: typeof Hand }> = {
+  default: { label: 'Спрашивать разрешения', short: 'Спрашивать', hint: 'перед каждым действием', cls: 'text-muted', icon: Hand },
+  acceptEdits: { label: 'Принимать правки', short: 'Правки', hint: 'правки файлов без вопросов', cls: 'text-info', icon: FilePen },
+  plan: { label: 'Режим плана', short: 'План', hint: 'только читает и предлагает план', cls: 'text-plan', icon: ListChecks },
+  bypassPermissions: { label: 'Без подтверждений', short: 'Без вопросов', hint: 'всё без подтверждений', cls: 'text-bad', icon: Zap },
+}
+
+function ModeSelect({ value, modes, codex = false, onChange }: { value: string; modes: string[]; codex?: boolean; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const btn = useRef<HTMLButtonElement>(null)
+  const labels = codex ? CODEX_MODES : MODES
+  const m = labels[value]
+  const Icon = m?.icon || Hand
+  return (
+    <>
+      <button
+        ref={btn}
+        onClick={() => setOpen(!open)}
+        title={`${m ? `${m.label}: ${m.hint}` : value} · Shift+Tab — сменить`}
+        className={`flex min-w-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs hover:bg-surface2 ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
+      >
+        <Icon size={14} className="shrink-0" />
+        <span className="cq-label hidden truncate min-[400px]:inline">{m?.short || value}</span>
+        <ChevronDown size={11} className="shrink-0 opacity-60" />
+      </button>
+      {open && (
+        <Dropdown anchor={btn} onClose={() => setOpen(false)} side="top" width={272} title="Разрешения">
+          {modes.map((v) => {
+            const mm = labels[v]
+            const I = mm?.icon || Hand
+            return (
+              <MenuItem
+                key={v}
+                icon={<I size={16} className={mm?.cls || 'text-muted'} />}
+                label={mm?.label || v}
+                hint={mm?.hint}
+                selected={v === value}
+                onClick={() => {
+                  setOpen(false)
+                  onChange(v)
+                }}
+              />
+            )
+          })}
+        </Dropdown>
+      )}
+    </>
+  )
+}
+
+
+const CODEX_MODES: typeof MODES = {
+  default: { ...MODES.default, label: 'Спрашивать', short: 'Спрашивать', hint: 'песочница workspace-write, команды и правки — с вашего разрешения' },
+  plan: { ...MODES.plan, label: 'Только чтение', short: 'Чтение', hint: 'песочница read-only, без запросов разрешений' },
+  acceptEdits: { ...MODES.acceptEdits, label: 'Доступ к проекту', short: 'Проект', hint: 'песочница workspace-write, правки файлов без вопросов' },
+  bypassPermissions: { ...MODES.bypassPermissions, label: 'Полный доступ', short: 'Полный доступ', hint: 'без песочницы и запросов разрешений' },
+}
+
+const coarse = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+
+export function Composer({ view }: { view: SessionView }) {
+  const meta = useStore((s) => s.meta)
+  const conn = useStore((s) => s.conn)
+  const pc = usePcName()
+  const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [files, setFiles] = useState<Attachment[]>([])
+  const [docs, setDocs] = useState<Doc[]>(() => sessionFiles(view.sid).map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u })))
+  const [drag, setDrag] = useState(false)
+  const [attachMenu, setAttachMenu] = useState(false)
+  const attachBtn = useRef<HTMLButtonElement>(null)
+  const [browser, setBrowser] = useState(false)
+  const [folderMenu, setFolderMenu] = useState(false)
+  const [changingFolder, setChangingFolder] = useState(false)
+  const folderBtn = useRef<HTMLButtonElement>(null)
+  const folder = sessionFolder(view)
+  const supportsDelegation = useStore((s) => s.meta?.supports_delegation)
+  const teamCwd = supportsDelegation && folder ? folder : null
+  const teamSize = useTeamSize(teamCwd)
+  const [switching, setSwitching] = useState(false)
+  const [agentMenu, setAgentMenu] = useState(false)
+  const agentBtn = useRef<HTMLButtonElement>(null)
+  const accounts = useStore((s) => s.accounts)
+  const accountIds: Record<AgentEngine, string | null> = {
+    claude: useSessionAccountId(view.sid, 'claude'), codex: useSessionAccountId(view.sid, 'codex'), api: useSessionAccountId(view.sid, 'api'),
+  }
+  const currentEngine: AgentEngine = view.engine || 'claude'
+  const isApi = currentEngine === 'api'
+  // Аккаунты без завершённого входа не выбираются; текущий аккаунт чата виден всегда.
+  // API-провайдеры — отдельный агент: каждый провайдер своей строкой, без подписи «Claude».
+  const readyAccounts = (engine: AgentEngine) => accounts.filter((a) => a.engine === engine && (engine === 'api' || a.status === 'ok' || a.id === accountIds[engine]))
+  const agentChoices = AGENT_ENGINES.flatMap((engine) => {
+    const list = readyAccounts(engine)
+    if (list.length) return list.map((account) => ({ engine, account: account as AccountInfo | null }))
+    return engine === 'api' ? [] : [{ engine, account: null as AccountInfo | null }]
+  })
+  const choiceLabel = (engine: AgentEngine, account: AccountInfo | null | undefined) => engine === 'api'
+    ? account?.name || 'API-провайдер'
+    : account && readyAccounts(engine).length > 1 ? `${ENGINE_NAME[engine]} · ${account.name}` : ENGINE_NAME[engine]
+  const choiceHint = (engine: AgentEngine, account: AccountInfo | null) => engine === 'api'
+    ? [account?.base_url?.replace(/^https?:\/\//, ''), account?.status === 'ok' ? null : 'ключ не проверен'].filter(Boolean).join(' · ') || undefined
+    : account?.email || undefined
+  const currentAccount = accounts.find((a) => a.id === accountIds[currentEngine])
+  const agentLabel = choiceLabel(currentEngine, currentAccount)
+  const agentName = isApi ? currentAccount?.name || 'модели' : ENGINE_NAME[currentEngine]
+  const chooseAgent = async (engine: AgentEngine, account: AccountInfo | null) => {
+    setAgentMenu(false)
+    const sameAccount = !account || account.id === accountIds[engine]
+    if (engine === currentEngine && sameAccount) return
+    setSwitching(true)
+    try {
+      if (engine !== currentEngine) await switchAgent(view.sid, engine)
+      if (!sameAccount) await setSessionAccount(view.sid, engine, account.id)
+    } catch (error: any) {
+      toast(error.message)
+    } finally {
+      setSwitching(false)
+    }
+  }
+  const [commands, setCommands] = useState<Command[] | null>(null)
+  const [cmdIndex, setCmdIndex] = useState(0)
+  const running = view.state.running
+
+  // «/» в начале — список скиллов и команд
+  const prefix = view.engine === 'codex' ? '$' : '/'
+  const slash = (view.engine === 'codex' ? /^\$(\S*)$/ : /^\/(\S*)$/).exec(text)
+  // «@» в начале — список агентов (субагенты Claude / роли Codex) в том же меню
+  const at = isApi ? null : /^@(\S*)$/.exec(text)
+  const atMenu = !slash && !!at
+  const slashQuery = slash ? slash[1].toLowerCase() : at ? at[1].toLowerCase().replace(/^agent-/, '') : null
+  const commandQueryOpen = slashQuery !== null
+  const [agentCmds, setAgentCmds] = useState<Command[]>([])
+  useEffect(() => {
+    let cancelled = false
+    if (commandQueryOpen) {
+      setCommands(null)
+      loadCaps(view.sid).then((c) => {
+        if (cancelled) return
+        setCommands(c.commands)
+        setAgentCmds((c.agents || []).map((a) => ({ name: a.name, description: a.description, argumentHint: '', builtin: false, aliases: [] })))
+      }).catch(() => { if (!cancelled) setCommands([]) })
+    }
+    return () => { cancelled = true }
+  }, [commandQueryOpen, view.sid, view.engine])
+  const matches = useMemo(() => {
+    if (slashQuery === null || !commands) return []
+    const list = (atMenu ? agentCmds : commands).filter((c) => c.name.toLowerCase().includes(slashQuery) || c.aliases.some((a) => a.toLowerCase().startsWith(slashQuery)))
+    // точное совпадение начала имени — выше; свои скиллы — выше встроенных
+    return list.sort((a, b) => Number(!a.name.toLowerCase().startsWith(slashQuery)) - Number(!b.name.toLowerCase().startsWith(slashQuery)) || Number(a.builtin) - Number(b.builtin)).slice(0, 50)
+  }, [slashQuery, commands, atMenu, agentCmds])
+  useEffect(() => setCmdIndex(0), [slashQuery])
+  const pickCommand = (c: Command) => {
+    setText(atMenu ? agentMention(view.engine === 'codex' ? 'codex' : 'claude', c.name) : `${prefix}${c.name} `)
+    ref.current?.focus()
+  }
+  const uploading = docs.some((d) => !d.uploaded)
+  const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
+
+  // картинки — Claude видит их напрямую; остальные файлы загружаются на ПК, Claude получает путь
+  const addFiles = async (list: FileList | File[]) => {
+    for (const f of [...list]) {
+      const isImage = f.type.startsWith('image/') && f.type !== 'image/svg+xml'
+      if (isImage) {
+        try {
+          const a = await prepareImage(f)
+          setFiles((prev) => (prev.length >= 10 ? prev : [...prev, a]))
+        } catch (e: any) {
+          toast(e.message)
+        }
+        continue
+      }
+      const id = crypto.randomUUID()
+      setDocs((prev) => [...prev, { id, name: f.name, size: f.size, uploaded: null }])
+      uploadFile(f)
+        .then((u) => setDocs((prev) => prev.map((d) => (d.id === id ? { ...d, uploaded: u } : d))))
+        .catch((e) => {
+          toast(e.message)
+          setDocs((prev) => prev.filter((d) => d.id !== id))
+        })
+    }
+  }
+
+  useEffect(() => onComposerInsert(view.sid, (t) => { setText(t); ref.current?.focus() }), [view.sid])
+
+  useEffect(() => {
+    setText(sessionStorage.getItem(`draft:${view.sid}`) || '')
+    setFiles([])
+    setDocs(sessionFiles(view.sid).map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u })))
+    setFolderMenu(false)
+    if (!coarse) ref.current?.focus()
+  }, [view.sid])
+
+  useEffect(() => {
+    saveSessionFiles(view.sid, docs.flatMap((d) => d.uploaded ? [d.uploaded] : []))
+  }, [view.sid, docs])
+
+  useEffect(() => {
+    sessionStorage.setItem(`draft:${view.sid}`, text)
+    const el = ref.current
+    if (el) {
+      el.style.height = 'auto'
+      el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + 'px'
+    }
+  }, [text, view.sid])
+
+  const submit = () => {
+    const t = text.trim()
+    if (changingFolder || uploading || (!t && !files.length && !docs.length)) return
+    if (sendMessage(view.sid, t, files, docs.map((d) => d.uploaded!))) {
+      setText('')
+      setFiles([])
+      setDocs([])
+    }
+  }
+
+  const modes = view.engine === 'codex' ? meta?.codex_modes || ['plan', 'acceptEdits', 'bypassPermissions'] : meta?.modes || Object.keys(MODES)
+  const cycleMode = () => {
+    const i = modes.indexOf(view.prefs.mode)
+    setPrefs(view.sid, { mode: modes[(i + 1) % modes.length] })
+  }
+
+
+  return (
+    <div className="shrink-0 md:safe-bottom md:px-6 md:pt-2">
+      <div className="relative mx-auto layout-content">
+        {slashQuery !== null && (
+          <div className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-[45vh] overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-2xl">
+            {commands === null ? (
+              <div className="flex items-center gap-2 px-3 py-3 text-sm text-faint"><Loader2 size={14} className="animate-spin" /> {atMenu ? 'Загружаю агентов…' : 'Загружаю скиллы…'}</div>
+            ) : matches.length === 0 ? (
+              <div className="px-3 py-3 text-sm text-faint">{atMenu ? 'Нет такого агента — можно отправить как текст' : 'Нет такой команды — можно отправить как текст'}</div>
+            ) : (
+              matches.map((c, i) => (
+                <button
+                  key={c.name}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pickCommand(c)}
+                  onMouseEnter={() => setCmdIndex(i)}
+                  className={`block w-full px-3 py-2 text-left ${i === cmdIndex ? 'bg-surface2' : ''}`}
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="font-mono text-[13px]">{atMenu ? (view.engine === 'codex' ? 'роль ' : '@agent-') : prefix}{c.name}</span>
+                    {c.argumentHint && <span className="font-mono text-[11px] text-faint">{c.argumentHint}</span>}
+                    {c.builtin && <span className="text-[10px] text-faint">встроенная</span>}
+                  </div>
+                  {c.description && <div className="line-clamp-1 text-xs text-muted">{c.description.replace(/^\([^)]*\)\s*/, '')}</div>}
+                </button>
+              ))
+            )}
+          </div>
+        )}
+        <div
+          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[22px] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault()
+              setDrag(true)
+            }
+          }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDrag(false)
+            addFiles(e.dataTransfer.files)
+          }}
+        >
+          {(files.length > 0 || docs.length > 0) && (
+            <div className="flex gap-2 overflow-x-auto px-3 pt-3">
+              {docs.map((d) => (
+                <div key={d.id} className="relative flex h-16 w-44 shrink-0 items-center gap-2 rounded-lg border border-line bg-bg px-2.5">
+                  {d.uploaded ? <FileText size={20} className="shrink-0 text-accent" /> : <Loader2 size={20} className="shrink-0 animate-spin text-faint" />}
+                  <div className="min-w-0">
+                    <div className="truncate text-xs">{d.name}</div>
+                    <div className="text-[11px] text-faint">{d.uploaded ? fileSize(d.size) : 'загрузка…'}</div>
+                  </div>
+                  <button
+                    title="Убрать"
+                    onClick={() => setDocs((prev) => prev.filter((x) => x.id !== d.id))}
+                    className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-line bg-surface2 text-muted hover:text-fg"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+              {files.map((f) => (
+                <div key={f.id} className="relative shrink-0">
+                  <img src={f.url} alt="" onClick={() => openLightbox(f.url)} className="h-16 w-16 cursor-zoom-in rounded-lg border border-line object-cover" />
+                  <button
+                    title="Убрать"
+                    onClick={() => setFiles((prev) => prev.filter((x) => x.id !== f.id))}
+                    className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-line bg-surface2 text-muted hover:text-fg"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <textarea
+            onPaste={(e) => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault()
+                addFiles(e.clipboardData.files)
+              }
+            }}
+            ref={ref}
+            rows={1}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (matches.length > 0) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setCmdIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
+                  return
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault()
+                  pickCommand(matches[cmdIndex])
+                  return
+                }
+                if (e.key === 'Escape') {
+                  setText('')
+                  return
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !coarse && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                submit()
+              } else if (e.key === 'Tab' && e.shiftKey) {
+                e.preventDefault()
+                cycleMode()
+              } else if (e.key === 'Escape' && running) {
+                stop(view.sid)
+              }
+            }}
+            placeholder={running ? `${agentName} отвечает — сообщение встанет в очередь…` : `Напишите задачу для ${agentName}…`}
+            className="block max-h-[40vh] w-full resize-none bg-transparent px-5 pt-3 pb-0.5 md:px-4 text-[15px] leading-relaxed outline-none placeholder:text-faint"
+          />
+          <div className="flex items-center gap-1 px-3.5 pb-1.5 md:flex-wrap md:px-2">
+            {/* на телефоне чипы — одна строка с прокруткой, отправка закреплена справа */}
+            <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] max-md:pr-6 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-28px),transparent)] md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+            {view.loaded && view.items.length === 0 && <>
+            <button ref={folderBtn} type="button" aria-label="Папка сессии" aria-haspopup="menu" aria-expanded={folderMenu}
+              disabled={changingFolder || conn !== 'online'} title={folder || 'Выбрать папку для сессии'} onClick={() => setFolderMenu(!folderMenu)}
+              className="flex h-9 min-w-0 max-w-[11rem] items-center gap-1 rounded-full border border-line px-2.5 text-xs text-muted hover:bg-surface2 hover:text-fg disabled:opacity-50 md:h-7">
+              {changingFolder ? <Loader2 size={14} className="shrink-0 animate-spin" /> : <FolderOpen size={14} className="shrink-0" />}
+              <span className="cq-label truncate">{folder ? folderLabel(folder) : 'Выбрать папку'}</span>
+              <ChevronDown size={11} className="shrink-0 opacity-60" />
+            </button>
+            {folderMenu && <FolderPicker anchor={folderBtn} selected={folder} onClose={() => setFolderMenu(false)} onPick={async (path, picked) => {
+              setChangingFolder(true)
+              try {
+                await setSessionFolder(view.sid, path)
+                setDocs((prev) => [...prev, ...picked.map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u }))].slice(0, 20))
+              } finally {
+                setChangingFolder(false)
+              }
+            }} />}
+            </>}
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) addFiles(e.target.files)
+                e.target.value = ''
+              }}
+            />
+            <div className="relative">
+              <button
+                ref={attachBtn}
+                title="Прикрепить файл · Ctrl+V — вставить картинку"
+                aria-label="Прикрепить файл"
+                onClick={() => setAttachMenu(!attachMenu)}
+                className={`flex h-9 w-9 items-center justify-center rounded-full md:h-7 md:w-7 hover:bg-surface2 hover:text-fg ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
+              >
+                <Paperclip size={16} />
+              </button>
+              {attachMenu && (
+                <Dropdown anchor={attachBtn} onClose={() => setAttachMenu(false)} side="top" width={240} title="Прикрепить">
+                  <MenuItem
+                    icon={<Smartphone size={16} className="text-muted" />}
+                    label="С этого устройства"
+                    hint="загрузить файл или фото"
+                    onClick={() => {
+                      setAttachMenu(false)
+                      fileRef.current?.click()
+                    }}
+                  />
+                  <MenuItem
+                    icon={<Monitor size={16} className="text-accent" />}
+                    label={pc}
+                    hint="выбрать в проводнике"
+                    onClick={() => {
+                      setAttachMenu(false)
+                      setBrowser(true)
+                    }}
+                  />
+                </Dropdown>
+              )}
+            </div>
+            {!isApi && <button
+              title="Скиллы, агенты, MCP, контекст"
+              onClick={() => openWindow('caps')}
+              className="flex h-9 w-9 items-center justify-center rounded-full md:h-7 md:w-7 text-muted hover:bg-surface2 hover:text-fg"
+            >
+              <Sparkles size={16} />
+            </button>}
+            <ComposerAddons onInsert={(snippet) => {
+              setText((draft) => draft ? `${draft}\n\n${snippet}` : snippet)
+              ref.current?.focus()
+            }} />
+            {teamCwd && !isApi && <button
+              type="button"
+              title="Исполнители проекта: кому ведущий агент может поручить часть работы"
+              aria-label="Исполнители проекта"
+              onClick={() => openWindow('team')}
+              className={`flex h-9 min-w-9 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs md:h-7 md:min-w-7 hover:bg-surface2 hover:text-fg ${teamSize ? 'text-fg' : 'text-muted'}`}
+            >
+              <UsersRound size={15} />
+              {!!teamSize && <span className="rounded-full bg-surface2 px-1.5 font-mono text-[10px] text-fg">{teamSize}</span>}
+            </button>}
+            {browser && (
+              <FileBrowser
+                mode="files"
+                initialPath={view.cwd || undefined}
+                title={`Файлы · ${pc}`}
+                onClose={() => setBrowser(false)}
+                onPickFiles={(picked) => {
+                  setBrowser(false)
+                  setDocs((prev) => [...prev, ...picked.map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u }))].slice(0, 20))
+                }}
+              />
+            )}
+            <span aria-hidden="true" className="mx-1 h-4 w-px bg-line" />
+            <ModeSelect codex={view.engine === 'codex'} value={view.engine === 'codex' && view.prefs.mode === 'default' ? 'acceptEdits' : view.prefs.mode} modes={modes} onChange={(mode) => setPrefs(view.sid, { mode })} />
+            <button
+              ref={agentBtn}
+              type="button"
+              aria-label="Агент для следующего сообщения"
+              aria-haspopup="menu"
+              aria-expanded={agentMenu}
+              title={`${agentLabel}${currentAccount ? ` (${accountLabel(currentAccount)})` : ''}. Агент и аккаунт для следующего сообщения, история передаётся автоматически.`}
+              className={`flex min-w-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs hover:bg-surface2 hover:text-fg disabled:opacity-50 ${agentMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
+              disabled={switching || changingFolder || conn !== 'online'}
+              onClick={() => setAgentMenu(!agentMenu)}
+            >
+              <span className="max-w-[9rem] truncate">{agentLabel}</span>
+              {switching ? <Loader2 size={12} className="shrink-0 animate-spin" /> : <ChevronDown size={12} className="shrink-0 opacity-60" />}
+            </button>
+            {agentMenu && (
+              <Dropdown anchor={agentBtn} onClose={() => setAgentMenu(false)} side="top" width={280} title="Агент и аккаунт">
+                {agentChoices.map(({ engine, account }) => (
+                  <MenuItem
+                    key={account?.id || engine}
+                    label={choiceLabel(engine, account)}
+                    hint={choiceHint(engine, account)}
+                    selected={engine === currentEngine && (!account || account.id === accountIds[engine])}
+                    onClick={() => { void chooseAgent(engine, account) }}
+                  />
+                ))}
+                <MenuDivider />
+                <MenuItem label="Управлять аккаунтами" onClick={() => { setAgentMenu(false); toggleAccounts(true) }} />
+                <MenuItem label="API-провайдеры" hint={agentChoices.some((c) => c.engine === 'api') ? undefined : 'tooken.club, OpenRouter и другие'} onClick={() => { setAgentMenu(false); toggleProviders(true) }} />
+              </Dropdown>
+            )}
+            <ModelPicker key={view.engine} view={view} />
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-1 md:gap-2">
+              {view.state.queued > 0 && <span className="text-xs text-faint">в очереди: {view.state.queued}</span>}
+              {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
+              {running && !hasContent ? (
+                <button
+                  title="Остановить (Esc)"
+                  onClick={() => stop(view.sid)}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-surface2 text-fg hover:bg-line"
+                >
+                  <Square size={13} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  title={running ? 'Поставить в очередь (Enter)' : 'Отправить (Enter) · Shift+Enter — новая строка'}
+                  disabled={switching || changingFolder || uploading || !hasContent || conn !== 'online'}
+                  onClick={submit}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-accent text-on-accent transition-colors hover:bg-accent-hi disabled:bg-surface2 disabled:text-faint"
+                >
+                  <ArrowUp size={17} strokeWidth={2.5} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

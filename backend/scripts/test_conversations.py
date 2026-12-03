@@ -1,0 +1,297 @@
+"""Offline end-to-end queue and session routing regressions with fake agents."""
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.runner import Manager, Conn
+from app.conversations import Conversations
+from app.config import Config
+
+
+class FakeWorker:
+    calls = []
+    gate = None
+    running_count = 0
+    max_running = 0
+
+    def __init__(self, mgr, sid, *args, **kwargs):
+        self.mgr, self.sid = mgr, sid
+        self.busy, self.closing = False, False
+        self.model, self.context, self.client = "test-model", None, None
+        self.queue = asyncio.Queue()
+        self.items = []
+        self.task = asyncio.create_task(self.main())
+
+    def state(self):
+        return {"running": self.busy, "queued": 0, "model": self.model, "context": None, "started": None}
+
+    def snapshot(self):
+        return {"type": "snapshot", "sid": self.sid, "items": [], "state": self.state(), "prefs": {}}
+
+    def event(self, ev):
+        self.mgr.publish(self.sid, {"type": "event", "sid": self.sid, "seq": 1, "ev": ev})
+
+    def send(self, text, images):
+        self.event({"op": "add", "item": {"kind": "user", "id": "native-user", "text": text}})
+        self.queue.put_nowait((text, images))
+
+    async def main(self):
+        try:
+            while True:
+                text, images = await self.queue.get()
+                self.busy = True
+                FakeWorker.running_count += 1
+                FakeWorker.max_running = max(FakeWorker.max_running, FakeWorker.running_count)
+                FakeWorker.calls.append((self.sid, text, images))
+                self.event({"op": "state", **self.state()})
+                try:
+                    if FakeWorker.gate:
+                        await FakeWorker.gate.wait()
+                    self.event({"op": "add", "item": {"kind": "thinking", "id": "private", "text": "PRIVATE"}})
+                    self.event({"op": "add", "item": {"kind": "tool", "id": "tool", "name": "Shell",
+                        "input": {"command": "test"}, "result": {"text": "tests passed", "is_error": False}}})
+                    self.event({"op": "add", "item": {"kind": "text", "id": "reply", "text": "reply", "streaming": True}})
+                    self.event({"op": "delta", "id": "reply", "text": " completed"})
+                    self.event({"op": "patch", "id": "reply", "set": {"streaming": False}})
+                    self.event({"op": "add", "item": {"kind": "result", "id": "result", "is_error": False}})
+                finally:
+                    FakeWorker.running_count -= 1
+                    self.busy = False
+                    self.event({"op": "state", **self.state()})
+        finally:
+            self.closing = True
+            self.mgr.worker_done(self)
+
+    async def stop(self):
+        if FakeWorker.gate:
+            FakeWorker.gate.set()
+
+    def resolve(self, token, *args):
+        return token == "permission-token"
+
+    async def apply_prefs(self, *args, **kwargs):
+        pass
+
+    def compact(self):
+        self.send("/compact", [])
+
+
+class ConversationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        cfg = SimpleNamespace(data_dir=root, project_roots=(str(root),), model=None, permission_mode="default")
+        cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
+        self.patches = [patch("app.runner.Worker", FakeWorker), patch("app.runner.CodexWorker", FakeWorker),
+                        patch("app.runner.make_codex_worker", FakeWorker),
+                        patch("app.runner.sessinfo.get_session_info", return_value=None)]
+        for p in self.patches:
+            p.start()
+        FakeWorker.calls, FakeWorker.gate = [], None
+        FakeWorker.running_count, FakeWorker.max_running = 0, 0
+        self.mgr = Manager(cfg)
+        self.conn = Conn()
+        self.mgr.connect(self.conn)
+        self.chat = self.mgr.conversations.create("shared", str(root), "claude")
+        await self.mgr.subscribe(self.conn, "shared")
+
+    async def asyncTearDown(self):
+        await self.mgr.shutdown()
+        for p in reversed(self.patches):
+            p.stop()
+        self.temp.cleanup()
+
+    async def finish(self):
+        await asyncio.wait_for(self.chat.task, 2)
+
+    async def test_sessions_without_folders_run_and_reload_for_both_agents(self):
+        workspaces = []
+        for engine in ("claude", "codex"):
+            sid = f"unassigned-{engine}"
+            chat = self.mgr.conversations.create(sid, None, engine)
+            cwd = chat.data["cwd"]
+            workspaces.append(cwd)
+            self.assertTrue(Path(cwd).is_dir())
+            self.assertTrue(self.mgr.cfg.path_allowed(cwd))
+            self.assertIsNone(chat.snapshot()["folder"])
+            await self.mgr.subscribe(self.conn, sid)
+            await self.mgr.send(sid, "hello", None, engine=engine)
+            await asyncio.wait_for(chat.task, 2)
+            restored = Conversations(self.mgr).get(sid)
+            self.assertIsNone(restored.snapshot()["folder"])
+            self.assertEqual(restored.data["cwd"], cwd)
+            self.assertTrue(any(i["kind"] == "text" for i in restored.items))
+            self.assertIsNone(next(s for s in self.mgr.conversations.session_list() if s["id"] == sid)["folder"])
+        self.assertNotEqual(*workspaces)
+
+    async def test_folder_selection_keeps_chat_and_agent_settings(self):
+        chat = self.mgr.conversations.create("choose-folder", None, "codex")
+        workspace = chat.data["cwd"]
+        child = chat.ensure_agent("codex")
+        prefs = self.mgr.prefs.get(child).copy()
+        chat.set_folder(self.temp.name)
+        self.assertEqual(chat.sid, "choose-folder")
+        self.assertEqual(chat.snapshot()["folder"], self.temp.name)
+        self.assertEqual(self.mgr.codex.get(child)["cwd"], self.temp.name)
+        self.assertEqual(self.mgr.prefs.get(child), prefs)
+        chat.set_folder(None)
+        self.assertIsNone(chat.snapshot()["folder"])
+        self.assertEqual(chat.data["cwd"], workspace)
+        self.assertEqual(self.mgr.codex.get(child)["cwd"], workspace)
+        await self.mgr.send(chat.sid, "hello", None, engine="codex")
+        await asyncio.wait_for(chat.task, 2)
+        with self.assertRaisesRegex(ValueError, "до первого сообщения"):
+            chat.set_folder(self.temp.name)
+
+    async def test_existing_sessions_keep_their_folder(self):
+        self.chat.data.pop("folder")
+        self.chat.save()
+        restored = Conversations(self.mgr).get("shared")
+        self.assertEqual(restored.snapshot()["folder"], self.temp.name)
+
+    async def test_roundtrip_handoff_and_reload(self):
+        await self.mgr.send("shared", "Design it", None, engine="claude")
+        await self.finish()
+        self.chat.select("codex")
+        await self.mgr.send("shared", "Implement it", None, engine="codex")
+        await self.finish()
+        self.chat.select("claude")
+        await self.mgr.send("shared", "Review it", None, engine="claude")
+        await self.finish()
+        prompts = [c[1] for c in FakeWorker.calls]
+        self.assertEqual(prompts[0], "Design it")
+        self.assertIn('"author": "claude"', prompts[1])
+        self.assertIn("tests passed", prompts[1])
+        self.assertNotIn("PRIVATE", prompts[1])
+        self.assertIn('"author": "codex"', prompts[2])
+        self.assertNotIn("Design it", prompts[2])
+        self.assertEqual([i["text"] for i in self.chat.items if i["kind"] == "user"],
+                         ["Design it", "Implement it", "Review it"])
+        replies = [i for i in self.chat.items if i["kind"] == "text"]
+        self.assertEqual(len({i["id"] for i in replies}), 3)
+        self.assertTrue(all(i["text"] == "reply completed" for i in replies))
+        restored = Conversations(self.mgr).get("shared")
+        self.assertEqual(restored.items, self.chat.items)
+        self.assertEqual(restored.data["agents"], self.chat.data["agents"])
+        self.assertEqual(FakeWorker.max_running, 1)
+        self.assertGreater(self.chat.data["updated"], 1_000_000_000_000)
+
+    async def test_queued_target_and_context_are_fixed(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "first", None, engine="claude")
+        await asyncio.sleep(.01)
+        self.chat.select("codex")
+        await self.mgr.send("shared", "second", None, engine="codex")
+        self.chat.select("claude")
+        await self.mgr.send("shared", "third", None, engine="claude")
+        FakeWorker.gate.set()
+        await self.finish()
+        self.assertEqual([c[0] for c in FakeWorker.calls], [self.chat.ensure_agent(e) for e in ("claude", "codex", "claude")])
+        self.assertNotIn("second", FakeWorker.calls[0][1])
+        self.assertNotIn("third", FakeWorker.calls[1][1])
+        self.assertIn("reply completed", FakeWorker.calls[1][1])
+        self.assertIn('"author": "codex"', FakeWorker.calls[2][1])
+        self.assertIn('"text": "second"', FakeWorker.calls[2][1])
+        self.assertEqual(FakeWorker.max_running, 1)
+
+    async def test_stop_cancels_queue_and_routes_permission(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "first", None, engine="claude")
+        await asyncio.sleep(.01)
+        self.chat.select("codex")
+        await self.mgr.send("shared", "cancel me", None, engine="codex")
+        self.assertTrue(self.mgr.resolve("shared", "permission-token", "allow", None, None))
+        await self.mgr.stop("shared")
+        await self.finish()
+        self.assertEqual(len(FakeWorker.calls), 1)
+        self.assertTrue(next(i for i in self.chat.items if i.get("text") == "cancel me")["cancelled"])
+        self.assertEqual(self.chat.data["agents"]["claude"]["cursor"], 0)
+        self.assertFalse(self.chat.busy)
+
+    async def test_promoted_session_keeps_shared_snapshot(self):
+        # Native ID and public ID coincide when importing a legacy conversation.
+        self.mgr.conversations.chats.pop("shared")
+        self.chat = self.mgr.conversations.create("shared", self.temp.name, "claude", [], "shared")
+        await self.mgr.send("shared", "hello", None, engine="claude")
+        await self.finish()
+        messages = []
+        while not self.conn.queue.empty():
+            messages.append(self.conn.queue.get_nowait())
+        self.assertTrue(all(m.get("unified") for m in messages if m["type"] == "snapshot"))
+        self.assertIn({"type": "status", "sid": "shared", "running": False}, messages)
+
+    async def test_restart_marks_interruption_without_replaying_edits(self):
+        self.chat.data["running"] = True
+        self.chat.data["items"] = [{"kind": "text", "id": "partial", "text": "partial", "streaming": True}]
+        path = self.mgr.conversations.root / "shared.json"
+        path.write_text(json.dumps(self.chat.data), "utf-8")
+        restored = Conversations(self.mgr).get("shared")
+        self.assertFalse(restored.busy)
+        self.assertTrue(restored.queue.empty())
+        self.assertNotIn("streaming", restored.items[0])
+        self.assertEqual(restored.items[-1]["kind"], "note")
+
+    async def test_new_agents_inherit_their_last_model_and_effort(self):
+        (self.mgr.cfg.data_dir / "models.json").write_text(json.dumps([
+            {"value": "opus", "supportedEffortLevels": ["high", "max"]}]))
+        await self.mgr.set_prefs("shared", "opus", None, "max")
+        self.chat.select("codex")
+        with patch("app.runner.codex_models", return_value=[{"value": "codex-model", "supportedEffortLevels": ["ultra"]}]):
+            await self.mgr.set_prefs("shared", "codex-model", None, "ultra")
+        other = self.mgr.conversations.create("other", self.temp.name, "claude")
+        self.assertEqual(other.snapshot()["prefs"]["model"], "opus")
+        self.assertEqual(other.snapshot()["prefs"]["effort"], "max")
+        other.select("codex")
+        self.assertEqual(other.snapshot()["prefs"]["model"], "codex-model")
+        self.assertEqual(other.snapshot()["prefs"]["effort"], "ultra")
+        self.chat.select("claude")
+        await self.mgr.set_prefs("shared", None, None, "high")
+        other.select("claude")
+        self.assertEqual(other.snapshot()["prefs"]["effort"], "max")
+        self.assertEqual(self.chat.snapshot()["prefs"]["effort"], "high")
+        latest = self.mgr.conversations.create("latest", self.temp.name, "claude")
+        self.assertEqual(latest.snapshot()["prefs"]["effort"], "high")
+
+    async def test_images_follow_the_handoff(self):
+        image = {"media_type": "image/png", "data": "aW1hZ2U="}
+        await self.mgr.send("shared", "Look at this", None, [image], engine="claude")
+        await self.finish()
+        self.chat.select("codex")
+        await self.mgr.send("shared", "Implement the screenshot", None, engine="codex")
+        await self.finish()
+        self.assertEqual(FakeWorker.calls[1][2], [image])
+
+    async def test_compact_keeps_native_command_and_does_not_advance_cursor(self):
+        self.chat.select("codex")
+        await self.mgr.send("shared", "hello", None, engine="codex")
+        await self.finish()
+        cursor = self.chat.data["agents"]["codex"]["cursor"]
+        await self.mgr.compact("shared")
+        await self.finish()
+        self.assertEqual(FakeWorker.calls[-1][1], "/compact")
+        self.assertEqual(self.chat.data["agents"]["codex"]["cursor"], cursor)
+
+    async def test_deleted_chats_hide_children_and_cannot_resume(self):
+        self.chat.send("hello", [], [], "claude")
+        await self.finish()
+        self.chat.data["deleted"] = True
+        self.chat.save()
+        restored = Conversations(self.mgr)
+        self.assertEqual(restored.session_list(), [])
+        self.assertIn(self.chat.ensure_agent("claude"), restored.owners)
+        with self.assertRaises(ValueError):
+            restored.get("shared")
+
+    async def test_invalid_legacy_id_cannot_write_outside_store(self):
+        with self.assertRaises(ValueError):
+            await self.mgr.conversations.promote("../outside", self.temp.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

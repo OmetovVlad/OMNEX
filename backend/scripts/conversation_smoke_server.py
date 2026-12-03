@@ -1,0 +1,53 @@
+"""Isolated UI fixture: temporary data, fake agents, no production jobs or model calls."""
+import os
+import secrets
+import sys
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+TEMP = tempfile.TemporaryDirectory(prefix="conversation-smoke-")
+os.environ.update(DATA_DIR=TEMP.name, AUTH_USER="smoke", AUTH_PASSWORD_HASH="unused",
+    SECRET_KEY=secrets.token_hex(32), ALLOWED_ORIGINS="http://127.0.0.1:8792", PORT="8792",
+    PROJECT_ROOTS=TEMP.name, TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
+from test_conversations import FakeWorker
+
+# Accounts are migrated inside the temporary DATA_DIR; no CLI login is needed.
+from app import main, auth
+
+main.sessinfo.list_sessions = lambda *args: []
+main.sessinfo.get_session_info = lambda *args: None
+main.mgr.codex_limits.get = AsyncMock(return_value=None)
+patch("app.runner.Worker", FakeWorker).start()
+patch("app.runner.CodexWorker", FakeWorker).start()
+chat = main.mgr.conversations.create("smoke-chat", TEMP.name, "claude")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    yield
+    await main.mgr.shutdown()
+    TEMP.cleanup()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/test-login")
+def login():
+    response = RedirectResponse("/#/s/smoke-chat")
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
+    return response
+
+
+app.mount("/", main.app)
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=8792)

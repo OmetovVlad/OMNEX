@@ -1,0 +1,619 @@
+import { AlarmClock, ArchiveRestore, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Plus, Search, SquarePen, Store, SunMoon, Trash2, UsersRound, X } from 'lucide-react'
+import { isMobile, useScrollLock } from './Sheet'
+import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
+import type { AgentNode, SessionInfo } from '../types'
+import { isActive, listSessionAgents, STATUS_LABEL, useAgents } from '../agents'
+import { ThemeSwitch } from './ThemeSwitch'
+import { ProjectAvatar } from './ProjectAvatar'
+import { AccountAvatar } from './AccountAvatar'
+import { UnreadBadge } from './UnreadBadge'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { ResizeHandle } from './ResizeHandle'
+import { clampSize } from '../lib/layout'
+import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
+import { useElementSize } from '../lib/use-element-size'
+import { openWindow } from '../lib/windows'
+import { plural, timeAgo } from '../lib/format'
+import { inTelegram } from '../lib/telegram'
+import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, listedSessions, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
+
+const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-surface2 md:mx-1 md:w-[calc(100%-0.5rem)] md:rounded-md md:px-2.5 md:py-[7px]'
+const RECENT_CHATS_PER_PROJECT = 5
+
+/** Время для узкой колонки в списке чатов: «сейчас», «5 мин», «3 ч», «2 д», «12.11». */
+const NAV = 'flex w-full items-center gap-2.5 rounded-md px-2 py-[6px] max-md:py-2 text-[13px] hover:bg-surface hover:text-fg'
+
+function shortAgo(ms: number | null | undefined) {
+  if (!ms) return ''
+  const s = Math.max(0, (Date.now() - ms) / 1000)
+  if (s < 60) return 'сейчас'
+  if (s < 7 * 86400) return timeAgo(ms)
+  return new Date(ms).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
+}
+
+/** Квадратная кнопка-иконка с подсказкой; на телефоне крупнее — под палец. */
+function IconButton({ label, hotkey, onClick, children }: { label: string; hotkey?: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-label={label}
+      title={hotkey ? `${label} (${hotkey})` : label}
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-surface2 hover:text-fg md:h-8 md:w-8"
+    >
+      {children}
+    </button>
+  )
+}
+
+/** «…» у проекта в списке: убрать его из панели. Папка и история чатов не удаляются. */
+function ProjectMenu({ cwd }: { cwd: string | null }) {
+  const [open, setOpen] = useState(false)
+  const btn = useRef<HTMLButtonElement>(null)
+  const label = folderLabel(cwd)
+  return (
+    <>
+      <button
+        ref={btn}
+        onClick={() => setOpen(!open)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Действия с проектом ${label}`}
+        title="Ещё"
+        className={`mr-1 rounded p-1 text-faint hover:bg-surface2 hover:text-fg ${open ? 'bg-surface2 text-fg' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100'}`}
+      >
+        <MoreHorizontal size={14} />
+      </button>
+      {open && (
+        <Dropdown anchor={btn} onClose={() => setOpen(false)} align="end" width={256} title={label}>
+          <MenuItem
+            icon={<Trash2 size={16} />}
+            danger
+            label="Удалить из списка"
+            hint="Папка и история чатов не удаляются"
+            onClick={() => {
+              setOpen(false)
+              removeProject(cwd).catch((e) => toast(e.message))
+            }}
+          />
+        </Dropdown>
+      )}
+    </>
+  )
+}
+
+/** Удалённые из панели проекты, у которых ещё есть скрытые чаты. */
+function useRemovedProjects() {
+  const hiddenProjects = useStore((s) => s.hiddenProjects)
+  const chats = useChatSessions()
+  return useMemo(() => {
+    const removed = removedChecker(hiddenProjects)
+    const counts = new Map<string, number>()
+    for (const s of chats) {
+      if (!removed(s)) continue
+      const key = projectKey(sessionFolder(s))
+      counts.set(key, (counts.get(key) || 0) + 1)
+    }
+    return hiddenProjects
+      .map((project) => ({ ...project, count: counts.get(projectKey(project.path)) || 0 }))
+      .filter((project) => project.count > 0)
+      .sort((a, b) => b.at - a.at)
+  }, [hiddenProjects, chats])
+}
+
+/** Вход в «Офис агентов»: сколько агентов работает и ждёт ответа прямо сейчас. */
+function OfficeLink({ active }: { active: boolean }) {
+  const counts = useStore((s) => {
+    let working = 0, waiting = 0
+    for (const a of Object.values(s.office.agents)) {
+      if (a.running) working++
+      if (a.phase === 'waiting') waiting++
+    }
+    return `${working}:${waiting}`
+  })
+  const [working, waiting] = counts.split(':').map(Number)
+  return (
+    <button
+      onClick={openOffice}
+      className={`${NAV} ${active ? 'bg-surface2 text-fg' : 'text-muted'}`}
+    >
+      <Building2 size={16} /> Офис агентов
+      <span className="meta ml-auto flex items-center gap-1.5">
+        {waiting > 0 && <span className="text-warn" title="Ждут вашего ответа">!{waiting}</span>}
+        {working > 0 && <span className="text-ok" title="Агентов работает">{working}</span>}
+      </span>
+    </button>
+  )
+}
+
+function AccountMenu() {
+  const accounts = useStore((s) => s.accounts)
+  const defaults = useStore((s) => s.defaultAccount)
+  const chatFilter = useStore((s) => s.chatFilter)
+  const [open, setOpen] = useState(false)
+  const [showRemoved, setShowRemoved] = useState(false)
+  const removedProjects = useRemovedProjects()
+  const btn = useRef<HTMLButtonElement>(null)
+  const engine = useStore((s) => s.engine)
+  const current = accounts.find((a) => a.id === defaults[engine])
+  const name = current ? accountLabel(current) : ENGINE_NAME[engine]
+  const onlyMine = chatFilter === 'profile'
+  const close = () => { setOpen(false); setShowRemoved(false) }
+  const go = (fn: () => void) => () => { close(); fn() }
+  return (
+    <div className="min-w-0 flex-1">
+      <button
+        ref={btn}
+        onClick={() => (open ? close() : setOpen(true))}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={`${ENGINE_NAME[engine]} · ${name}`}
+        className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-surface ${open ? 'bg-surface' : ''}`}
+      >
+        <AccountAvatar name={name} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium leading-tight">{name}</span>
+          <span className="meta block truncate leading-tight">{ENGINE_NAME[engine]}{current ? ' · по умолчанию' : ''}</span>
+        </span>
+        <ChevronsUpDown size={14} className="shrink-0 text-faint" />
+      </button>
+      {open && (
+        <Dropdown anchor={btn} onClose={close} side="top" width={288} title={showRemoved ? 'Удалённые проекты' : undefined}>
+          {showRemoved ? <>
+            <MenuItem icon={<ChevronLeft size={16} className="text-muted" />} label="Назад" onClick={() => setShowRemoved(false)} />
+            <MenuDivider />
+            {removedProjects.map((project) => (
+              <MenuItem
+                key={projectKey(project.path)}
+                icon={<ProjectAvatar name={project.path ? folderLabel(project.path) : null} size={18} />}
+                label={folderLabel(project.path)}
+                hint={`${project.count} ${plural(project.count, 'чат', 'чата', 'чатов')}${project.path ? ` · ${project.path}` : ''}`}
+                right={<span className="shrink-0 text-xs text-muted">Вернуть</span>}
+                onClick={() => restoreProject(project.path).catch((e) => toast(e.message))}
+              />
+            ))}
+            {removedProjects.length === 0 && <div className="px-4 py-3 text-sm text-faint md:px-3 md:py-2">Удалённых проектов нет</div>}
+          </> : <>
+          <MenuLabel>Аккаунт по умолчанию</MenuLabel>
+          {ENGINES.flatMap((provider) => {
+            // Аккаунт без завершённого входа выбрать нельзя; он виден только в «Аккаунтах».
+            const choices = accounts.filter((a) => a.engine === provider && (a.status === 'ok' || a.isDefault))
+            if (!choices.length) return [<MenuItem key={provider} icon={<AccountAvatar name={ENGINE_NAME[provider]} size={22} />} label={ENGINE_NAME[provider]}
+              selected={engine === provider} onClick={() => { setEngine(provider); setOpen(false) }} />]
+            return choices.map((a) => <MenuItem key={a.id} icon={<AccountAvatar name={accountLabel(a)} size={22} />} label={accountLabel(a)} hint={ENGINE_NAME[provider]}
+              selected={engine === provider && a.isDefault} onClick={() => {
+                setOpen(false)
+                setDefaultAccount(provider, a.id).then(() => setEngine(provider)).catch((e) => toast(e.message))
+              }} />)
+          })}
+          <MenuItem icon={<Plus size={16} className="text-muted" />} label="Добавить аккаунт…" onClick={go(() => toggleAccounts(true))} />
+          <MenuDivider />
+          <MenuLabel>Настройки</MenuLabel>
+          <MenuItem icon={<UsersRound size={16} className="text-muted" />} label="Аккаунты" hint="вход, лимиты, статус" onClick={go(() => toggleAccounts(true))} />
+          <MenuItem icon={<KeyRound size={16} className="text-muted" />} label="API-провайдеры" hint="tooken.club, OpenRouter и другие" onClick={go(() => toggleProviders(true))} />
+          <button
+            role="menuitemcheckbox"
+            aria-checked={onlyMine}
+            onClick={() => setChatFilter(onlyMine ? 'all' : 'profile')}
+            className={MENU_ROW}
+          >
+            <ListFilter size={16} className="shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 text-[15px] md:text-sm">Только чаты аккаунта</span>
+            <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${onlyMine ? 'bg-accent' : 'bg-line'}`}>
+              <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${onlyMine ? 'left-[18px]' : 'left-0.5'}`} />
+            </span>
+          </button>
+          {removedProjects.length > 0 && (
+            <MenuItem
+              icon={<ArchiveRestore size={16} className="text-muted" />}
+              label="Удалённые проекты"
+              right={<span className="meta shrink-0">{removedProjects.length}</span>}
+              onClick={() => setShowRemoved(true)}
+            />
+          )}
+          <div className={`${MENU_ROW} hover:bg-transparent`}>
+            <SunMoon size={16} className="shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 text-[15px] md:text-sm">Тема</span>
+            <ThemeSwitch />
+          </div>
+          {!inTelegram && <>
+            <MenuDivider />
+            <MenuItem icon={<LogOut size={16} className="text-muted" />} label="Выйти" onClick={go(logout)} />
+          </>}
+          </>}
+        </Dropdown>
+      )}
+    </div>
+  )
+}
+
+function ChatBranch({ session, selected, children }: { session: SessionInfo; selected: boolean; children: ReactNode }) {
+  const { id: sid, title } = session
+  const [expanded, setExpanded] = useState(false)
+  const [snapshot, setSnapshot] = useState<AgentNode[]>()
+  const [error, setError] = useState(false)
+  const live = useAgents((s) => s.nodes[sid])
+  const focused = useAgents((s) => s.focus?.sid === sid ? s.focus.id : null)
+  const panelOpen = useStore((s) => s.activeTool === 'agents')
+  const connection = useStore((s) => s.conn)
+  const activity = useStore((s) => s.office.agents[sid]?.subagents
+    .filter((node) => node.kind === 'agent')
+    .map((node) => `${node.id}:${node.status}`).join(',') || '')
+  const subscribed = selected && live !== undefined
+  const liveAgents = useMemo(() => live && Object.values(live).filter((node) => node.kind === 'agent'), [live])
+  const hasAgents = session.has_subagents || !!liveAgents?.length || !!snapshot?.length || !!activity
+  const nodes = subscribed ? liveAgents : snapshot ?? liveAgents
+  const branchId = `chat-branch-${sid}`
+
+  useEffect(() => {
+    if (!expanded || subscribed) return
+    const request = new AbortController()
+    listSessionAgents(sid, request.signal).then((nodes) => {
+      if (request.signal.aborted) return
+      setSnapshot(nodes)
+      setError(false)
+    }).catch(() => { if (!request.signal.aborted) setError(true) })
+    return () => request.abort()
+  }, [expanded, subscribed, sid, activity, connection])
+
+  const byParent = useMemo(() => {
+    const branches = new Map<string | null, AgentNode[]>()
+    const ids = new Set(nodes?.map((node) => node.id))
+    for (const node of [...(nodes || [])].sort((a, b) => (b.started ?? 0) - (a.started ?? 0))) {
+      const parent = node.parent && ids.has(node.parent) ? node.parent : null
+      const siblings = branches.get(parent) ?? []
+      siblings.push(node)
+      branches.set(parent, siblings)
+    }
+    return branches
+  }, [nodes])
+
+  const renderAgents = (parent: string | null): ReactNode => byParent.get(parent)?.map((node) => {
+    const active = selected && panelOpen && focused === node.id
+    const label = node.description && !node.description.startsWith('/root/') ? node.description : node.name
+    return (
+      <div key={node.id}>
+        <button type="button" onClick={() => openSessionAgent(sid, node.id)} aria-current={active || undefined}
+          title={`${label}\n${node.name} · ${STATUS_LABEL[node.status]}`}
+          className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left max-md:py-2 ${active ? 'bg-surface2 text-fg' : 'text-muted hover:bg-surface hover:text-fg'}`}>
+          <Bot size={13} className="shrink-0 text-faint" />
+          <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+          {isActive(node) && <span className="spin-star shrink-0 text-sm leading-none text-accent" title={STATUS_LABEL[node.status]}>✻</span>}
+        </button>
+        {byParent.has(node.id) && <div className="ml-3 border-l border-line pl-1">{renderAgents(node.id)}</div>}
+      </div>
+    )
+  })
+
+  return (
+    <div>
+      <div className="flex items-start">
+        {hasAgents && (
+          <button type="button" onClick={() => { setError(false); setExpanded(!expanded) }}
+            aria-label={`Субагенты чата «${title}»`} aria-expanded={expanded} aria-controls={branchId}
+            className="flex h-[30px] w-6 shrink-0 items-center justify-center rounded-md text-faint hover:bg-surface hover:text-fg max-md:h-9 max-md:w-8">
+            <ChevronRight size={14} className={`transition-transform ${expanded ? 'rotate-90' : ''}`} />
+          </button>
+        )}
+        {children}
+      </div>
+      {hasAgents && expanded && (
+        <div id={branchId} className="mb-1 ml-3 border-l border-line pl-2">
+          {nodes?.length ? renderAgents(null) : (
+            <div className="px-2 py-1 text-xs text-faint">
+              {error ? 'Не удалось загрузить субагентов' : nodes ? 'Субагентов пока нет' : 'Загружаем субагентов…'}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Sidebar({ onNew }: { onNew: () => void }) {
+  const panel = useRef<HTMLElement>(null)
+  const available = useElementSize(panel, { parent: true })
+  const savedWidth = useLayout((s) => s.sizes.sidebar)
+  const maxWidth = Math.max(220, Math.min(480, available.width * .35))
+  const panelWidth = clampSize(savedWidth, { min: 220, max: maxWidth })
+  const sessions = useStore((s) => s.sessions)
+  const chats = useChatSessions()
+  const running = useStore((s) => s.running)
+  const unread = useStore((s) => s.unread)
+  const current = useStore((s) => s.current)
+  const focusedAgent = useAgents((s) => s.focus?.sid === current ? s.focus.id : null)
+  const agentPanelOpen = useStore((s) => s.activeTool === 'agents')
+  const open = useStore((s) => s.sidebar)
+  useScrollLock(open && isMobile())
+  const page = useStore((s) => s.page)
+  const jobs = useStore((s) => s.jobs)
+  const jobsRestarting = useStore((s) => s.jobsSync.state === 'restarting')
+  const accounts = useStore((s) => s.accounts)
+  const chatFilter = useStore((s) => s.chatFilter)
+  const engine = useStore((s) => s.engine)
+  const account = useStore((s) => s.defaultAccount[engine])
+  const selectedAccount = accounts.find((a) => a.id === account)
+  const filterLabel = selectedAccount ? `${ENGINE_NAME[engine]} · ${accountLabel(selectedAccount)}` : ENGINE_NAME[engine]
+  const [q, setQ] = useState('')
+  const [searching, setSearching] = useState(false)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const closeSearch = () => { setQ(''); setSearching(false) }
+  const startSearch = () => {
+    toggleSidebar(true)
+    setSearching(true)
+    searchInput.current?.focus()
+    searchInput.current?.select()
+  }
+  const onNewRef = useRef(onNew)
+  useEffect(() => { onNewRef.current = onNew }, [onNew])
+  // Ctrl+K — поиск чатов, Ctrl+Shift+O или Alt+N — новая сессия. e.code — чтобы работало и в русской раскладке.
+  // Ctrl+Shift+O браузеры часто забирают себе (Edge — «Избранное», Chrome — закладки), поэтому есть Alt+N.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyN') {
+        e.preventDefault()
+        onNewRef.current()
+        return
+      }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      if (e.code === 'KeyK' && !e.shiftKey) {
+        e.preventDefault()
+        startSearch()
+      } else if (e.code === 'KeyO' && e.shiftKey) {
+        e.preventDefault()
+        onNewRef.current()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem('collapsed') || '[]')))
+  const [expandedHistory, setExpandedHistory] = useState<Set<string>>(() => new Set())
+  useEffect(() => localStorage.setItem('collapsed', JSON.stringify([...collapsed])), [collapsed])
+
+  // чаты запусков заданий: в общем списке их нет, их активность видна на кнопке «Задания»
+  const jobSids = useMemo(() => {
+    const ids = new Set<string>()
+    for (const j of jobs) for (const r of j.runs) if (r.sid) ids.add(r.sid)
+    const shown = new Set(chats.map((s) => s.id))
+    for (const s of sessions) if (!shown.has(s.id)) ids.add(s.id)
+    return ids
+  }, [jobs, sessions, chats])
+  const jobsBusy = [...jobSids].some((id) => running.has(id))
+  const jobsUnread = [...jobSids].some((id) => unread.has(id) && !running.has(id))
+  const inJobs = page === 'jobs' || (page === 'chat' && !!current && jobSids.has(current))
+
+  // сессии сгруппированы по проектам; проекты — по свежести последней сессии.
+  // Чаты проектов, удалённых из списка, не показываем (новые чаты в той же папке видны).
+  const hiddenProjects = useStore((s) => s.hiddenProjects)
+  const groups = useMemo(() => {
+    const m = new Map<string, { key: string; cwd: string | null; items: typeof sessions; updated: number }>()
+    for (const s of visibleSessions(listedSessions(chats, hiddenProjects), chatFilter, engine, account)) {
+      const cwd = sessionFolder(s)
+      const key = projectKey(cwd)
+      const g = m.get(key) || { key, cwd, items: [], updated: 0 }
+      g.items.push(s)
+      g.updated = Math.max(g.updated, s.updated || 0)
+      m.set(key, g)
+    }
+    return [...m.values()].sort((a, b) => b.updated - a.updated)
+  }, [chats, hiddenProjects, chatFilter, account, engine])
+
+  // проект открытой сессии всегда развёрнут
+  const currentSession = chats.find((s) => s.id === current)
+  const currentKey = currentSession ? projectKey(sessionFolder(currentSession)) : null
+  useEffect(() => {
+    if (!currentKey) return
+    setCollapsed((previous) => {
+      if (!previous.has(currentKey)) return previous
+      const next = new Set(previous)
+      next.delete(currentKey)
+      return next
+    })
+  }, [current, currentKey])
+
+  const toggle = (key: string) => {
+    const next = new Set(collapsed)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    setCollapsed(next)
+  }
+
+  const toggleHistory = (key: string) => setExpandedHistory((previous) => {
+    const next = new Set(previous)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+
+  const query = q.trim().toLowerCase()
+  const visible = groups
+    .map((g) => ({ ...g, shown: query ? g.items.filter((s) => s.title.toLowerCase().includes(query)) : g.items }))
+    .filter((g) => g.shown.length > 0 || (query && folderLabel(g.cwd).toLowerCase().includes(query)))
+
+  const renderChat = (s: SessionInfo) => {
+    const provider = chatFilter === 'profile' && s.engines?.includes(engine) ? engine : s.engine || 'claude'
+    const owner = (e: typeof provider) => accounts.find((a) => a.id === (s.accounts?.[e] ?? (e === 'claude' ? s.profile : null)))
+    const agent = (s.engines || [provider]).map((e) => {
+      const account = owner(e)
+      return account ? `${ENGINE_NAME[e]} · ${accountLabel(account)}` : ENGINE_NAME[e]
+    }).join(' / ')
+    const tag = owner(provider)?.name || ENGINE_NAME[provider]
+    const selected = current === s.id
+    const selectedChat = selected && !(agentPanelOpen && focusedAgent)
+    const isUnread = unread.has(s.id)
+    return (
+      <ChatBranch key={s.id} session={s} selected={selected}>
+        <button type="button"
+          onClick={() => select(s.id)}
+          aria-current={selectedChat || undefined}
+          title={`${s.title}\n${agent} · ${timeAgo(s.updated)}`}
+          className={`mb-px flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-[5px] text-left max-md:py-2 ${selectedChat ? 'bg-surface2' : 'hover:bg-surface'}`}
+        >
+          <span className={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-semibold text-fg' : selected ? 'text-fg' : 'text-fg/75'}`}>{s.title}</span>
+          {tag && <span className="meta max-w-[38%] shrink-0 truncate text-[10.5px]">{tag}</span>}
+          <span className="flex min-w-9 shrink-0 items-center justify-end whitespace-nowrap text-[11px] tabular-nums text-faint">
+            {running.has(s.id)
+              ? <span className="spin-star text-sm leading-none text-accent" title="Работает">✻</span>
+              : isUnread ? <UnreadBadge /> : shortAgo(s.updated)}
+          </span>
+        </button>
+      </ChatBranch>
+    )
+  }
+
+  return (
+    <>
+      {open && <div className="drawer-backdrop fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => toggleSidebar(false)} />}
+      <aside
+        ref={panel}
+        style={{ '--sidebar-width': `${panelWidth}px` } as CSSProperties}
+        className={`app-sidebar fixed inset-y-0 left-0 z-40 flex flex-col border-r border-line/60 bg-side transition-transform md:relative md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}
+      >
+        <div className="pt-safe flex h-12 shrink-0 items-center gap-1 border-b border-line/60 px-2">
+          {searching ? (
+            <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-2.5">
+              <Search size={15} className="shrink-0 text-muted" />
+              <input
+                ref={searchInput}
+                autoFocus
+                aria-label="Поиск чатов"
+                className="w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-faint"
+                placeholder="Поиск чатов"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), closeSearch())}
+                onBlur={() => !q && setSearching(false)}
+              />
+              <button onMouseDown={(e) => e.preventDefault()} onClick={closeSearch} aria-label="Закрыть поиск" title="Закрыть поиск (Esc)" className="shrink-0 rounded p-0.5 text-faint hover:text-fg">
+                <X size={15} />
+              </button>
+            </label>
+          ) : (
+            <>
+              <a
+                href="#/"
+                aria-label="OMNEX — на главный экран"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-surface2 focus-visible:outline-2 focus-visible:outline-accent"
+                onClick={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                  event.preventDefault()
+                  select(null)
+                  closeTool()
+                }}
+              >
+                <img src="/logo.png" alt="" width={22} height={22} className="size-[22px] shrink-0" draggable={false} />
+                <span className="truncate font-brand text-[13px] font-semibold tracking-[0.1em]">OMNEX</span>
+              </a>
+              <IconButton label="Поиск чатов" hotkey="Ctrl+K" onClick={startSearch}><Search size={17} /></IconButton>
+              <IconButton label="Новая сессия" hotkey="Alt+N или Ctrl+Shift+O" onClick={onNew}><SquarePen size={17} className="text-accent" /></IconButton>
+            </>
+          )}
+        </div>
+        <div className="drawer-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="shrink-0 space-y-0.5 px-2 pt-2 pb-1">
+          <button
+            onClick={openJobs}
+            className={`${NAV} ${inJobs ? 'bg-surface2 text-fg' : 'text-muted'}`}
+          >
+            <AlarmClock size={16} /> Задания
+            <span className="ml-auto flex items-center gap-1.5">
+              {jobsUnread && !jobsBusy && <UnreadBadge label="Есть непрочитанные запуски заданий" />}
+              {jobsRestarting || jobsBusy
+                ? <span className="spin-star text-accent" title={jobsBusy ? 'Задание выполняется' : 'Перезапуск Claude Desktop'}>✻</span>
+                : jobs.length > 0 && <span className="meta" title="Включено заданий">{jobs.filter((j) => j.enabled).length}</span>}
+            </span>
+          </button>
+          <OfficeLink active={page === 'office'} />
+          <button
+            onClick={openSkills}
+            className={`${NAV} ${page === 'skills' ? 'bg-surface2 text-fg' : 'text-muted'}`}
+          >
+            <Sparkles size={16} /> Скиллы
+          </button>
+          <button
+            onClick={openAgents}
+            className={`${NAV} ${page === 'agents' ? 'bg-surface2 text-fg' : 'text-muted'}`}
+          >
+            <Bot size={16} /> Агенты
+          </button>
+          <button onClick={() => { toggleSidebar(false); openWindow('marketplace') }} className={`${NAV} text-muted`}>
+            <Store size={16} /> Маркетплейс
+          </button>
+          {chatFilter === 'profile' && (
+            <div className="flex items-center gap-1 px-2.5 pt-1 text-[11px] text-faint">
+              <span className="min-w-0 truncate">Только чаты {filterLabel}</span>
+              <button onClick={() => setChatFilter('all')} className="shrink-0 text-accent hover:underline">показать все</button>
+            </div>
+          )}
+        </div>
+        <nav aria-label="Проекты и чаты" className="shrink-0 px-2 pb-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
+          {visible.length > 0 && <div className="caption pt-3 pb-1.5">Проекты</div>}
+          {visible.map((g) => {
+            const isOpen = !!query || !collapsed.has(g.key)
+            const busy = g.items.some((s) => running.has(s.id))
+            const hasUnread = !isOpen && g.items.some((s) => unread.has(s.id) && !running.has(s.id))
+            const historyOpen = expandedHistory.has(g.key)
+            const recent = query ? g.shown : g.items.slice(0, RECENT_CHATS_PER_PROJECT)
+            const older = isOpen && !query ? g.items.slice(RECENT_CHATS_PER_PROJECT) : []
+            const selectedOlder = older.find((s) => s.id === current)
+            const hiddenCount = older.length - (selectedOlder ? 1 : 0)
+            const hiddenUnread = !historyOpen && older.some((s) => s.id !== current && unread.has(s.id) && !running.has(s.id))
+            return (
+              <div key={g.key} className="mb-1">
+                <div className="group flex items-center rounded-md hover:bg-surface">
+                  <button onClick={() => toggle(g.key)} aria-expanded={isOpen} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-[5px] text-left">
+                    <ProjectAvatar name={g.cwd ? folderLabel(g.cwd) : null} />
+                    <span className="truncate text-[13px] font-medium text-fg" title={g.cwd || undefined}>{folderLabel(g.cwd)}</span>
+                    <span className="meta shrink-0">{g.items.length}</span>
+                    <ChevronRight size={13} className={`shrink-0 text-faint transition-transform ${isOpen ? 'rotate-90 md:opacity-0 md:group-hover:opacity-100' : ''}`} />
+                    {busy && <span className="spin-star shrink-0 text-sm leading-none" title="Есть работающие сессии">✻</span>}
+                    {hasUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
+                  </button>
+                  <button
+                    title={g.cwd ? `Новая сессия в ${folderLabel(g.cwd)}` : 'Новая сессия без папки'}
+                    onClick={() => newSession(g.cwd).catch((e) => toast(e.message))}
+                    className="rounded p-1 text-faint opacity-100 hover:bg-surface2 hover:text-fg md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
+                  >
+                    <Plus size={14} />
+                  </button>
+                  <ProjectMenu cwd={g.cwd} />
+                </div>
+                {isOpen && (
+                  <div className="pl-[18px]">
+                    {recent.map(renderChat)}
+                    {!historyOpen && selectedOlder && renderChat(selectedOlder)}
+                    {hiddenCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleHistory(g.key)}
+                        aria-expanded={historyOpen}
+                        className="flex min-h-10 w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-faint hover:bg-surface hover:text-fg md:min-h-7"
+                      >
+                        <ChevronUp size={13} className={`shrink-0 ${historyOpen ? '' : 'rotate-180'}`} />
+                        {historyOpen ? 'Свернуть историю' : `Показать ещё ${hiddenCount}`}
+                        {hiddenUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
+                      </button>
+                    )}
+                    {historyOpen && older.map(renderChat)}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+          {visible.length === 0 && (
+            <div className="px-3 py-8 text-center text-sm text-faint">
+              {query ? 'Ничего не найдено' : chatFilter === 'profile' ? `У ${filterLabel} чатов пока нет` : 'Сессий нет'}
+            </div>
+          )}
+        </nav>
+        </div>
+        <div className="pb-safe flex shrink-0 items-center border-t border-line/60 px-3 pt-2 md:px-2">
+          <AccountMenu />
+        </div>
+        <ResizeHandle label="Ширина бокового меню" value={panelWidth} min={220} max={maxWidth} onChange={(width) => setPanelSize('sidebar', width)} onReset={() => resetPanelSize('sidebar')} />
+      </aside>
+    </>
+  )
+}

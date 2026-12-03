@@ -1,0 +1,336 @@
+"""Offline account checks: python -m unittest discover -s scripts -p test_accounts.py
+
+No CLI process is started and the real ~/.claude, ~/.codex and data/ are never touched:
+the shared CLI folders and the home folder are replaced with temporary directories.
+"""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import claude_agent_sdk as sdk
+from app import accounts as acc
+from app.accounts import Account, Accounts, remove_managed_directory, system_account
+from app.codex import SubscriptionLimits
+from app.config import Config
+from app.runner import Manager
+
+
+def is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+class Sandbox(unittest.TestCase):
+    """Temporary data folder, home folder and shared CLI folders (with Cyrillic and spaces)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="webapp аккаунты ")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.data, self.home = root / "data", root / "Домашняя папка"
+        self.data.mkdir()
+        self.shared = {"claude": self.home / ".claude", "codex": self.home / ".codex"}
+        for path in self.shared.values():
+            path.mkdir(parents=True)
+        for p in (patch.dict(acc.SYSTEM_DIR, self.shared), patch("app.accounts.Path.home", return_value=self.home)):
+            p.start()
+            self.addCleanup(p.stop)
+
+
+class MigrationTests(Sandbox):
+    def test_env_profiles_limits_and_conversations_move_to_new_ids(self):
+        env = self.data.parent / ".env"
+        env.write_text("PROFILE_1_NAME=Основной\nPROFILE_1_DESKTOP=C:\\Desktop A\n"
+                       "PROFILE_2_NAME=Второй\nPROFILE_2_TOKEN=secret-token\nPROFILE_2_EMAIL=second@example.com\n"
+                       "PROFILE_3_NAME=Без токена\n", "utf-8")
+        before = env.read_bytes()
+        (self.data / "profiles.json").write_text(json.dumps(
+            {"active": "2", "sessions": {"s1": "1", "s2": "2", "s3": "3"}}), "utf-8")
+        (self.data / "limits.json").write_text(json.dumps({"1": {"windows": {"a": 1}}, "2": {"windows": {"b": 2}}}), "utf-8")
+        (self.data / "conversations").mkdir()
+        (self.data / "conversations" / "chat.json").write_text(json.dumps({"id": "chat", "profile": "2"}), "utf-8")
+
+        store = Accounts(self.data, env)
+        system, token = store.items["c_system"], store.items["c_legacy_2"]
+        self.assertEqual((system.kind, system.name, system.desktop), ("system", "Основной", ("C:\\Desktop A",)))
+        self.assertEqual((token.kind, token.name, token.token, token.email),
+                         ("token", "Второй", "secret-token", "second@example.com"))
+        self.assertEqual(len(store.items), 2, "профиль без токена не может работать и не переносится")
+        self.assertEqual(store.defaults, {"claude": "c_legacy_2", "codex": None})
+        self.assertEqual(store.sessions, {"s1": "c_system", "s2": "c_legacy_2", "s3": "c_legacy_2"})
+        limits = json.loads((self.data / "limits.json").read_text("utf-8"))
+        self.assertEqual(limits, {"c_system": {"windows": {"a": 1}}, "c_legacy_2": {"windows": {"b": 2}}})
+        chat = json.loads((self.data / "conversations" / "chat.json").read_text("utf-8"))
+        self.assertEqual((chat["profile"], chat["accounts"]["claude"]), ("c_legacy_2", "c_legacy_2"))
+        self.assertEqual(env.read_bytes(), before, ".env не меняется")
+
+        # PROFILE_* are read only once: later changes of .env or profiles.json are ignored.
+        env.write_text("PROFILE_4_TOKEN=other\n", "utf-8")
+        (self.data / "profiles.json").write_text(json.dumps({"active": "1", "sessions": {}}), "utf-8")
+        again = Accounts(self.data, env)
+        self.assertEqual(set(again.items), {"c_system", "c_legacy_2"})
+        self.assertEqual(again.defaults["claude"], "c_legacy_2")
+
+    def test_old_single_account_limits(self):
+        (self.data / "limits.json").write_text(json.dumps({"windows": {"five_hour": {}}, "updated": 1}), "utf-8")
+        store = Accounts(self.data, None)
+        self.assertIn("c_system", store.items)
+        self.assertEqual(list(json.loads((self.data / "limits.json").read_text("utf-8"))), ["c_system"])
+
+    def test_fresh_install_has_no_accounts_until_cli_is_found(self):
+        store = Accounts(self.data, None)
+        self.assertEqual(store.items, {})
+        self.assertEqual(store.for_engine("codex").id, "x_system")
+
+
+class EnvTests(Sandbox):
+    def test_env_for_every_kind(self):
+        managed_claude = Account("c_1", "claude", "A", "managed", dir=str(self.data / "a"))
+        managed_codex = Account("x_1", "codex", "B", "managed", dir=str(self.data / "b"))
+        token = Account("c_2", "claude", "C", "token", token="secret-value")
+        self.assertEqual(system_account("claude").env(), {})
+        self.assertEqual(system_account("codex").env(), {})
+        self.assertEqual(managed_claude.env(), {"CLAUDE_CONFIG_DIR": str(self.data / "a")})
+        self.assertEqual(managed_codex.env(), {"CODEX_HOME": str(self.data / "b")})
+        self.assertEqual(token.env(), {"CLAUDE_CODE_OAUTH_TOKEN": "secret-value"})
+        self.assertNotIn("secret-value", repr(token), "токен не попадает в логи")
+
+        inherited = {"CLAUDE_CODE_OAUTH_TOKEN": "leak", "CLAUDE_CONFIG_DIR": "elsewhere", "PROFILE_2_TOKEN": "x",
+                     "OPENAI_API_KEY": "key", "CODEX_HOME": "other"}
+        with patch.dict(os.environ, inherited):
+            env = system_account("claude").process_env()
+            self.assertFalse({"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "PROFILE_2_TOKEN"} & env.keys())
+            self.assertEqual(env["CODEX_HOME"], "other", "переменные другого движка не трогаем")
+            self.assertEqual(managed_codex.process_env()["CODEX_HOME"], str(self.data / "b"))
+            self.assertNotIn("OPENAI_API_KEY", managed_codex.process_env())
+            # The SDK merges os.environ itself, so inherited overrides are cleared with empty values.
+            sdk_env = managed_claude.sdk_env()
+            self.assertEqual((sdk_env["CLAUDE_CODE_OAUTH_TOKEN"], sdk_env["CLAUDE_CONFIG_DIR"]),
+                             ("", str(self.data / "a")))
+
+
+class ManagedFolderTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        (self.shared["claude"] / "projects" / "D--Проект").mkdir(parents=True)
+        (self.shared["claude"] / "projects" / "D--Проект" / "chat.jsonl").write_text("{}", "utf-8")
+        (self.shared["claude"] / "settings.json").write_text('{"model": "opus"}', "utf-8")
+        (self.home / ".claude.json").write_text(json.dumps(
+            {"oauthAccount": {"emailAddress": "me@example.com"}, "mcpServers": {"docs": {"command": "docs"}}}), "utf-8")
+        (self.shared["codex"] / "sessions").mkdir()
+        (self.shared["codex"] / "sessions" / "rollout-1.jsonl").write_text("{}", "utf-8")
+        for name in ("auth.json", "state_5.sqlite", "state_5.sqlite-wal"):
+            (self.shared["codex"] / name).write_text("private", "utf-8")
+        self.store = Accounts(self.data, None)
+
+    def test_claude_links_and_own_login_files(self):
+        account = self.store.create("claude", "Рабочий")
+        home = account.home
+        self.assertEqual(home, self.data.resolve() / "accounts" / account.id)
+        for name in acc.DIRECTORIES["claude"]:
+            self.assertTrue(is_link(home / name), name)
+            self.assertTrue((home / name).samefile(self.shared["claude"] / name))
+        self.assertTrue((home / "projects" / "D--Проект" / "chat.jsonl").is_file())
+        self.assertTrue((home / "settings.json").samefile(self.shared["claude"] / "settings.json"))
+        own = json.loads((home / ".claude.json").read_text("utf-8"))
+        self.assertEqual(own, {"hasCompletedOnboarding": True, "mcpServers": {"docs": {"command": "docs"}}})
+        self.assertNotIn("oauthAccount", own, "логин основного аккаунта не копируется")
+        if os.name != "nt":
+            self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+        # A chat written by the second account lands in the shared history.
+        (home / "projects" / "D--Проект" / "new.jsonl").write_text("{}", "utf-8")
+        self.assertTrue((self.shared["claude"] / "projects" / "D--Проект" / "new.jsonl").is_file())
+
+        remove_managed_directory(home)
+        self.assertFalse(home.exists())
+        self.assertTrue((self.shared["claude"] / "projects" / "D--Проект" / "chat.jsonl").is_file())
+        self.assertTrue((self.shared["claude"] / "projects" / "D--Проект" / "new.jsonl").is_file())
+        self.assertEqual((self.shared["claude"] / "settings.json").read_text("utf-8"), '{"model": "opus"}')
+
+    def test_codex_shares_sessions_but_not_auth_or_sqlite(self):
+        account = self.store.create("codex", "Codex 2")
+        home = account.home
+        self.assertTrue(is_link(home / "sessions"))
+        self.assertTrue((home / "sessions" / "rollout-1.jsonl").is_file())
+        self.assertTrue((home / "config.toml").samefile(self.shared["codex"] / "config.toml"))
+        for name in ("auth.json", "state_5.sqlite", "state_5.sqlite-wal"):
+            self.assertFalse((home / name).exists(), name)
+        remove_managed_directory(home)
+        self.assertTrue((self.shared["codex"] / "sessions" / "rollout-1.jsonl").is_file())
+        self.assertEqual((self.shared["codex"] / "auth.json").read_text("utf-8"), "private")
+
+    def test_detached_directory_is_merged_back(self):
+        account = self.store.create("claude", "A")
+        link = account.home / "todos"
+        acc._unlink(link)
+        link.mkdir()
+        (link / "local.json").write_text("[]", "utf-8")
+        self.store.repair()
+        self.assertTrue(is_link(link))
+        self.assertTrue((self.shared["claude"] / "todos" / "local.json").is_file())
+
+    def replace_atomically(self, path: Path, text: str, mtime: float) -> None:
+        tmp = path.with_name(path.name + ".new")
+        tmp.write_text(text, "utf-8")
+        os.utime(tmp, (mtime, mtime))
+        os.replace(tmp, path)
+
+    def test_broken_hardlink_newest_file_wins(self):
+        account = self.store.create("claude", "A")
+        own, shared = account.home / "settings.json", self.shared["claude"] / "settings.json"
+        # CLI of the managed account rewrote its settings atomically: the link is broken.
+        self.replace_atomically(own, '{"model": "sonnet"}', time.time() + 5)
+        self.assertFalse(own.samefile(shared))
+        self.store.repair()
+        self.assertTrue(own.samefile(shared))
+        self.assertEqual(shared.read_text("utf-8"), '{"model": "sonnet"}')
+        # Now the main CLI rewrote the shared file: it is newer and wins.
+        self.replace_atomically(shared, '{"model": "haiku"}', time.time() + 10)
+        self.assertFalse(own.samefile(shared))
+        self.store.sync_files("claude")
+        self.assertTrue(own.samefile(shared))
+        self.assertEqual(own.read_text("utf-8"), '{"model": "haiku"}')
+
+    def test_forget_moves_chats_to_default(self):
+        system = system_account("claude")
+        self.store.items[system.id] = system
+        self.store.defaults["claude"] = system.id
+        account = self.store.create("claude", "B")
+        self.store.bind("chat", account.id)
+        self.store.forget(account)
+        self.assertEqual(self.store.sessions["chat"], system.id)
+        self.assertEqual(self.store.owner("chat", "claude"), system.id)
+
+
+class FakeClient:
+    connections = []
+
+    def __init__(self, options):
+        self.options = options
+        self.out = asyncio.Queue()
+        FakeClient.connections.append(options)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def query(self, text):
+        # The real CLI announces the session first; after that the worker resumes it.
+        self.out.put_nowait(sdk.SystemMessage(subtype="init", data={"session_id": self.options.session_id or self.options.resume}))
+        self.out.put_nowait(sdk.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
+                                              is_error=False, num_turns=1, session_id="s"))
+
+    async def receive_messages(self):
+        while True:
+            yield await self.out.get()
+
+    async def interrupt(self):
+        pass
+
+
+class ChatAccountTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="webapp аккаунт чата ")
+        root = Path(self.temp.name)
+        self.shared = {"claude": root / "home" / ".claude", "codex": root / "home" / ".codex"}
+        cfg = SimpleNamespace(data_dir=root / "data", project_roots=(str(root),), model=None,
+                              permission_mode="default", cli_path=None, idle_timeout=30.0)
+        cfg.data_dir.mkdir()
+        cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
+        self.patches = [patch.dict(acc.SYSTEM_DIR, self.shared),
+                        patch("app.accounts.Path.home", return_value=root / "home"),
+                        patch("app.runner.cli_binary", return_value="claude"),
+                        patch("app.runner.sessinfo.get_session_info", return_value=None),
+                        patch.object(sdk, "ClaudeSDKClient", FakeClient)]
+        for p in self.patches:
+            p.start()
+        FakeClient.connections = []
+        self.mgr = Manager(cfg)
+        self.mgr.accounts.items["c_system"] = system_account("claude")
+        self.mgr.accounts.defaults["claude"] = "c_system"
+        self.root = root
+
+    async def asyncTearDown(self):
+        await self.mgr.shutdown()
+        for p in reversed(self.patches):
+            p.stop()
+        self.temp.cleanup()
+
+    async def until(self, cond, timeout=3):
+        async def wait():
+            while not cond():
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait(), timeout)
+
+    async def test_switching_chat_account_reconnects_only_that_chat(self):
+        second = self.mgr.accounts.create("claude", "Второй")
+        # Without a completed login the account can be neither selected nor made default.
+        with self.assertRaises(ValueError):
+            self.mgr.set_session_account("chat-a", "claude", second.id)
+        with self.assertRaises(ValueError):
+            self.mgr.accounts.set_default("claude", second.id)
+        self.mgr.accounts.record_status(second, "ok", "second@example.com")
+        await self.mgr.send("chat-a", "first", str(self.root))
+        await self.mgr.send("chat-b", "other", str(self.root))
+        await self.until(lambda: len(FakeClient.connections) == 2)
+        self.assertTrue(all("CLAUDE_CONFIG_DIR" not in o.env or not o.env["CLAUDE_CONFIG_DIR"]
+                            for o in FakeClient.connections))
+        worker = self.mgr.workers["chat-a"]
+        await self.until(lambda: not worker.busy)
+
+        result = self.mgr.set_session_account("chat-a", "claude", second.id)
+        self.assertEqual(result["accounts"]["claude"], second.id)
+        await self.mgr.send("chat-a", "second", str(self.root))
+        await self.until(lambda: len(FakeClient.connections) == 3)
+        reconnect = FakeClient.connections[-1]
+        self.assertEqual(reconnect.env["CLAUDE_CONFIG_DIR"], str(second.home))
+        self.assertEqual(reconnect.resume, "chat-a", "история продолжается по тому же sid")
+        self.assertEqual(self.mgr.workers["chat-b"].account.id, "c_system", "другой чат не переключается")
+        self.assertEqual(self.mgr.accounts.sessions["chat-a"], second.id)
+        with self.assertRaises(ValueError):
+            self.mgr.set_session_account("chat-a", "codex", second.id)
+
+    async def test_account_in_use_cannot_be_deleted(self):
+        second = self.mgr.accounts.create("claude", "Второй")
+        self.mgr.accounts.record_status(second, "ok", None)
+        self.mgr.set_session_account("chat", "claude", second.id)
+        worker = SimpleNamespace(account=second, busy=True, queue=asyncio.Queue(), task=None)
+        self.mgr.workers["chat"] = worker
+        with self.assertRaises(ValueError):
+            await self.mgr.delete_account(second.id)
+        self.assertIn(second.id, self.mgr.accounts.items)
+        del self.mgr.workers["chat"]
+        with patch("app.runner.cli_run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+            await self.mgr.delete_account(second.id)
+        self.assertNotIn(second.id, self.mgr.accounts.items)
+        self.assertFalse(second.home.exists())
+        self.assertEqual(self.mgr.accounts.owner("chat", "claude"), "c_system")
+
+
+class CodexLimitsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_limits_are_cached_per_account(self):
+        first = Account("x_1", "codex", "A", "managed", dir="a")
+        second = Account("x_2", "codex", "B", "managed", dir="b")
+        cache = SubscriptionLimits()
+        with patch("app.codex._read_subscription_limits",
+                   side_effect=lambda account=None: {"account": account.id if account else "system"}) as read:
+            results = await asyncio.gather(cache.get(first), cache.get(first), cache.get(second), cache.get())
+            self.assertEqual([r["account"] for r in results], ["x_1", "x_1", "x_2", "system"])
+            self.assertEqual(read.call_count, 3)
+            cache.invalidate("x_1")
+            await cache.get(first)
+            await cache.get(second)
+            self.assertEqual(read.call_count, 4, "сброс кеша одного аккаунта не трогает другие")
+
+
+if __name__ == "__main__":
+    unittest.main()

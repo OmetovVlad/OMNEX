@@ -1,0 +1,18 @@
+// Скриншот выбора модели: node scripts/shot-model.mjs <token> <порт> <папка>
+import { chromium } from 'playwright-core'
+const [token, port, out] = process.argv.slice(2)
+const b = await chromium.launch({ channel: 'msedge' })
+const c = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: 'ru-RU' })
+await c.addInitScript((t) => sessionStorage.setItem('token', t), token)
+const p = await c.newPage()
+await p.goto(`http://127.0.0.1:${port}/`)
+await p.waitForTimeout(2500)
+await p.locator('main').getByRole('button', { name: /Новая сессия/ }).click()
+await p.waitForTimeout(400)
+await p.locator('button').filter({ hasText: 'claude-web' }).first().click()
+await p.waitForTimeout(1500)
+await p.locator('button').filter({ hasText: /^Opus|По умолчанию/ }).last().click()
+await p.waitForTimeout(500)
+await p.screenshot({ path: out + '/17-model-picker.png' })
+await b.close()
+console.log('ok')

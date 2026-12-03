@@ -1,0 +1,21 @@
+# Данные, секреты и окружения — не коммитим
+backend/data/
+backend/.env
+.env
+!.env.example
+backups/
+screenshots/
+.claude/settings.local.json
+
+# Зависимости и сборка
+backend/.venv/
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+*.tsbuildinfo
+
+# Логи и служебный вывод
+*.log
+*.log.*
+backend/portproxy-guard-install.txt

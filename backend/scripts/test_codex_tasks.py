@@ -1,0 +1,298 @@
+"""Scheduler regressions; no CLI processes or live model requests."""
+import asyncio
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import os
+
+# `from app import main` below must never touch the production data folder.
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="webapp-test-data-"))
+
+from app.codex_tasks import CodexTasks
+from app.codex import Store
+
+
+class TasksTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.cfg = SimpleNamespace(data_dir=self.root, path_allowed=lambda p: p == str(self.root))
+        self.mgr = SimpleNamespace(workers={}, codex=Mock(), prefs=Mock(), send=AsyncMock(), publish_all=Mock(),
+                                   bind_default=Mock())
+        self.mgr.codex.get.return_value = {"items": []}
+        self.jobs = CodexTasks(self.cfg, self.mgr)
+
+    def create(self, **patch):
+        return self.jobs.create({"name": "Review", "cwd": str(self.root), "prompt": "Review the project",
+                                 "schedule": {"kind": "daily", "time": "09:00"}, **patch})
+
+    async def test_due_run_is_codex_persisted_and_not_repeated(self):
+        tid = self.create()
+        self.jobs.get(tid)["next_run"] = time.time() - 30
+        await self.jobs.tick()
+        await self.jobs.tick()
+        self.mgr.send.assert_awaited_once()
+        sid = self.mgr.send.call_args.args[0]
+        self.mgr.codex.create.assert_called_once_with(sid, str(self.root))
+        self.mgr.prefs.set.assert_called_once_with(sid, mode="acceptEdits", model="default")
+        restored = CodexTasks(self.cfg, self.mgr).get(tid)
+        self.assertEqual(restored["runs"][0]["sid"], sid)
+        self.assertGreater(restored["next_run"], time.time())
+
+    async def test_one_off_disables_and_can_be_edited_after_run(self):
+        at = (datetime.now() + timedelta(minutes=3)).isoformat(timespec="minutes")
+        tid = self.create(schedule={"kind": "once", "at": at})
+        with patch("app.codex_tasks.time.time", return_value=datetime.fromisoformat(at).timestamp() + 60):
+            await self.jobs.tick()
+            self.jobs.update(tid, {"name": "Finished task", "schedule": {"kind": "once", "at": at}})
+            with self.assertRaises(ValueError):
+                self.jobs.update(tid, {"enabled": True})
+        self.assertFalse(self.jobs.get(tid)["enabled"])
+        self.assertIsNone(self.jobs.get(tid)["next_run"])
+        await self.jobs.tick()
+        self.mgr.send.assert_awaited_once()
+
+    async def test_manual_run_keeps_schedule_and_prevents_overlap(self):
+        tid = self.create(enabled=False)
+        sid = await self.jobs.run(tid)
+        self.assertFalse(self.jobs.get(tid)["enabled"])
+        self.assertIsNone(self.jobs.get(tid)["next_run"])
+        self.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue(), items=[])
+        with self.assertRaises(ValueError):
+            await self.jobs.run(tid)
+        self.assertEqual(self.jobs.list()["tasks"][0]["runs"][0]["status"], "running")
+        self.mgr.workers[sid].busy = False
+        self.mgr.workers[sid].items = [{"kind": "result", "is_error": False}]
+        self.assertEqual(self.jobs.list()["tasks"][0]["runs"][0]["status"], "ok")
+
+    async def test_missed_runs_coalesce_and_busy_task_waits(self):
+        tid = self.create(schedule={"kind": "minutes", "every": 5})
+        sid = await self.jobs.run(tid)
+        self.jobs.get(tid)["next_run"] = time.time() - 86400
+        self.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue())
+        await self.jobs.tick()
+        self.mgr.send.assert_awaited_once()
+        self.mgr.workers.clear()
+        await self.jobs.tick()
+        await self.jobs.tick()
+        self.assertEqual(self.mgr.send.await_count, 2)
+
+    async def test_folder_rechecked_and_failure_disables_task(self):
+        tid = self.create()
+        self.jobs.get(tid)["next_run"] = time.time() - 1
+        self.cfg.path_allowed = lambda p: False
+        with self.assertLogs("app.codex_tasks", level="ERROR"):
+            await self.jobs.tick()
+        self.mgr.send.assert_not_awaited()
+        task = self.jobs.get(tid)
+        self.assertFalse(task["enabled"])
+        self.assertEqual(task["runs"][0]["status"], "error")
+        self.assertIsNone(task["runs"][0]["sid"])
+
+    async def test_launch_failure_retains_history_without_retry(self):
+        tid = self.create()
+        self.jobs.get(tid)["next_run"] = time.time() - 1
+        self.mgr.send.side_effect = ValueError("CLI unavailable")
+        with self.assertLogs("app.codex_tasks", level="ERROR"):
+            await self.jobs.tick()
+        await self.jobs.tick()
+        self.assertEqual(len(self.jobs.get(tid)["runs"]), 1)
+        self.assertEqual(self.jobs.get(tid)["runs"][0]["status"], "error")
+        self.mgr.send.assert_awaited_once()
+
+    async def test_validation_update_and_delete(self):
+        with self.assertRaises(ValueError):
+            self.create(mode="default")
+        with self.assertRaises(ValueError):
+            self.create(prompt=" ")
+        with self.assertRaises(ValueError):
+            self.create(schedule={"kind": "cron", "expr": "invalid"})
+        tid = self.create()
+        self.jobs.update(tid, {"model": "custom-codex", "enabled": False})
+        restored = CodexTasks(self.cfg, self.mgr)
+        self.assertEqual(restored.get(tid)["model"], "custom-codex")
+        self.assertIsNone(restored.get(tid)["next_run"])
+        self.jobs.update(tid, {"enabled": True})
+        self.assertGreater(self.jobs.get(tid)["next_run"], time.time())
+        self.jobs.delete(tid)
+        self.assertEqual(CodexTasks(self.cfg, self.mgr).list()["tasks"], [])
+
+    async def test_run_sessions_link_to_their_job_until_it_is_deleted(self):
+        tid = self.create()
+        sid = await self.jobs.run(tid)
+        link = {"id": tid, "engine": "codex", "name": "Review"}
+        # запуск из истории и старая сессия, выпавшая из истории, но помеченная job_id
+        old = {"id": "old-run", "job_id": tid}
+        links = self.jobs.run_links([old, {"id": "chat", "job_id": None}])
+        self.assertEqual(links, {sid: link, "old-run": link})
+        self.jobs.delete(tid)
+        self.assertEqual(self.jobs.run_links([old]), {})
+
+    async def test_task_outcome_is_structured_and_independent_of_process(self):
+        tid = self.create()
+        sid = await self.jobs.run(tid)
+        self.assertIn('report_result', self.mgr.send.call_args.args[1])
+        self.mgr.codex.get.return_value = {
+            'items': [{'kind': 'text', 'text': 'Не удалось: браузер занят'}, {'kind': 'result', 'is_error': False}]
+        }
+        run = self.jobs.list()['tasks'][0]['runs'][0]
+        self.assertEqual(run['status'], 'ok')  # backward compatible process status
+        self.assertEqual(run['process_status'], 'ok')
+        self.assertEqual(run['task_status'], 'unreported')
+        self.mgr.codex.get.return_value['task_result'] = {'outcome': 'blocked', 'summary': 'Login required'}
+        run = self.jobs.list()['tasks'][0]['runs'][0]
+        self.assertEqual(run['task_status'], 'blocked')
+        self.assertEqual(run['process_status'], 'ok')
+        self.mgr.codex.get.return_value['items'].append({'kind': 'error', 'text': 'process failed'})
+        run = self.jobs.list()['tasks'][0]['runs'][0]
+        self.assertEqual(run['process_status'], 'error')
+        self.assertEqual(run['task_status'], 'blocked')
+
+    async def test_structured_report_survives_worker_exit_and_history_reload(self):
+        self.mgr.codex = Store(self.root)
+        tid = self.create()
+        sid = await self.jobs.run(tid)
+        data = self.mgr.codex.get(sid)
+        self.assertEqual(data['job_id'], tid)
+        data['items'].append({'kind': 'result', 'is_error': False})
+        worker = SimpleNamespace(data=data, busy=False, queue=asyncio.Queue(), items=data['items'],
+                                 _save=lambda: self.mgr.codex.save(data))
+        self.mgr.workers[sid] = worker
+        from app import main
+        with patch.object(main, 'mgr', self.mgr):
+            main.report_job_result(sid, {'outcome': 'blocked', 'summary': 'Required login unavailable'})
+        self.mgr.workers.clear()
+        run = CodexTasks(self.cfg, self.mgr).list()['tasks'][0]['runs'][0]
+        self.assertEqual(run['process_status'], 'ok')
+        self.assertEqual(run['task_status'], 'blocked')
+        self.assertEqual(run['task_result']['summary'], 'Required login unavailable')
+
+    def retry_task(self):
+        self.mgr.codex = Store(self.root)
+        return self.create(retry_policy={'delays_seconds': [300, 900, 1800],
+                                        'utc_offset_minutes': 420, 'cutoff_hour': 23})
+
+    def finish_run(self, sid, at, **patch):
+        data = self.mgr.codex.get(sid)
+        data['items'] = [{'kind': 'result', 'is_error': False}]
+        data['task_result'] = {'outcome': 'blocked', 'summary': 'Temporary browser wait', 'at': at,
+                               'retryable': True, 'retry_reason': 'browser_busy', 'retry_scope': 'article', **patch}
+        self.mgr.codex.save(data)
+
+    async def test_retry_delays_limits_persistence_and_original_scope(self):
+        tid = self.retry_task()
+        now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
+        with patch('app.codex_tasks.time.time', return_value=now):
+            sid = await self.jobs.run(tid)
+        normal_next = self.jobs.get(tid)['next_run']
+        for attempt, delay in enumerate([300, 900, 1800], 1):
+            self.finish_run(sid, now)
+            with patch('app.codex_tasks.time.time', return_value=now):
+                await self.jobs.tick()
+            task = self.jobs.get(tid)
+            self.assertEqual(task['retry']['at'], now + delay)
+            self.assertEqual(task['retry']['attempt'], attempt)
+            # Persisted retries survive a backend restart.
+            self.jobs = CodexTasks(self.cfg, self.mgr)
+            with patch('app.codex_tasks.time.time', return_value=now + delay - 1):
+                await self.jobs.tick()
+            self.assertEqual(self.mgr.send.await_count, attempt)
+            now += delay
+            with patch('app.codex_tasks.time.time', return_value=now):
+                await self.jobs.tick()
+                await self.jobs.tick()
+            sid = self.jobs.get(tid)['runs'][0]['sid']
+            self.assertEqual(self.mgr.send.await_count, attempt + 1)
+            self.assertEqual(self.jobs.get(tid)['next_run'], normal_next)
+            self.assertIn('Scope: article', self.mgr.send.call_args.args[1])
+            self.assertIn('including publications whose local commit failed', self.mgr.send.call_args.args[1])
+        self.finish_run(sid, now)
+        with patch('app.codex_tasks.time.time', return_value=now + 4000):
+            await self.jobs.tick()
+        self.assertNotIn('retry', self.jobs.get(tid))
+        self.assertEqual(self.jobs.get(tid)['runs'][0]['retry_state'], 'exhausted')
+        self.assertEqual(self.mgr.send.await_count, 4)
+
+    async def test_no_retry_for_human_block_completed_or_unreported_failure(self):
+        for result in ({'retryable': False, 'summary': 'Captcha required'},
+                       {'outcome': 'completed'}, {'retry_reason': 'permission_denied'}):
+            with self.subTest(result=result):
+                tid = self.retry_task()
+                sid = await self.jobs.run(tid)
+                self.finish_run(sid, time.time(), **result)
+                await self.jobs.tick()
+                self.assertNotIn('retry', self.jobs.get(tid))
+                self.jobs.update(tid, {'enabled': False})
+
+    async def test_retry_never_crosses_day_and_disable_cancels_pending(self):
+        tid = self.retry_task()
+        # 22:59 in Tomsk: the five-minute retry would cross the 23:00 cutoff.
+        now = datetime(2026, 11, 17, 15, 59, tzinfo=timezone.utc).timestamp()
+        with patch('app.codex_tasks.time.time', return_value=now):
+            sid = await self.jobs.run(tid)
+            self.finish_run(sid, now)
+            await self.jobs.tick()
+        self.assertNotIn('retry', self.jobs.get(tid))
+        self.assertEqual(self.jobs.get(tid)['runs'][0]['retry_state'], 'expired')
+        now -= 3600
+        with patch('app.codex_tasks.time.time', return_value=now):
+            sid = await self.jobs.run(tid)
+            self.finish_run(sid, now)
+            await self.jobs.tick()
+        self.assertIn('retry', self.jobs.get(tid))
+        self.jobs.update(tid, {'enabled': False})
+        self.assertNotIn('retry', CodexTasks(self.cfg, self.mgr).get(tid))
+
+    async def test_busy_task_waits_and_regular_run_supersedes_retry(self):
+        tid = self.retry_task()
+        now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
+        with patch('app.codex_tasks.time.time', return_value=now):
+            sid = await self.jobs.run(tid)
+            self.finish_run(sid, now)
+            self.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue())
+            await self.jobs.tick()
+            self.assertNotIn('retry', self.jobs.get(tid))
+            self.mgr.workers.clear()
+            await self.jobs.tick()
+        self.jobs.get(tid)['next_run'] = now + 300
+        with patch('app.codex_tasks.time.time', return_value=now + 300):
+            await self.jobs.tick()
+            await self.jobs.tick()
+        self.assertEqual(self.mgr.send.await_count, 2)
+        self.assertNotIn('retry', self.jobs.get(tid))
+        self.assertNotIn('retry_of', self.jobs.get(tid)['runs'][0])
+        self.assertEqual(self.jobs.get(tid)['runs'][1]['retry_state'], 'superseded')
+
+    async def test_pending_retry_expires_after_offline_night_and_result_stays_frozen(self):
+        tid = self.retry_task()
+        now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
+        with patch('app.codex_tasks.time.time', return_value=now):
+            sid = await self.jobs.run(tid)
+            self.finish_run(sid, now)
+            await self.jobs.tick()
+        self.finish_run(sid, now + 60, outcome='completed', summary='Later unrelated chat turn')
+        # Subsequent chat messages cannot rewrite the task occurrence's recorded outcome.
+        self.assertEqual(self.jobs.list()['tasks'][0]['runs'][0]['task_status'], 'blocked')
+        self.jobs = CodexTasks(self.cfg, self.mgr)
+        self.jobs.get(tid)['next_run'] = now + 2 * 86400
+        with patch('app.codex_tasks.time.time', return_value=now + 86400):
+            await self.jobs.tick()
+        self.assertNotIn('retry', self.jobs.get(tid))
+        self.assertEqual(self.jobs.get(tid)['runs'][0]['retry_state'], 'expired')
+        self.mgr.send.assert_awaited_once()
+
+    def test_retry_policy_validation(self):
+        for policy in ({'delays_seconds': [1]}, {'delays_seconds': [300] * 4},
+                       {'delays_seconds': [True]}, {'delays_seconds': [300], 'cutoff_hour': 25}):
+            with self.assertRaises(ValueError):
+                self.create(retry_policy=policy)
+
+
+if __name__ == "__main__":
+    unittest.main()

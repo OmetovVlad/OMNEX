@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#0e0f11" />
+    <title>OMNEX — All intelligence. One place.</title>
+    <meta name="description" content="One workspace for every AI. One context across every device." />
+    <meta name="application-name" content="OMNEX" />
+    <meta name="apple-mobile-web-app-title" content="OMNEX" />
+    <!-- Мост Telegram Mini App; вне Telegram ничего не делает -->
+    <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
+    <script>
+      // тема до отрисовки — без вспышки тёмного/светлого при загрузке
+      (function () {
+        var p = localStorage.getItem('theme')
+        var tgs = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData ? Telegram.WebApp.colorScheme : null
+        var sys = tgs || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        var t = p === 'light' || p === 'dark' ? p : sys
+        document.documentElement.dataset.theme = t
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', t === 'light' ? '#fafafa' : '#0e0f11')
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

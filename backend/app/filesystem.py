@@ -1,0 +1,149 @@
+"""Bounded, read-only filesystem browsing for the authenticated WebApp."""
+from __future__ import annotations
+
+import codecs
+import os
+import shutil
+import stat
+import string
+from pathlib import Path
+
+from fastapi import HTTPException
+
+PREVIEW_LIMIT = 256 * 1024
+IMAGE_LIMIT = 20 * 1024 * 1024
+IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}
+TEXT_EXTENSIONS = {'.txt', '.md', '.json', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv',
+    '.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.html', '.htm', '.css', '.scss', '.xml',
+    '.svg', '.sh', '.ps1', '.bat', '.cmd', '.sql', '.conf', '.cfg', '.env', '.ovpn', '.rs', '.go',
+    '.java', '.c', '.cpp', '.h', '.cs', '.rb', '.php', '.vue', '.svelte', '.properties', '.gitignore'}
+
+
+def checked_path(cfg, value: str) -> Path:
+    try:
+        path = Path(os.path.expandvars(value)).expanduser().resolve()
+        if not cfg.path_allowed(str(path)):
+            raise HTTPException(403, 'Путь недоступен')
+        info = path.stat()
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            raise HTTPException(400, 'Этот тип файла не поддерживается')
+        return path
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(404, 'Файл или папка не найдены') from None
+    except PermissionError:
+        raise HTTPException(403, 'Нет доступа к файлу или папке') from None
+    except (OSError, ValueError, RuntimeError):
+        raise HTTPException(400, 'Не удалось открыть указанный путь') from None
+
+
+def roots(cfg) -> dict:
+    drives = []
+    candidates = [Path(f'{letter}:\\') for letter in string.ascii_uppercase] if os.name == 'nt' else [Path('/')]
+    for root in candidates:
+        if cfg.path_allowed(str(root)) and root.is_dir():
+            try:
+                total, _, free = shutil.disk_usage(root)
+            except OSError:
+                total = free = 0
+            drives.append({'path': str(root), 'name': root.drive or str(root), 'total': total, 'free': free})
+    home = Path.home()
+    folders = {'Desktop': home / 'Desktop', 'Personal': home / 'Documents',
+               '{374DE290-123F-4565-9164-39C4925E467B}': home / 'Downloads'}
+    if os.name == 'nt':
+        # Windows may move these folders to OneDrive or another disk.
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') as key:
+                for name in folders:
+                    try:
+                        folders[name] = Path(os.path.expandvars(winreg.QueryValueEx(key, name)[0]))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    places = [('Рабочий стол', folders['Desktop']), ('Загрузки', folders['{374DE290-123F-4565-9164-39C4925E467B}']),
+              ('Документы', folders['Personal']), ('Домашняя папка', home)]
+    places += [(Path(r).name or r, Path(r)) for r in cfg.project_roots if r != '*']
+    seen, result = set(), []
+    for name, path in places:
+        if path.is_dir() and cfg.path_allowed(str(path)):
+            key = os.path.normcase(str(path.resolve()))
+            if key not in seen:
+                seen.add(key)
+                result.append({'name': name, 'path': str(path.resolve())})
+    return {'drives': drives, 'places': result}
+
+
+def listing(cfg, value: str, hidden: bool = False) -> dict:
+    path = checked_path(cfg, value)
+    if not path.is_dir():
+        raise HTTPException(400, 'Указанный путь — файл. Выберите его родительскую папку.')
+    entries, skipped = [], 0
+    try:
+        with os.scandir(path) as iterator:
+            for entry in iterator:
+                try:
+                    if not cfg.path_allowed(entry.path):
+                        continue
+                    info = entry.stat()
+                    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                        continue
+                    attrs = getattr(info, 'st_file_attributes', 0)
+                    is_hidden = entry.name.startswith('.') or bool(attrs & 0x6)
+                    if is_hidden and not hidden:
+                        skipped += 1
+                        continue
+                    is_dir = stat.S_ISDIR(info.st_mode)
+                    entries.append({'name': entry.name, 'path': entry.path, 'dir': is_dir,
+                        'size': 0 if is_dir else info.st_size, 'mtime': info.st_mtime, 'hidden': is_hidden})
+                except (OSError, ValueError):
+                    continue
+    except PermissionError:
+        raise HTTPException(403, 'Нет доступа к папке') from None
+    except OSError:
+        raise HTTPException(400, 'Не удалось прочитать папку') from None
+    entries.sort(key=lambda item: (not item['dir'], item['name'].lower()))
+    parent = str(path.parent) if path.parent != path and cfg.path_allowed(str(path.parent)) else None
+    return {'path': str(path), 'parent': parent, 'entries': entries[:3000], 'truncated': len(entries) > 3000,
+            'hidden_count': skipped, 'total': len(entries)}
+
+
+def resolve(cfg, value: str) -> dict:
+    path = checked_path(cfg, value)
+    if path.is_file() and not cfg.path_allowed(str(path.parent)):
+        raise HTTPException(403, 'Родительская папка недоступна')
+    return {'path': str(path), 'dir': path.is_dir(), 'parent': str(path.parent)}
+
+
+def preview(cfg, value: str) -> dict:
+    path = checked_path(cfg, value)
+    if not path.is_file():
+        raise HTTPException(400, 'Выберите файл для предпросмотра')
+    size = path.stat().st_size
+    if path.suffix.lower() in IMAGE_EXTENSIONS:
+        if size > IMAGE_LIMIT:
+            return {'kind': 'unsupported', 'reason': 'Изображение больше 20 МБ. Скачайте его для просмотра.'}
+        return {'kind': 'image', 'size': size}
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(PREVIEW_LIMIT + 1)
+    except PermissionError:
+        raise HTTPException(403, 'Нет доступа к файлу') from None
+    except OSError:
+        raise HTTPException(400, 'Не удалось прочитать файл') from None
+    truncated, raw = len(raw) > PREVIEW_LIMIT, raw[:PREVIEW_LIMIT]
+    encoding = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
+    if encoding != 'utf-16' and b'\x00' in raw:
+        return {'kind': 'unsupported'}
+    try:
+        content = codecs.getincrementaldecoder(encoding)().decode(raw, final=not truncated)
+    except UnicodeError:
+        if path.suffix.lower() not in TEXT_EXTENSIONS:
+            return {'kind': 'unsupported'}
+        encoding = 'windows-1251'
+        content = raw.decode('cp1251', errors='replace')
+    if any(ord(char) < 32 and char not in '\t\r\n\f' for char in content):
+        return {'kind': 'unsupported'}
+    return {'kind': 'text', 'size': size, 'content': content, 'truncated': truncated,
+            'encoding': 'UTF-8' if encoding == 'utf-8-sig' else encoding.upper()}

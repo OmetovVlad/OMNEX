@@ -1,0 +1,22 @@
+import { chromium } from 'playwright-core'
+const [token, out] = process.argv.slice(2)
+const b = await chromium.launch({ channel: 'msedge' })
+const c = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, locale: 'ru-RU' })
+await c.addInitScript((t) => sessionStorage.setItem('token', t), token)
+const p = await c.newPage()
+await p.goto('http://127.0.0.1:8787/')
+await p.waitForTimeout(2500)
+await p.locator('header button').first().click()
+await p.waitForTimeout(700)
+await p.screenshot({ path: out + '/10-sidebar-groups.png' })
+// свернуть первый проект
+await p.locator('nav > div > div > button').first().click()
+await p.waitForTimeout(400)
+await p.screenshot({ path: out + '/11-sidebar-collapsed.png' })
+await p.locator('nav > div > div > button').first().click()
+await p.locator('nav button').filter({ hasText: 'Начинай фронт' }).first().click().catch(() => p.locator('nav > div > div > button').nth(2).click())
+await p.waitForTimeout(3500)
+const img = p.locator('main img').first()
+if (await img.count()) { await img.scrollIntoViewIfNeeded(); await img.click(); await p.waitForTimeout(600); await p.screenshot({ path: out + '/12-lightbox.png' }) }
+await b.close()
+console.log('ok')

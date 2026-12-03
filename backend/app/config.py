@@ -1,0 +1,99 @@
+"""Настройки из .env."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv.main import DotEnv
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_PATH = ROOT / ".env"
+for name, value in DotEnv(ENV_PATH, encoding="utf-8", override=False).dict().items():
+    if value is not None and not name.startswith("PROFILE_"):
+        os.environ.setdefault(name, value)
+
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
+
+
+def norm_path(p: str) -> str:
+    # Resolve symlinks/junctions in both roots and candidate paths.
+    return os.path.normcase(os.path.normpath(os.path.realpath(p)))
+
+
+def _list(name: str, default: str = "") -> list[str]:
+    return [x.strip() for x in os.getenv(name, default).split(",") if x.strip()]
+
+
+def _bool(name: str, default: bool) -> bool:
+    v = os.getenv(name)
+    return default if v is None or not v.strip() else v.strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass(frozen=True)
+class Config:
+    host: str
+    port: int
+    auth_user: str
+    auth_password_hash: str
+    totp_secret: str | None
+    secret_key: bytes
+    session_days: float
+    cookie_secure: bool
+    allowed_origins: frozenset[str]
+    project_roots: tuple[str, ...]
+    permission_mode: str
+    model: str | None
+    cli_path: str | None
+    idle_timeout: float
+    data_dir: Path
+    tg_bot_token: str | None
+    tg_allowed_ids: frozenset[int]
+    terminal_enabled: bool = False
+
+    def path_allowed(self, path: str | None) -> bool:
+        if not path:
+            return False
+        if "*" in self.project_roots:  # доступ ко всему ПК
+            return True
+        p = norm_path(path)
+        for root in (*self.project_roots, str(self.data_dir / "workspaces")):
+            r = norm_path(root)
+            if p == r or p.startswith(r.rstrip("\\/") + os.sep):
+                return True
+        return False
+
+
+def load_config() -> Config:
+    missing = [n for n in ("AUTH_USER", "AUTH_PASSWORD_HASH", "SECRET_KEY") if not os.getenv(n, "").strip()]
+    if missing:
+        raise SystemExit(f"Не заданы {', '.join(missing)}. Запустите: python -m app.setup")
+
+    mode = os.getenv("PERMISSION_MODE", "default").strip()
+    if mode not in PERMISSION_MODES:
+        raise SystemExit(f"PERMISSION_MODE должен быть одним из: {', '.join(PERMISSION_MODES)}")
+
+    data_dir = ROOT / os.getenv("DATA_DIR", "data")
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    return Config(
+        host=os.getenv("HOST", "127.0.0.1").strip(),
+        port=int(os.getenv("PORT", "8787")),
+        auth_user=os.getenv("AUTH_USER", "").strip(),
+        auth_password_hash=os.getenv("AUTH_PASSWORD_HASH", "").strip(),
+        totp_secret=os.getenv("TOTP_SECRET", "").strip() or None,
+        secret_key=os.getenv("SECRET_KEY", "").strip().encode(),
+        session_days=float(os.getenv("SESSION_DAYS", "30")),
+        cookie_secure=_bool("COOKIE_SECURE", True),
+        allowed_origins=frozenset(o.rstrip("/") for o in _list("ALLOWED_ORIGINS")),
+        project_roots=tuple(_list("PROJECT_ROOTS", r"D:\Projects")),
+        permission_mode=mode,
+        model=os.getenv("CLAUDE_MODEL", "").strip() or None,
+        cli_path=os.getenv("CLAUDE_CLI_PATH", "").strip() or None,
+        idle_timeout=float(os.getenv("IDLE_TIMEOUT", "900")),
+        data_dir=data_dir,
+        tg_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or None,
+        tg_allowed_ids=frozenset(int(x) for x in _list("TELEGRAM_ALLOWED_IDS")),
+        terminal_enabled=_bool("WEBAPP_TERMINAL_ENABLED", False),
+    )

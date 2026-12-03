@@ -1,0 +1,149 @@
+"""Свои скиллы Claude Code: создание, правка, удаление.
+
+Личные  — ~/.claude/skills/<имя>/SKILL.md (во всех проектах, в CLI и Desktop);
+проекта — <проект>/.claude/skills/<имя>/SKILL.md (только в этом проекте, можно хранить в git).
+Папку ~/.claude/skills/synced (скиллы организации из claude.ai) не трогаем.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from pathlib import Path
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+USER_DIR = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
+RESERVED = {"synced"}
+CODEX_USER_DIR = Path.home() / ".agents" / "skills"
+CODEX_LEGACY_DIR = Path.home() / ".codex" / "skills"
+
+
+def _project_dir(cwd: str, engine: str) -> Path:
+    return Path(cwd) / (".agents" if engine == "codex" else ".claude") / "skills"
+
+
+def _dir(scope: str, cwd: str | None, engine: str = "claude") -> Path:
+    if engine not in ("claude", "codex"):
+        raise ValueError("Неизвестный агент")
+    if scope == "user":
+        return CODEX_USER_DIR if engine == "codex" else USER_DIR
+    if scope == "project" and cwd:
+        return _project_dir(cwd, engine)
+    raise ValueError("Не указан проект для скилла проекта")
+
+
+def _parse(text: str) -> dict:
+    text = text.replace("\r\n", "\n")
+    m = re.match(r"^---\n(.*?)\n---\n?(.*)$", text, re.S)
+    meta: dict[str, str] = {}
+    body = text
+    if m:
+        for line in m.group(1).split("\n"):
+            k, sep, v = line.partition(":")
+            if sep and not line.startswith((" ", "\t")):
+                v = v.strip()
+                if len(v) > 1 and v[0] == v[-1] == '"':
+                    v = v[1:-1].replace('\\"', '"')
+                meta[k.strip()] = v
+        body = m.group(2)
+    return {"meta": meta, "body": body.lstrip("\n")}
+
+
+def _render(name: str, description: str, body: str, extra: dict[str, str] | None = None) -> str:
+    desc = " ".join(description.split()).replace('"', '\\"')
+    lines = ["---", f"name: {name}", f'description: "{desc}"']
+    for k, v in (extra or {}).items():
+        if k not in ("name", "description") and v:
+            lines.append(f"{k}: {v}")
+    lines += ["---", "", body.strip(), ""]
+    return "\n".join(lines)
+
+
+def list_skills(cwd: str | None, engine: str = "claude") -> list[dict]:
+    out = []
+    scopes = [("user", _dir("user", None, engine))] + ([("project", _project_dir(cwd, engine))] if cwd else [])
+    if engine == "codex" and CODEX_LEGACY_DIR != CODEX_USER_DIR:
+        scopes.append(("user", CODEX_LEGACY_DIR))
+    for scope, root in scopes:
+        if not root.is_dir():
+            continue
+        for d in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            f = d / "SKILL.md"
+            if d.name in RESERVED or not f.is_file():
+                continue
+            try:
+                parsed = _parse(f.read_text("utf-8"))
+            except OSError:
+                continue
+            meta = parsed["meta"]
+            out.append({"scope": scope, "name": d.name, "description": meta.get("description", ""),
+                        "body": parsed["body"], "path": str(f), "readOnly": engine == "codex" and root == CODEX_LEGACY_DIR,
+                        "extra": {k: v for k, v in meta.items() if k not in ("name", "description")},
+                        "files": sorted(p.name for p in d.iterdir() if p.name != "SKILL.md")})
+    return out
+
+
+def list_all(project_dirs: list[str], engine: str = "claude") -> dict:
+    """Все скиллы для раздела «Скиллы»: личные, по проектам и организации (только чтение)."""
+    user = list_skills(None, engine)
+    projects = []
+    seen: set[str] = set()
+    for cwd in project_dirs:
+        key = os.path.normcase(os.path.normpath(cwd))
+        if key in seen or not _project_dir(cwd, engine).is_dir():
+            continue
+        seen.add(key)
+        items = [s for s in list_skills(cwd, engine) if s["scope"] == "project"]
+        if items:
+            projects.append({"cwd": cwd, "skills": items})
+    org = []
+    synced = USER_DIR / "synced"
+    if engine == "claude" and synced.is_dir():
+        for f in sorted(synced.glob("*/*/SKILL.md"), key=lambda p: p.parent.name.lower()):
+            try:
+                meta = _parse(f.read_text("utf-8"))["meta"]
+            except OSError:
+                continue
+            org.append({"name": f.parent.name, "description": meta.get("description", ""), "path": str(f)})
+    return {"user": user, "projects": projects, "org": org}
+
+
+def save_skill(scope: str, cwd: str | None, name: str, description: str, body: str,
+               original: str | None = None, engine: str = "claude") -> dict:
+    name = name.strip().lower()
+    if not NAME_RE.match(name) or name in RESERVED:
+        raise ValueError("Имя: латиница в нижнем регистре, цифры и дефис, до 63 символов (например, code-review)")
+    if not description.strip():
+        raise ValueError("Нужно описание: по нему агент решает, когда применить скилл")
+    if not body.strip():
+        raise ValueError("Пустые инструкции")
+    root = _dir(scope, cwd, engine)
+    target = root / name
+    extra: dict[str, str] = {}
+    if original:  # правка: сохраняем доп. поля frontmatter и переименовываем папку при смене имени
+        if not NAME_RE.fullmatch(original) or original in RESERVED:
+            raise ValueError("Недопустимое исходное имя")
+        src = root / original
+        if not (src / "SKILL.md").is_file():
+            raise KeyError(original)
+        extra = {k: v for k, v in _parse((src / "SKILL.md").read_text("utf-8"))["meta"].items()
+                 if k not in ("name", "description")}
+        if original != name:
+            if target.exists():
+                raise ValueError(f"Скилл «{name}» уже есть")
+            src.rename(target)
+    elif target.exists():
+        raise ValueError(f"Скилл «{name}» уже есть")
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "SKILL.md").write_text(_render(name, description, body, extra), "utf-8", newline="\n")
+    return {"scope": scope, "name": name, "path": str(target / "SKILL.md")}
+
+
+def delete_skill(scope: str, cwd: str | None, name: str, engine: str = "claude") -> None:
+    if not NAME_RE.match(name) or name in RESERVED:
+        raise ValueError("Недопустимое имя")
+    target = _dir(scope, cwd, engine) / name
+    if not (target / "SKILL.md").is_file():
+        raise KeyError(name)
+    shutil.rmtree(target)
