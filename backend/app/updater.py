@@ -35,10 +35,27 @@ DEFAULT_REMOTE = "https://github.com/OmetovVlad/OMNEX.git"
 CHECK_EVERY = 3600
 CHECK_ON_OPEN = 15 * 60  # при открытии интерфейса проверяем, если прошлая проверка старше
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Куда скачивается проверяемая версия. Своя ссылка вместо FETCH_HEAD: FETCH_HEAD git переписывает
+# поверх старого файла, а в папках iCloud Drive/Dropbox/OneDrive такой файл может быть выгружен облаком,
+# и macOS отвечает «Resource deadlock avoided». Ссылки git пишет через новые файлы — им это не мешает.
+FETCH_REF = "refs/omnex/update"
+# Ошибки файловой системы облачных и сетевых папок: часто проходят при повторе, пока облако возвращает файл.
+CLOUD_ERRORS = ("Resource deadlock avoided", "Operation timed out", "Stale file handle")
 
 
 class UpdateError(RuntimeError):
     pass
+
+
+def explain(exc: Exception) -> str:
+    """Текст ошибки для интерфейса: системные ошибки облачных папок — с подсказкой, что делать."""
+    text = str(exc)
+    if any(sign in text for sign in CLOUD_ERRORS):
+        return ("система не дала git записать файлы в папку OMNEX. Так бывает, если папка лежит "
+                "в iCloud Drive (например, в «Документах» или на «Рабочем столе» на Mac), Dropbox, OneDrive "
+                "или на сетевом диске. Перенесите OMNEX в обычную папку, например ~/OMNEX. "
+                f"Ответ git: {text}")
+    return text
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -124,6 +141,23 @@ class Updater:
         configured = (os.getenv("UPDATE_REMOTE") or "").strip()
         origin = self.git("remote", "get-url", "origin", check=False)
         source = "origin" if origin and configured in ("", origin) else configured or DEFAULT_REMOTE
+        for attempt in range(3):
+            try:
+                return self._fetch_once(source)
+            except UpdateError as exc:
+                if attempt == 2 or not any(sign in str(exc) for sign in CLOUD_ERRORS):
+                    raise
+                time.sleep(2 + attempt * 3)
+        raise AssertionError("unreachable")
+
+    def _fetch_once(self, source: str) -> str:
+        try:
+            self.git("fetch", "--quiet", "--no-write-fetch-head", source,
+                     f"+refs/heads/{self.branch}:{FETCH_REF}", timeout=180)
+            return self.git("rev-parse", FETCH_REF)
+        except UpdateError as exc:
+            if "no-write-fetch-head" not in str(exc):  # git старше 2.29 не знает флаг — прежний способ
+                raise
         self.git("fetch", "--quiet", source, self.branch, timeout=180)
         return self.git("rev-parse", "FETCH_HEAD")
 
@@ -179,7 +213,7 @@ class Updater:
                 self.state = "idle"
             except Exception as exc:  # нет сети, GitHub недоступен — не критично
                 log.warning("Проверка обновлений: %s", exc)
-                self.state, self.error = "idle", f"Не удалось проверить обновления: {exc}"
+                self.state, self.error = "idle", f"Не удалось проверить обновления: {explain(exc)}"
             self.emit()
             return self.public()
 
@@ -241,7 +275,7 @@ class Updater:
         except Exception as exc:
             self._current = None
             log.exception("Обновление не удалось")
-            self.state, self.step, self.error = "error", None, str(exc)
+            self.state, self.step, self.error = "error", None, explain(exc)
             self.emit()
             return
         self.latest = {**(self.latest or {}), "behind": 0, "commits": [], "zip": False}

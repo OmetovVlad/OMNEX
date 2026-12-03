@@ -70,6 +70,49 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(self.up.available())
         self.assertFalse(self.up._apply_sync())
 
+    def test_check_does_not_touch_fetch_head(self):
+        # В папках iCloud/Dropbox старый FETCH_HEAD может быть выгружен облаком — проверка его не трогает.
+        head = self.release({'backend/app/x.py': 'A = 2\n'}, 'Новая функция')
+        (self.app / '.git' / 'FETCH_HEAD').unlink(missing_ok=True)
+        self.assertEqual(self.up._check_sync()['sha'], head)
+        self.assertFalse((self.app / '.git' / 'FETCH_HEAD').exists())
+
+    def test_cloud_folder_error_is_retried_then_explained(self):
+        real = self.up.git
+        failures = []
+
+        def flaky(*args, **kwargs):
+            if args[0] == 'fetch' and len(failures) < 2:
+                failures.append(args)
+                raise UpdateError("error: cannot open '.git/FETCH_HEAD': Resource deadlock avoided")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(self.up, 'git', side_effect=flaky), mock.patch.object(updater.time, 'sleep'):
+            self.assertEqual(self.up._check_sync()['behind'], 0)  # третья попытка прошла
+        self.assertEqual(len(failures), 2)
+
+        def broken(*args, **kwargs):
+            if args[0] == 'fetch':
+                raise UpdateError("error: cannot open '.git/FETCH_HEAD': Resource deadlock avoided")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(self.up, 'git', side_effect=broken), mock.patch.object(updater.time, 'sleep'):
+            state = asyncio.run(self.up.check(force=True))
+        self.assertIn('iCloud Drive', state['error'])
+        self.assertIn('Resource deadlock avoided', state['error'])
+
+    def test_old_git_without_no_write_fetch_head(self):
+        real = self.up.git
+
+        def old_git(*args, **kwargs):
+            if '--no-write-fetch-head' in args:
+                raise UpdateError("error: unknown option `no-write-fetch-head'")
+            return real(*args, **kwargs)
+
+        head = self.release({'backend/app/x.py': 'A = 3\n'}, 'Ещё')
+        with mock.patch.object(self.up, 'git', side_effect=old_git):
+            self.assertEqual(self.up._check_sync()['sha'], head)
+
     def test_backend_update_restarts_and_lists_commits(self):
         head = self.release({'backend/app/x.py': 'A = 2\n'}, 'Новая функция')
         self.up.latest = latest = self.up._check_sync()
