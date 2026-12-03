@@ -26,6 +26,10 @@ class DesktopJobRunsTests(unittest.TestCase):
         patcher = patch.object(DesktopTasks, "index_path", return_value=self.index)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Перезапуск Desktop есть только на Windows; связь запусков с заданиями от ОС не зависит.
+        windows = patch.object(DesktopTasks, "_require_windows")
+        windows.start()
+        self.addCleanup(windows.stop)
 
     def desktop_session(self, sid, task_id, created):
         meta = {"cliSessionId": sid, "createdAt": created, "title": "Утренний запуск", "scheduledTaskId": task_id}

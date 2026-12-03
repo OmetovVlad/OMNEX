@@ -403,7 +403,7 @@ class Browser:
 
     @staticmethod
     def mode():
-        mode = os.getenv("WEBAPP_BROWSER_MODE", "desktop" if os.name == "nt" else "headless").strip().lower()
+        mode = (os.getenv("WEBAPP_BROWSER_MODE") or "").strip().lower() or ("desktop" if os.name == "nt" else "headless")
         if mode not in ("desktop", "headless"):
             raise ValueError("WEBAPP_BROWSER_MODE должен быть desktop или headless")
         return mode
@@ -424,7 +424,7 @@ class Browser:
         if self.playwright:
             await self.playwright.stop()
         self.playwright = await async_playwright().start()
-        channel = os.getenv("WEBAPP_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "chromium")
+        channel = (os.getenv("WEBAPP_BROWSER_CHANNEL") or "").strip().lower() or ("msedge" if os.name == "nt" else "chromium")
         try:
             profile = (self.cfg.data_dir / "browser-profile").resolve()
             if self.mode() == "desktop":

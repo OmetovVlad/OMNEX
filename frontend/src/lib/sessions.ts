@@ -1,5 +1,5 @@
 import type { AccountInfo, AgentEngine, Engine, HiddenProject, Job, JobLink, SessionInfo } from '../types'
-import { baseName } from './format'
+import { baseName, foldPath } from './format'
 
 export const ENGINES = ['claude', 'codex'] as const
 /** Агенты в выборе чата: API-провайдеры идут последними. */
@@ -18,8 +18,8 @@ export function folderLabel(folder: string | null) {
   return folder ? baseName(folder) : 'Без папки'
 }
 
-/** Ключ проекта в левой панели: папка без учёта регистра; чаты без папки — одна группа. */
-export const projectKey = (folder: string | null | undefined) => folder?.toLowerCase() || 'no-folder'
+/** Ключ проекта в левой панели: папка (на Windows без учёта регистра); чаты без папки — одна группа. */
+export const projectKey = (folder: string | null | undefined) => (folder ? foldPath(folder) : '') || 'no-folder'
 
 /**
  * Проверка «чат убран из панели вместе с проектом». Скрыто только то, что не менялось

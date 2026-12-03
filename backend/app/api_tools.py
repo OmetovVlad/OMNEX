@@ -309,8 +309,7 @@ def _shell(name: str, cwd: str, args: dict, cancel: threading.Event) -> tuple[st
         elif time.monotonic() - started > timeout:
             reason = f"Превышен таймаут {timeout} с"
         if reason:
-            if os.name == "nt":
-                kill_process(proc.pid)
+            kill_process(proc.pid)
             proc.kill()
             break
         time.sleep(0.1)

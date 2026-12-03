@@ -6,9 +6,7 @@
 
 Приложение работает на вашем компьютере и использует установленные на нём CLI и ваши подписки.
 
-> **Платформы.** Сейчас поддерживается **Windows 10/11**. Поддержка macOS и Linux в работе:
-> основная часть уже переносима, но запуск, автозапуск, терминал и задания Claude Desktop пока
-> рассчитаны на Windows.
+Работает на **Windows 10/11, macOS и Linux**.
 
 ## Требования
 
@@ -16,15 +14,35 @@
 - Node.js 20+ и npm
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) и/или [Codex CLI](https://github.com/openai/codex), выполнен вход
 - Git
-- Для встроенного браузера: Microsoft Edge или Chrome
+- Для встроенного браузера: Chromium ставится автоматически; для режима с окном — Microsoft Edge или Chrome
 
-## Установка (Windows)
+## Установка на macOS и Linux
+
+```bash
+git clone https://github.com/OmetovVlad/OMNEX.git
+cd OMNEX
+./install.sh      # venv, зависимости, сборка интерфейса, логин/пароль/2FA
+./run.sh          # затем откройте http://127.0.0.1:8787
+```
+
+Автозапуск при входе в систему (systemd на Linux, launchd на macOS):
+
+```bash
+./autostart.sh install     # включить и запустить
+./autostart.sh status
+./autostart.sh uninstall
+```
+
+Python 3.12+ на macOS: `brew install python@3.13`. На Ubuntu 22.04 и Debian 12 системный Python
+слишком старый — поставьте новее через [uv](https://docs.astral.sh/uv/) или pyenv.
+
+## Установка на Windows
 
 ```powershell
 git clone https://github.com/OmetovVlad/OMNEX.git
 cd OMNEX
 
-# фронтенд
+# интерфейс
 cd frontend
 npm ci
 npm run build
@@ -38,25 +56,33 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m app.setup   # логин, пароль и 2FA, создаёт backend\.env
 ```
 
-Затем откройте `backend\.env` и проверьте:
+Запуск: `backendun.bat`, затем откройте <http://127.0.0.1:8787>.
+
+## Настройка
+
+Все настройки — в `backend/.env`, с описанием в `backend/.env.example`. Главное:
 
 ```ini
-# папки с вашими проектами, через запятую
-PROJECT_ROOTS=C:\Users\you\Projects
-
-# для работы только на этом ПК по http://127.0.0.1:8787
-COOKIE_SECURE=false
-ALLOWED_ORIGINS=http://127.0.0.1:8787
+# папки с проектами, через запятую; по умолчанию ~/Projects
+PROJECT_ROOTS=~/Projects,~/work
 ```
 
-Запуск: `backend\run.bat`, затем откройте <http://127.0.0.1:8787>.
+После установки приложение доступно только с этого компьютера по <http://127.0.0.1:8787>.
 
-Описание всех настроек — в `backend/.env.example`.
+### Отличия между системами
+
+| Возможность | Windows | macOS / Linux |
+|---|---|---|
+| Веб-терминал | PowerShell | ваша оболочка (`$SHELL`) |
+| Встроенный браузер по умолчанию | Edge с окном (`desktop`) | Chromium без окна (`headless`) |
+| Задания Claude Desktop | да | пока нет |
+| Задания Codex | да | да |
 
 ## Доступ снаружи и Telegram
 
-- `EXPOSURE_MODE=quick-tunnel` и `scripts/supervisor.py` поднимают временный адрес Cloudflare
-  (нужен установленный `cloudflared`) и присылают новую ссылку в Telegram.
+- `EXPOSURE_MODE=quick-tunnel` в `backend/.env`: супервизор (`scripts/supervisor.py`, его же запускает
+  `./autostart.sh`) поднимает временный адрес Cloudflare и присылает новую ссылку в Telegram.
+  Нужен установленный [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
 - Для Telegram Mini App создайте своего бота в [@BotFather](https://t.me/BotFather), укажите
   `TELEGRAM_BOT_TOKEN` и свои Telegram ID в `TELEGRAM_ALLOWED_IDS`.
 - При доступе из интернета обязательно используйте HTTPS, `COOKIE_SECURE=true` и 2FA (`TOTP_SECRET`).

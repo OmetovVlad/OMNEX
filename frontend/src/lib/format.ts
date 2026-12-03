@@ -1,3 +1,9 @@
+/** Путь Windows: диск (C:\…) или сетевая папка (\\server\…). */
+export const isWindowsPath = (p: string) => /^[a-z]:([\\/]|$)|^[\\/]{2}[^\\/]/i.test(p)
+
+/** Ключ для сравнения путей: Windows не различает регистр, macOS/Linux — различают. */
+export const foldPath = (p: string) => (isWindowsPath(p) ? p.toLowerCase() : p)
+
 export function baseName(p: string | null | undefined): string {
   if (!p) return ''
   const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/)
@@ -11,7 +17,7 @@ export function relPath(path: string, cwd: string | null | undefined): string {
     const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '')
     const p = norm(path)
     const c = norm(cwd)
-    if (p.toLowerCase().startsWith(c.toLowerCase() + '/')) return p.slice(c.length + 1)
+    if (foldPath(p).startsWith(foldPath(c) + '/')) return p.slice(c.length + 1)
   }
   return path
 }

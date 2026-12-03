@@ -211,11 +211,10 @@ class AppServer:
         self.alive = False
         self._out.put(None)
         if self.proc.poll() is None:
-            if os.name == "nt":
-                try:
-                    kill_process(self.proc.pid)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+            try:
+                kill_process(self.proc.pid)
+            except (OSError, subprocess.SubprocessError):
+                pass
             if self.proc.poll() is None:
                 try:
                     self.proc.kill()

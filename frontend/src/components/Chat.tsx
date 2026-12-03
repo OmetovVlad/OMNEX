@@ -2,7 +2,7 @@ import { AlarmClock, ChevronDown, GitBranch, ListTodo, Menu, MoreHorizontal, Pen
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupChatItems } from '../lib/chat-items'
 import { cliEngine, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
-import { when } from '../lib/format'
+import { foldPath, when } from '../lib/format'
 import { deleteSession, newSession, openJobs, renameSession, select, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
 import type { Item, Job, SessionView } from '../types'
 import { Dropdown, MenuItem } from './Dropdown'
@@ -20,7 +20,8 @@ const PAGE = 60
 const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
 
 function draftFolderKey(path: string, view?: SessionView) {
-  return (view ? sessionFolder(view) : path)?.toLowerCase() || 'no-folder'
+  const folder = view ? sessionFolder(view) : path
+  return (folder ? foldPath(folder) : '') || 'no-folder'
 }
 
 function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
@@ -159,7 +160,7 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
   const engine = cliEngine(view.engine)
   const account = useStore((s) => s.defaultAccount[engine])
   const bar = useRef<HTMLDivElement>(null)
-  const key = cwd?.toLowerCase() || 'no-folder'
+  const key = (cwd ? foldPath(cwd) : '') || 'no-folder'
   const tabs = useMemo(() => {
     const draftTabs = Object.entries(drafts)
       .filter(([id, c]) => draftFolderKey(c, views[id]) === key && (chatFilter === 'all' || id === view.sid ||

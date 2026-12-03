@@ -276,10 +276,7 @@ def _read_account(account: Account | None, *, usage: bool) -> tuple[dict, dict]:
         return info, request(3, "account/rateLimits/read", {}) if usage and info.get("type") == "chatgpt" else {}
     finally:
         if proc.poll() is None:
-            if os.name == "nt":
-                kill_process(proc.pid)
-            else:
-                proc.kill()
+            kill_process(proc.pid)
         proc.wait(timeout=5)
         reader.join(timeout=5)
         proc.stdin.close()
@@ -671,11 +668,8 @@ class CodexWorker:
         proc = self.proc
         if proc and proc.poll() is None:
             self.stopped = True
-            # codex.cmd → node → codex.exe: гасим всё дерево процессов
-            if os.name == "nt":
-                kill_process(proc.pid)
-            else:
-                proc.kill()
+            # codex.cmd/codex (node) → codex: гасим всё дерево процессов
+            kill_process(proc.pid)
             self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": "Остановлено пользователем"})
 
     async def apply_prefs(self, model: str | None, mode: str | None, effort_changed: bool = False) -> None:

@@ -1,7 +1,7 @@
 import { AlertTriangle, Bot, Building2, ChevronRight, FolderOpen, Loader2, Menu, Plus, Search, Sparkles, User, UsersRound } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import { baseName } from '../lib/format'
+import { baseName, foldPath } from '../lib/format'
 import { sessionFolder } from '../lib/sessions'
 import { toast, toggleSidebar, useStore } from '../store'
 import { SkillEditor, type Skill } from './SkillEditor'
@@ -82,7 +82,7 @@ export function Skills({ mode = 'skills' }: { mode?: 'skills' | 'agents' }) {
     const out: string[] = []
     for (const s of sessions) {
       const folder = sessionFolder(s)
-      if ((s.engine || 'claude') === engine && folder && !out.some((x) => x.toLowerCase() === folder.toLowerCase())) out.push(folder)
+      if ((s.engine || 'claude') === engine && folder && !out.some((x) => foldPath(x) === foldPath(folder))) out.push(folder)
     }
     return out
   }, [sessions, engine])
@@ -348,7 +348,7 @@ function TeamView() {
   const projects = useMemo(() => {
     const out: string[] = []
     const add = (folder: string | null | undefined) => {
-      if (folder && !out.some((x) => x.toLowerCase() === folder.toLowerCase())) out.push(folder)
+      if (folder && !out.some((x) => foldPath(x) === foldPath(folder))) out.push(folder)
     }
     add(sessionFolder(sessions.find((s) => s.id === current)))
     for (const v of Object.values(views)) add(sessionFolder(v))

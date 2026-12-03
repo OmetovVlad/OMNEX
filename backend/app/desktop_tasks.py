@@ -377,7 +377,15 @@ class DesktopTasks:
         if data.get("schedule") is not None:
             schedule_to_desktop(data["schedule"])
 
+    @staticmethod
+    def _require_windows() -> None:
+        # Desktop перезапускается через Планировщик и PowerShell; на macOS/Linux задания пока только читаются.
+        if os.name != "nt":
+            raise ValueError("Изменять задания Claude Desktop пока можно только на Windows. "
+                             "На macOS и Linux используйте задания Codex или правьте их в самом Desktop.")
+
     def create(self, data: dict) -> str:
+        self._require_windows()
         self._validate(data)
         prompt = str(data.get("prompt", "")).strip()
         if not prompt:
@@ -410,6 +418,7 @@ class DesktopTasks:
         return task_id
 
     def update(self, task_id: str, data: dict) -> None:
+        self._require_windows()
         self._validate(data)
         cur = next((t for t in self._read_index()["scheduledTasks"] if t.get("id") == task_id), None)
         if cur is None:
@@ -461,6 +470,8 @@ class DesktopTasks:
         self._queue(mutate)
 
     def delete(self, task_id: str) -> None:
+        self._require_windows()
+
         def mutate(index: dict) -> None:
             index["scheduledTasks"] = [t for t in index["scheduledTasks"] if t.get("id") != task_id]
             shutil.rmtree(self.task_dir / task_id, ignore_errors=True)

@@ -1,4 +1,4 @@
-"""Loopback tests of terminal authentication, ConPTY I/O and process cleanup."""
+"""Loopback tests of terminal authentication, shell I/O and process cleanup (ConPTY on Windows, pty elsewhere)."""
 
 import asyncio
 import hashlib
@@ -37,9 +37,18 @@ TEST_BOT = "terminal-test-bot-key"
 TELEGRAM_ID = 10
 PROTOCOL = "omnex-terminal-v1"
 START = {"type": "start", "cols": 100, "rows": 25}
+WINDOWS = os.name == "nt"
+PROMPT = r"PS .+> " if WINDOWS else r"\$ "
 
 
-@unittest.skipUnless(os.name == "nt", "Windows ConPTY required")
+def say(first: str, second: str) -> str:
+    """Команда, печатающая first+second; в эхе самой команды склеенной строки нет."""
+    return f"Write-Output ('{first}' + '{second}')" if WINDOWS else f"echo '{first}''{second}'"
+
+
+SHELL_PID = "Write-Output ('shell-' + 'pid:' + $PID)" if WINDOWS else 'echo "shell-""pid:$$"'
+
+
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = tempfile.TemporaryDirectory(prefix="webapp-terminal-")
@@ -52,7 +61,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             "SECRET_KEY": SECRET.decode(), "TOTP_SECRET": self.totp_secret, "COOKIE_SECURE": "true",
             "ALLOWED_ORIGINS": ",".join((ORIGIN, OTHER_ORIGIN, HTTP_ORIGIN)), "DATA_DIR": str(Path(temp.name) / "data"),
             "PROJECT_ROOTS": str(self.project), "WEBAPP_TERMINAL_ENABLED": "true",
-            "TELEGRAM_BOT_TOKEN": TEST_BOT, "TELEGRAM_ALLOWED_IDS": str(TELEGRAM_ID),
+            "TELEGRAM_BOT_TOKEN": TEST_BOT, "TELEGRAM_ALLOWED_IDS": str(TELEGRAM_ID), "SHELL": "/bin/sh",
         })
         env.start()
         self.addCleanup(env.stop)
@@ -172,11 +181,12 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ConnectionClosed):
                     await self.message(websocket)
 
+    @unittest.skipUnless(WINDOWS, "PowerShell есть только на Windows")
     async def test_real_powershell_and_job_cleanup(self):
         cookie = await self.login()
         async with self.connect(cookie) as websocket:
             await websocket.send(json.dumps({**START, "cwd": str(self.project)}))
-            self.assertEqual(await self.message(websocket), {"type": "ready", "cwd": str(self.project)})
+            self.assertEqual(await self.message(websocket), {"type": "ready", "cwd": str(self.project), "shell": "PowerShell"})
             await self.output(websocket, r"PS .+> ")
             async with self.connect(cookie) as other:
                 self.assertEqual((await self.message(other))["type"], "error")
@@ -214,14 +224,49 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                     await self.message(websocket)
             await asyncio.to_thread(child.wait, 5)
 
+    @unittest.skipIf(WINDOWS, "pty: macOS и Linux")
+    async def test_real_posix_shell_and_cleanup(self):
+        cookie = await self.login()
+        async with self.connect(cookie) as websocket:
+            await websocket.send(json.dumps({**START, "cwd": str(self.project)}))
+            self.assertEqual(await self.message(websocket), {"type": "ready", "cwd": str(self.project), "shell": "sh"})
+            await self.output(websocket, PROMPT)
+            await websocket.send(json.dumps({"type": "resize", "cols": 90, "rows": 23}))
+            command = 'echo "X${SECRET_KEY:-clean}" "$(stty size)"; pwd'
+            await websocket.send(json.dumps({"type": "input", "data": command + "\r"}))
+            await self.output(websocket, r"Xclean 23 90\s+" + re.escape(str(self.project)))
+
+            await websocket.send(json.dumps({"type": "input", "data": say("WAIT-", "START") + "; sleep 30\r"}))
+            await self.output(websocket, "WAIT-START")
+            await websocket.send(json.dumps({"type": "input", "data": "\x03"}))
+            await self.output(websocket, PROMPT)
+
+            command = 'sleep 60 & echo "child-""pid:$!"'
+            await websocket.send(json.dumps({"type": "input", "data": command + "\r"}))
+            child = psutil.Process(int((await self.output(websocket, r"child-pid:(\d+)"))[1]))
+            self.addCleanup(lambda: child.kill() if child.is_running() else None)
+
+            def logout():
+                with self.request("/api/auth/logout", payload=b"", cookie=cookie):
+                    pass
+
+            await asyncio.to_thread(logout)
+            async with asyncio.timeout(8):
+                while True:
+                    message = await self.message(websocket)
+                    if message["type"] == "error":
+                        self.assertEqual(message["text"], "Сеанс входа завершён")
+                        break
+                    await websocket.send('{"type":"ack"}')
+        await asyncio.to_thread(child.wait, 5)
+
     async def test_disconnect_stops_shell(self):
         cookie = await self.login()
         async with self.connect(cookie) as websocket:
             await websocket.send(json.dumps({**START, "cwd": str(self.project)}))
             self.assertEqual((await self.message(websocket))["type"], "ready")
-            await self.output(websocket, r"PS .+> ")
-            command = "Write-Output ('shell-' + 'pid:' + $PID)"
-            await websocket.send(json.dumps({"type": "input", "data": command + "\r"}))
+            await self.output(websocket, PROMPT)
+            await websocket.send(json.dumps({"type": "input", "data": SHELL_PID + "\r"}))
             process = psutil.Process(int((await self.output(websocket, r"shell-pid:(\d+)"))[1]))
             self.addCleanup(lambda: process.kill() if process.is_running() else None)
         await asyncio.to_thread(process.wait, 5)
@@ -265,9 +310,8 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(websocket.subprotocol, PROTOCOL)
             await websocket.send(json.dumps({**START, "cwd": str(self.project)}))
             self.assertEqual((await self.message(websocket))["type"], "ready")
-            await self.output(websocket, r"PS .+> ")
-            command = "Write-Output ('TG-' + 'CHECK')"
-            await websocket.send(json.dumps({"type": "input", "data": command + "\r"}))
+            await self.output(websocket, PROMPT)
+            await websocket.send(json.dumps({"type": "input", "data": say("TG-", "CHECK") + "\r"}))
             await self.output(websocket, "TG-CHECK")
         with self.assertRaises(InvalidStatus):
             async with self.telegram_socket(ticket=ticket):

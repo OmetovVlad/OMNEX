@@ -1,5 +1,6 @@
 import { Check, FolderOpen, MessageSquare, Monitor, Search } from 'lucide-react'
 import { useMemo, useState, type RefObject } from 'react'
+import { foldPath } from '../lib/format'
 import { folderLabel, listedSessions, sessionFolder, visibleSessions } from '../lib/sessions'
 import type { Uploaded } from '../lib/files'
 import { toast, useChatSessions, useStore } from '../store'
@@ -27,12 +28,12 @@ export function FolderPicker({ anchor, selected, onPick, onClose }: {
     const seen: string[] = []
     for (const session of visibleSessions(listedSessions(sessions, hiddenProjects), chatFilter, engine, account)) {
       const folder = sessionFolder(session)
-      if (folder && !seen.some((path) => path.toLowerCase() === folder.toLowerCase())) seen.push(folder)
+      if (folder && !seen.some((path) => foldPath(path) === foldPath(folder))) seen.push(folder)
     }
     return seen.slice(0, 6)
   }, [sessions, hiddenProjects, chatFilter, engine, account])
   const search = query.trim().toLowerCase()
-  const filtered = projects.filter((p) => p.path.toLowerCase().includes(search) && (search || !recent.some((path) => path.toLowerCase() === p.path.toLowerCase())))
+  const filtered = projects.filter((p) => p.path.toLowerCase().includes(search) && (search || !recent.some((path) => foldPath(path) === foldPath(p.path))))
   const pick = async (folder: string | null, files: Uploaded[] = []) => {
     if (busy) return
     setBusy(true)
@@ -48,12 +49,12 @@ export function FolderPicker({ anchor, selected, onPick, onClose }: {
   if (browse) return <FileBrowser mode="session" title="Папка или файл для сессии" initialPath={selected || undefined} onClose={() => setBrowse(false)} onPickFolder={pick} />
 
   const row = (folder: string, label = folderLabel(folder)) => (
-    <button key={folder} role="menuitemradio" aria-checked={selected?.toLowerCase() === folder.toLowerCase()} disabled={busy}
+    <button key={folder} role="menuitemradio" aria-checked={!!selected && foldPath(selected) === foldPath(folder)} disabled={busy}
       onClick={() => void pick(folder)} title={folder}
       className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-surface2 disabled:opacity-50">
       <FolderOpen size={15} className="shrink-0 text-muted" />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {selected?.toLowerCase() === folder.toLowerCase() && <Check size={15} className="shrink-0 text-accent" />}
+      {!!selected && foldPath(selected) === foldPath(folder) && <Check size={15} className="shrink-0 text-accent" />}
     </button>
   )
   return <Dropdown anchor={anchor} onClose={onClose} side="top" width={320} title="Папка для сессии">

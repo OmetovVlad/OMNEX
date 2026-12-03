@@ -1016,6 +1016,8 @@ async def jobs_delete(job_id: str, engine: Literal["claude", "codex"] = "claude"
         (codex_tasks if engine == "codex" else desktop).delete(job_id)
     except KeyError:
         raise HTTPException(404, "Задание не найдено") from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
     return {"ok": True}
 
 @app.post("/api/jobs/{job_id}/run", dependencies=[Depends(require_auth)])

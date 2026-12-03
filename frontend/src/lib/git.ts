@@ -1,3 +1,5 @@
+import { foldPath } from './format'
+
 export type GitFile = {
   path: string; orig: string | null; x: string; y: string
   staged: boolean; unstaged: boolean; untracked: boolean; conflict: boolean
@@ -85,7 +87,7 @@ export function splitPath(path: string) {
 /** Папка внутри репозитория (без учёта регистра и вида слэшей — пути Windows). */
 export function insideRepo(path: string | null | undefined, root: string) {
   if (!path) return false
-  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const norm = (value: string) => foldPath(value.replace(/\\/g, '/').replace(/\/+$/, ''))
   const p = norm(path)
   const r = norm(root)
   return p === r || p.startsWith(r + '/')

@@ -1,0 +1,4 @@
+# Скрипты оболочки должны иметь LF, иначе на macOS и Linux они не запустятся.
+*.sh text eol=lf
+# bat-файлы Windows — с CRLF.
+*.bat text eol=crlf

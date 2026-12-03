@@ -1,4 +1,7 @@
-"""Интерактивный PowerShell через ConPTY, один процесс на подключение."""
+"""Интерактивный терминал, один процесс на подключение.
+
+Windows — PowerShell через ConPTY, macOS и Linux — оболочка пользователя ($SHELL) через pty.
+"""
 
 from __future__ import annotations
 
@@ -34,7 +37,12 @@ class TerminalError(ValueError):
     pass
 
 
+POSIX_ENV = frozenset("HOME LANG LC_ALL LC_CTYPE LOGNAME PATH SHELL TMPDIR USER".split())
+
+
 class PowerShell:
+    name = "PowerShell"
+
     def __init__(self, cwd: Path, cols: int, rows: int):
         import psutil
         import win32api
@@ -89,8 +97,127 @@ class PowerShell:
                 break
         return "".join(chunks)
 
+    def write(self, data: str) -> None:
+        self.pty.write(data)
+
+    def resize(self, cols: int, rows: int) -> None:
+        self.pty.set_size(cols, rows)
+
+    def alive(self) -> bool:
+        return self.pty.isalive()
+
     def close(self) -> None:
         self.job.Close()
+
+
+class PosixShell:
+    """Оболочка пользователя в псевдотерминале; своя сессия, чтобы закрыть её вместе с потомками."""
+
+    def __init__(self, cwd: Path, cols: int, rows: int):
+        import codecs
+        import fcntl
+        import pty
+        import subprocess
+        import termios
+
+        shell = os.environ.get("SHELL") or ""
+        if not (os.path.isabs(shell) and os.access(shell, os.X_OK)):
+            shell = next((s for s in ("/bin/zsh", "/bin/bash", "/bin/sh") if os.access(s, os.X_OK)), "/bin/sh")
+        self.name = Path(shell).name
+        env = {key: value for key, value in os.environ.items() if key in POSIX_ENV}
+        env.update(SHELL=shell, TERM="xterm-256color", COLORTERM="truecolor", HISTFILE="/dev/null")
+        env.setdefault("LANG", "C.UTF-8")
+        master, slave = pty.openpty()
+        try:
+            self._winsize(master, cols, rows)
+
+            def controlling_tty() -> None:  # после setsid: pty становится управляющим терминалом
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+            self.proc = subprocess.Popen([shell, "-l"], stdin=slave, stdout=slave, stderr=slave, cwd=str(cwd), env=env,
+                                         start_new_session=True, preexec_fn=controlling_tty, close_fds=True)
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+        os.set_blocking(master, False)
+        self.fd = master
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    @staticmethod
+    def _winsize(fd: int, cols: int, rows: int) -> None:
+        import fcntl
+        import struct
+        import termios
+
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def read(self) -> str:
+        chunks = []
+        size = 0
+        while size < 32768:
+            try:
+                chunk = os.read(self.fd, 8192)
+            except BlockingIOError:
+                break
+            except OSError:  # EIO: оболочка завершилась и закрыла pty
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return self.decoder.decode(b"".join(chunks))
+
+    def write(self, data: str) -> None:
+        payload = data.encode("utf-8")
+        while payload:
+            try:
+                payload = payload[os.write(self.fd, payload):]
+            except BlockingIOError:
+                time.sleep(.01)
+
+    def resize(self, cols: int, rows: int) -> None:
+        self._winsize(self.fd, cols, rows)  # ядро само пошлёт SIGWINCH
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def close(self) -> None:
+        import signal
+
+        import psutil
+
+        try:
+            family = [*psutil.Process(self.proc.pid).children(recursive=True)]
+        except psutil.Error:
+            family = []
+        try:
+            os.killpg(self.proc.pid, signal.SIGHUP)
+        except OSError:
+            pass
+        try:
+            self.proc.wait(2)
+        except Exception:
+            pass
+        for process in family:  # фоновые задачи из других групп процессов
+            try:
+                process.kill()
+            except psutil.Error:
+                pass
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            self.proc.wait(2)
+        except Exception:
+            pass
+        os.close(self.fd)
+
+
+def open_shell(cwd: Path, cols: int, rows: int) -> PowerShell | PosixShell:
+    return PowerShell(cwd, cols, rows) if os.name == "nt" else PosixShell(cwd, cols, rows)
 
 
 def dimensions(message: dict) -> tuple[int, int]:
@@ -148,7 +275,7 @@ class TerminalAccess:
 
     @staticmethod
     def available(cfg: Config) -> bool:
-        return os.name == "nt" and cfg.terminal_enabled and cfg.cookie_secure and bool(cfg.totp_secret)
+        return (os.name == "nt" or hasattr(os, "openpty")) and cfg.terminal_enabled and cfg.cookie_secure and bool(cfg.totp_secret)
 
     def authorized(self, cfg: Config, token: str | None) -> bool:
         return (self.available(cfg)
@@ -221,14 +348,14 @@ class TerminalAccess:
             cwd = await asyncio.to_thread(working_directory, cfg, start)
             if stopped.is_set() or not authorized(cfg, token):
                 raise TerminalError("Сеанс входа завершён")
-            pending = asyncio.create_task(asyncio.to_thread(PowerShell, cwd, cols, rows))
+            pending = asyncio.create_task(asyncio.to_thread(open_shell, cwd, cols, rows))
             try:
                 shell = await asyncio.shield(pending)
             except asyncio.CancelledError:
                 shell = await pending
                 raise
-            log.info("PowerShell открыт с %s", origin)
-            await websocket.send_json({"type": "ready", "cwd": str(cwd)})
+            log.info("Терминал %s открыт с %s", shell.name, origin)
+            await websocket.send_json({"type": "ready", "cwd": str(cwd), "shell": shell.name})
 
             clock = asyncio.get_running_loop().time
             started = last_input = clock()
@@ -244,9 +371,9 @@ class TerminalAccess:
                         if not isinstance(data, str) or not data or len(data) > MAX_INPUT:
                             raise TerminalError("Недопустимый ввод терминала")
                         last_input = clock()
-                        await asyncio.to_thread(shell.pty.write, data)
+                        await asyncio.to_thread(shell.write, data)
                     elif kind == "resize":
-                        await asyncio.to_thread(shell.pty.set_size, *dimensions(message))
+                        await asyncio.to_thread(shell.resize, *dimensions(message))
                     elif kind == "ack":
                         acknowledged.set()
                     else:
@@ -259,7 +386,7 @@ class TerminalAccess:
                         acknowledged.clear()
                         await websocket.send_json({"type": "output", "data": output})
                         await asyncio.wait_for(acknowledged.wait(), 20)
-                    elif not shell.pty.isalive():
+                    elif not shell.alive():
                         await websocket.send_json({"type": "exit"})
                         return
                     await asyncio.sleep(.035)
@@ -286,15 +413,15 @@ class TerminalAccess:
             await self.report_error(websocket, str(exc) or "Терминал не отвечает")
         except Exception:
             code = 1011
-            log.exception("Сбой терминала PowerShell")
-            await self.report_error(websocket, "Ошибка PowerShell" if shell else "Не удалось запустить PowerShell")
+            log.exception("Сбой терминала")
+            await self.report_error(websocket, "Ошибка терминала" if shell else "Не удалось запустить терминал")
         finally:
             try:
                 for task in tasks:
                     task.cancel()
                 if shell:
                     await asyncio.to_thread(shell.close)
-                    log.info("PowerShell закрыт")
+                    log.info("Терминал закрыт")
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
                 await websocket.close(code=code)

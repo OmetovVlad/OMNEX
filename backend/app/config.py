@@ -26,6 +26,12 @@ def _list(name: str, default: str = "") -> list[str]:
     return [x.strip() for x in os.getenv(name, default).split(",") if x.strip()]
 
 
+def _roots() -> tuple[str, ...]:
+    """PROJECT_ROOTS: папки через запятую, «~» раскрывается; по умолчанию ~/Projects."""
+    return tuple(r if r == "*" else os.path.expanduser(r)
+                 for r in _list("PROJECT_ROOTS") or [str(Path.home() / "Projects")])
+
+
 def _bool(name: str, default: bool) -> bool:
     v = os.getenv(name)
     return default if v is None or not v.strip() else v.strip().lower() in ("1", "true", "yes", "on")
@@ -87,7 +93,7 @@ def load_config() -> Config:
         session_days=float(os.getenv("SESSION_DAYS", "30")),
         cookie_secure=_bool("COOKIE_SECURE", True),
         allowed_origins=frozenset(o.rstrip("/") for o in _list("ALLOWED_ORIGINS")),
-        project_roots=tuple(_list("PROJECT_ROOTS", r"D:\Projects")),
+        project_roots=_roots(),
         permission_mode=mode,
         model=os.getenv("CLAUDE_MODEL", "").strip() or None,
         cli_path=os.getenv("CLAUDE_CLI_PATH", "").strip() or None,

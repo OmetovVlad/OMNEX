@@ -6,8 +6,10 @@ import ctypes
 import logging
 import os
 import secrets
+import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 OFFSCREEN = -32000
@@ -94,16 +96,35 @@ class _WindowsJob:
             self.handle = None
 
 
+_MAC_APPS = {"msedge": "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+             "chrome": "Google Chrome.app/Contents/MacOS/Google Chrome",
+             "chromium": "Chromium.app/Contents/MacOS/Chromium"}
+_LINUX_BINARIES = {"msedge": ("microsoft-edge", "microsoft-edge-stable"),
+                   "chrome": ("google-chrome", "google-chrome-stable"),
+                   "chromium": ("chromium", "chromium-browser")}
+
+
+def installed_browser(channel: str) -> Path | None:
+    """Путь к установленному Edge/Chrome/Chromium на Windows, macOS или Linux."""
+    if os.name == "nt":
+        suffix = {"msedge": "Microsoft/Edge/Application/msedge.exe",
+                  "chrome": "Google/Chrome/Application/chrome.exe"}.get(channel)
+        roots = [os.getenv("PROGRAMFILES(X86)", "C:/Program Files (x86)"),
+                 os.getenv("PROGRAMFILES", "C:/Program Files"), os.getenv("LOCALAPPDATA", "")]
+        candidates = [Path(root) / suffix for root in roots if root and suffix]
+    elif sys.platform == "darwin":
+        app = _MAC_APPS.get(channel)
+        candidates = [base / app for base in (Path("/Applications"), Path.home() / "Applications") if app]
+    else:
+        candidates = [Path(found) for name in _LINUX_BINARIES.get(channel, ()) if (found := shutil.which(name))]
+    return next((path for path in candidates if path.is_file()), None)
+
+
 def executable(playwright, channel):
     if channel == "chromium":
         return Path(playwright.chromium.executable_path)
-    if os.name == "nt" and channel in ("msedge", "chrome"):
-        suffix = "Microsoft/Edge/Application/msedge.exe" if channel == "msedge" else "Google/Chrome/Application/chrome.exe"
-        roots = [os.getenv("PROGRAMFILES(X86)", "C:/Program Files (x86)"),
-                 os.getenv("PROGRAMFILES", "C:/Program Files"), os.getenv("LOCALAPPDATA", "")]
-        path = next((Path(root) / suffix for root in roots if root and (Path(root) / suffix).is_file()), None)
-        if path:
-            return path
+    if channel in ("msedge", "chrome") and (path := installed_browser(channel)):
+        return path
     raise ValueError("Для desktop нужен установленный msedge, chrome или канал chromium")
 
 

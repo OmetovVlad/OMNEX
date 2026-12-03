@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
 import queue
 import subprocess
 import threading
 import time
 from collections import deque
 from typing import Callable
+
+from .accounts import kill_process
 
 
 def compact_thread(command: list[str], thread_id: str, cwd: str, prefs: dict,
@@ -96,11 +97,7 @@ def compact_thread(command: list[str], thread_id: str, cwd: str, prefs: dict,
                 return
     finally:
         if proc.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
-                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
-            else:
-                proc.kill()
+            kill_process(proc.pid)
         proc.wait(timeout=5)
         reader.join(timeout=5)
         proc.stdin.close()

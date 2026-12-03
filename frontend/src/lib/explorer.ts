@@ -1,10 +1,12 @@
+import { foldPath } from './format'
+
 export type Entry = { name: string; path: string; dir: boolean; size: number; mtime: number; hidden: boolean }
 export type Listing = { path: string; parent: string | null; entries: Entry[]; truncated: boolean; hidden_count: number; total?: number }
 export type Place = { name: string; path: string }
 export type Roots = { drives: (Place & { total: number; free: number })[]; places: Place[] }
 export type SortKey = 'name' | 'mtime' | 'size' | 'type'
 
-export const pathKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+export const pathKey = (path: string) => foldPath(path.replace(/\\/g, '/').replace(/\/+$/, ''))
 export const samePath = (a: string, b: string) => pathKey(a) === pathKey(b)
 export const pathName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 export const parentPath = (path: string) => {

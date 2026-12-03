@@ -121,6 +121,7 @@ asyncio.run(main())
             with patch.object(login_browser, 'load_config', return_value=cfg), \
                  patch.object(login_browser.urllib.request, 'urlopen', side_effect=[io.BytesIO(b'{"local_login":false}'), io.BytesIO(b'{"ok":true}')]), \
                  patch.object(login_browser.subprocess, 'Popen', side_effect=launch), \
+                 patch.object(login_browser, 'installed_browser', return_value=Path('msedge')), \
                  patch.dict('os.environ', {'WEBAPP_BROWSER_CHANNEL':'msedge'}):
                 login_browser.main()
             process.wait.assert_called_once()

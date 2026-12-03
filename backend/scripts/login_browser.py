@@ -8,22 +8,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import auth
+from app.browser_desktop import installed_browser
 from app.config import load_config
 
 
 def main():
     cfg = load_config()
-    channel = os.getenv("WEBAPP_BROWSER_CHANNEL", "msedge")
-    candidates = ([Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
-                   Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Microsoft/Edge/Application/msedge.exe"]
-                  if channel == "msedge" else
-                  [Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
-                   Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe"])
-    if channel not in ("msedge", "chrome"):
-        raise RuntimeError("Для ручного входа нужен канал msedge или chrome")
-    executable = next((p for p in candidates if p.is_file()), None)
+    channel = (os.getenv("WEBAPP_BROWSER_CHANNEL") or "").strip().lower()
+    # Вход нужен в обычном браузере с окном: по умолчанию тот, что установлен.
+    channels = [channel] if channel else ["msedge", "chrome", "chromium"]
+    executable = next((path for name in channels if (path := installed_browser(name))), None)
     if not executable:
-        raise RuntimeError("Не найден установленный браузер")
+        raise RuntimeError("Не найден установленный браузер: нужен Microsoft Edge, Google Chrome или Chromium")
     profile = (cfg.data_dir / "browser-profile").resolve()
     profile.mkdir(parents=True, exist_ok=True)
     marker = profile / ".manual-login"

@@ -78,7 +78,9 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                 prefs=SimpleNamespace(get=lambda _: {"model": "chosen", "effort": "high", "mode": "plan"}),
                 codex_limits=SimpleNamespace(invalidate=lambda _: None),
                 publish=lambda *a: None, publish_all=lambda *a: None, worker_done=lambda w: None)
-            with patch("app.codex.compact_thread", side_effect=RuntimeError("offline") if fail else None):
+            # Тест не должен зависеть от установленного Codex CLI.
+            with patch("app.codex.compact_thread", side_effect=RuntimeError("offline") if fail else None), \
+                 patch("app.codex._codex_cmd", return_value=["codex"]):
                 worker = CodexWorker(mgr, "test", data)
                 worker.compact()
                 with self.assertRaises(ValueError): worker.compact()

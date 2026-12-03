@@ -63,6 +63,8 @@ def main() -> None:
         print(f"Или вручную, ключ: {secret}\n")
     update_env(values)
     print(f"Готово, записано в {ENV_PATH}")
+    print("Папки проектов задаются в PROJECT_ROOTS (по умолчанию ~/Projects). "
+          "После запуска откройте http://127.0.0.1:8787")
 
 
 if __name__ == "__main__":

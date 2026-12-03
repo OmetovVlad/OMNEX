@@ -1,15 +1,16 @@
 """Супервизор WebApp: туннель Cloudflare + бэкенд, перезапуск при падении, новая ссылка — в Telegram.
 
-Запускается Планировщиком Windows при входе (задача ClaudeWeb), поэтому не зависит от Claude Desktop
-и других процессов. Один экземпляр: второй запуск сразу выходит.
+Запускается при входе в систему: Планировщиком Windows (pythonw), systemd --user на Linux
+или launchd на macOS (шаблоны в deploy/). Один экземпляр: второй запуск сразу выходит.
 
-    pythonw scripts/supervisor.py
+    python scripts/supervisor.py
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -24,10 +25,25 @@ from dotenv import dotenv_values  # noqa: E402
 
 from app.setup import update_env  # noqa: E402
 
-PY = ROOT / ".venv" / "Scripts" / "python.exe"
-CF = Path(r"C:\Program Files (x86)\cloudflared\cloudflared.exe")
+PY = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+if not PY.exists():
+    PY = Path(sys.executable)
 CF_LOG = ROOT / "cloudflared.log"
-NO_WINDOW = 0x08000000
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def cloudflared() -> str:
+    """cloudflared из CLOUDFLARED_PATH, PATH или стандартных мест установки."""
+    configured = (os.getenv("CLOUDFLARED_PATH") or env().get("CLOUDFLARED_PATH") or "").strip()
+    candidates = [configured, shutil.which("cloudflared") or "",
+                  r"C:\Program Files (x86)\cloudflared\cloudflared.exe", r"C:\Program Files\cloudflared\cloudflared.exe",
+                  "/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", "/usr/bin/cloudflared"]
+    found = next((c for c in candidates if c and Path(c).is_file()), None)
+    if not found:
+        raise RuntimeError("cloudflared не найден: установите его или задайте CLOUDFLARED_PATH в .env")
+    return found
+
+
 TEST = bool(os.getenv("SUPERVISOR_TEST"))  # проверка: свой порт, без записи .env и без Telegram
 LOG = open(ROOT / "supervisor.log", "a", encoding="utf-8-sig", buffering=1)  # с BOM — PowerShell 5.1 читает без кракозябр
 
@@ -81,7 +97,7 @@ class Tunnel:
         if TEST:
             CF_LOG = ROOT / "cloudflared-test.log"
         CF_LOG.unlink(missing_ok=True)
-        self.proc = subprocess.Popen([str(CF), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port()}",
+        self.proc = subprocess.Popen([cloudflared(), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port()}",
                                       "--logfile", str(CF_LOG)], creationflags=NO_WINDOW,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(90):
@@ -147,16 +163,21 @@ def serve_external() -> None:
     origins = [x.strip().rstrip("/") for x in (settings.get("ALLOWED_ORIGINS") or "").split(",") if x.strip()]
     if url not in origins:
         origins.append(url)
-    update_env({"PUBLIC_URL": url, "ALLOWED_ORIGINS": ",".join(origins)})
-    backend = Backend()
-    backend.start()
+    update_env({"PUBLIC_URL": url, "ALLOWED_ORIGINS": ",".join(origins), "COOKIE_SECURE": "true"})
     log("постоянный адрес:", url, "— внешний HTTPS-прокси, без Cloudflare")
     # With a fixed URL, BotFather owns the menu button, including its title.
     # A per-chat menu would override the user's BotFather settings.
+    keep_backend("постоянный адрес сохраняется")
+
+
+def keep_backend(note: str) -> None:
+    """Держит бэкенд запущенным без туннеля."""
+    backend = Backend()
+    backend.start()
     while True:
         time.sleep(5)
         if not backend.alive():
-            log("бэкенд упал — перезапускаю, постоянный адрес сохраняется")
+            log("бэкенд упал — перезапускаю,", note)
             time.sleep(2)
             backend.start()
 
@@ -170,17 +191,21 @@ def main() -> None:
         return
     log("супервизор запущен")
     mode = (env().get("EXPOSURE_MODE") or "quick-tunnel").strip()
-    if mode not in ("quick-tunnel", "external"):
-        raise ValueError("EXPOSURE_MODE должен быть quick-tunnel или external")
+    if mode not in ("local", "quick-tunnel", "external"):
+        raise ValueError("EXPOSURE_MODE должен быть local, quick-tunnel или external")
     if mode == "external" and not TEST:
         serve_external()
+        return
+    if mode == "local" and not TEST:
+        log("локальный режим: только http://127.0.0.1:%s, без туннеля" % port())
+        keep_backend("доступ только с этого компьютера")
         return
     tunnel, backend = Tunnel(), Backend()
 
     def bring_up_tunnel() -> None:
         url = tunnel.start()
         if not TEST:
-            update_env({"ALLOWED_ORIGINS": url, "PUBLIC_URL": url})
+            update_env({"ALLOWED_ORIGINS": url, "PUBLIC_URL": url, "COOKIE_SECURE": "true"})
         backend.stop()
         backend.start()
         if not TEST:

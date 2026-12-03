@@ -25,7 +25,11 @@ class ExternalSupervisorTests(unittest.TestCase):
         menu.assert_not_called()
         self.assertEqual(update.call_args.args[0], {
             'PUBLIC_URL':'https://app.example.com',
-            'ALLOWED_ORIGINS':'https://legacy.trycloudflare.com,https://app.example.com'})
+            'ALLOWED_ORIGINS':'https://legacy.trycloudflare.com,https://app.example.com', 'COOKIE_SECURE':'true'})
+
+    def test_paths_match_platform(self):
+        self.assertTrue(supervisor.PY.name.startswith('python'), supervisor.PY)
+        self.assertEqual(supervisor.NO_WINDOW, 0x08000000 if supervisor.os.name == 'nt' else 0)
 
     def test_invalid_external_url_does_not_start_backend(self):
         for url in ('http://example.org','https://example.org/path','https://u:p@example.org','https://example.org?query'):

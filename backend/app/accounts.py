@@ -61,11 +61,20 @@ def save_json(path: Path, data) -> None:
 
 
 def cli_binary(engine: str, configured: str | None = None) -> str:
-    paths = [Path.home() / ".local" / "bin", Path("/opt/homebrew/bin")]
+    # У служб (systemd, launchd, Планировщик) PATH урезан — ищем и в типичных местах установки.
+    home = Path.home()
+    paths = [home / ".local" / "bin", home / ".claude" / "local", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
+             home / ".npm-global" / "bin", home / ".volta" / "bin", home / ".bun" / "bin"]
+    paths += sorted((home / ".nvm" / "versions" / "node").glob("*/bin"), reverse=True,
+                    key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.parent.name)))
     if os.getenv("APPDATA"):
         paths.append(Path(os.environ["APPDATA"]) / "npm")
-    found = shutil.which(configured or engine) or (
-        None if configured else shutil.which(engine, path=os.pathsep.join(map(str, paths))))
+    found = shutil.which(configured or engine)
+    if not found and not configured:
+        found = shutil.which(engine, path=os.pathsep.join(map(str, paths)))
+        if found and os.name != "nt":
+            # npm-обёртки запускаются через «#!/usr/bin/env node»: node лежит рядом, а в PATH службы его нет.
+            os.environ["PATH"] = os.pathsep.join([str(Path(found).parent), os.environ.get("PATH", "")])
     if found and os.name == "nt" and Path(found).suffix.lower() in {".cmd", ".bat"} and not configured:
         vendor = Path(found).parent / "node_modules"
         if engine == "codex":
@@ -224,8 +233,24 @@ def remove_managed_directory(path: Path) -> None:
 
 
 def kill_process(pid: int) -> None:
-    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
-                   creationflags=NO_WINDOW, timeout=5)
+    """Завершает процесс вместе со всеми потомками (codex-обёртка → node → codex, bash → его команды)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
+                       creationflags=NO_WINDOW, timeout=5)
+        return
+    import psutil
+
+    try:
+        parent = psutil.Process(pid)
+        family = [*parent.children(recursive=True), parent]
+    except psutil.Error:
+        return
+    for process in family:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    # Родителя не ждём: его код выхода заберёт владелец Popen/asyncio-процесса.
 
 
 def cli_run(account: Account, *args: str, cli_path: str | None = None) -> subprocess.CompletedProcess:
@@ -235,8 +260,7 @@ def cli_run(account: Account, *args: str, cli_path: str | None = None) -> subpro
     try:
         stdout, stderr = proc.communicate(timeout=20)
     except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            kill_process(proc.pid)
+        kill_process(proc.pid)
         if proc.poll() is None:
             proc.kill()
         proc.communicate()
@@ -746,8 +770,7 @@ class LoginJob:
         finally:
             try:
                 if self.proc and self.proc.returncode is None:
-                    if os.name == "nt":
-                        await asyncio.to_thread(kill_process, self.proc.pid)
+                    await asyncio.to_thread(kill_process, self.proc.pid)
                     if self.proc.returncode is None:
                         try:
                             self.proc.kill()

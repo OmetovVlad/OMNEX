@@ -22,6 +22,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
   const unlockRequest = useRef<AbortController | null>(null)
   const [state, setState] = useState<State>({ phase: 'idle', text: '' })
   const [notice, setNotice] = useState('')
+  const [shell, setShell] = useState('')
 
   const sendInput = (data: string) => {
     const ws = socket.current
@@ -40,7 +41,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
     if (!host.current) return
     const target = host.current
     const term = new Terminal({
-      fontFamily: '"JetBrains Mono Variable", Consolas, monospace',
+      fontFamily: '"JetBrains Mono Variable", Consolas, Menlo, "DejaVu Sans Mono", monospace',
       fontSize: 13,
       cursorBlink: true,
       disableStdin: true,
@@ -50,7 +51,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(target)
-    term.textarea?.setAttribute('aria-label', 'Ввод PowerShell')
+    term.textarea?.setAttribute('aria-label', 'Ввод терминала')
     emulator.current = { term, fit }
     const data = term.onData(sendInput)
     const size = term.onResize(({ cols, rows }) => {
@@ -118,6 +119,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
       const message = JSON.parse(data)
       if (message.type === 'ready') {
         term.options.disableStdin = false
+        setShell(typeof message.shell === 'string' ? message.shell : '')
         setState({ phase: 'online', text: message.cwd })
         term.focus()
       } else if (message.type === 'output') {
@@ -127,7 +129,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
       } else if (message.type === 'error') {
         end = message.text
       } else if (message.type === 'exit') {
-        end = 'PowerShell завершён'
+        end = 'Оболочка завершилась'
       }
     }
     ws.onclose = ({ code }) => {
@@ -147,7 +149,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
     <header className="pt-safe flex min-h-12 shrink-0 items-center gap-2 border-b border-line px-2">
       <TerminalIcon size={17} className="ml-1 shrink-0 text-accent" />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">PowerShell · {pc}</div>
+        <div className="truncate text-sm font-medium">{shell || 'Терминал'} · {pc}</div>
         {state.text && <div role="status" title={state.text} className="truncate text-xs text-muted">{state.text}</div>}
       </div>
       {state.phase === 'online' && <>
@@ -161,7 +163,7 @@ export default function TerminalPanel({ onClose }: { onClose: () => void }) {
       {state.phase === 'idle' && <div className="absolute inset-0 grid place-items-center overflow-y-auto bg-bg p-4">
         <div className="max-w-sm text-center">
           <p className="mb-4 text-sm text-muted">Команды выполняются на компьютере-сервере с правами учётной записи WebApp.</p>
-          <button type="button" className={button} onClick={() => void start()}>Открыть PowerShell</button>
+          <button type="button" className={button} onClick={() => void start()}>Открыть терминал</button>
           {folder && <button type="button" className={`${button} ml-2`} onClick={() => void start(folder)}>В папке чата</button>}
         </div>
       </div>}

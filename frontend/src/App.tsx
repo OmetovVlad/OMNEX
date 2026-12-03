@@ -13,7 +13,7 @@ import { Lightbox } from './components/Lightbox'
 import { Login } from './components/Login'
 import { Marketplace } from './components/Marketplace'
 import { Sidebar } from './components/Sidebar'
-import { baseName, timeAgo } from './lib/format'
+import { baseName, foldPath, timeAgo } from './lib/format'
 import { listedSessions, sessionFolder, visibleSessions } from './lib/sessions'
 import { initTelegram, setBackButton } from './lib/telegram'
 import { applyTheme, watchSystemTheme } from './lib/theme'
@@ -33,7 +33,7 @@ function Welcome({ onNew }: { onNew: () => void }) {
     const out: { cwd: string; updated: number }[] = []
     for (const s of visibleSessions(listedSessions(sessions, hiddenProjects), chatFilter, engine, account)) {
       const cwd = sessionFolder(s)
-      if (cwd && !out.some((x) => x.cwd.toLowerCase() === cwd.toLowerCase())) out.push({ cwd, updated: s.updated })
+      if (cwd && !out.some((x) => foldPath(x.cwd) === foldPath(cwd))) out.push({ cwd, updated: s.updated })
     }
     return out.slice(0, 6)
   }, [sessions, hiddenProjects, chatFilter, engine, account])
