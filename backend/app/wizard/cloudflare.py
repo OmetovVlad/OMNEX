@@ -103,4 +103,4 @@ def named_tunnel(domain: str, port: int, data_dir: Path) -> dict[str, str]:
 
 
 def quick_tunnel() -> dict[str, str]:
-    return {"EXPOSURE_MODE": "quick-tunnel", "CLOUDFLARED_PATH": install()}
+    return {"EXPOSURE_MODE": "quick-tunnel", "PUBLIC_URL": "", "CLOUDFLARED_PATH": install()}

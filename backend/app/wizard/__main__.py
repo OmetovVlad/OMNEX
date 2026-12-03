@@ -296,6 +296,8 @@ class Wizard:
                 url = self.env().get("PUBLIC_URL") or ""
         if url and autostart.wait_healthy(url, timeout=120):
             ui.ok(f"Доступ из интернета: {url}")
+            if mode == "quick-tunnel" and env.get("TELEGRAM_BOT_TOKEN"):
+                ui.info("Кнопка «OMNEX» в Telegram обновляется автоматически с новым адресом.")
         else:
             ui.warn(f"Адрес {url or '(ещё не выдан)'} пока не отвечает — туннелю может понадобиться минута. "
                     "Подробности: backend/supervisor.log")

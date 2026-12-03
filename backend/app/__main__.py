@@ -1,22 +1,30 @@
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 if sys.version_info < (3, 12):
     raise SystemExit(f"Нужен Python 3.12 или новее, сейчас {sys.version.split()[0]}")
 
-# До импорта зависимостей: после обновления могут понадобиться новые Python-пакеты.
-from .updater import finish_pending  # noqa: E402
+def main(*, configured_quick_tunnel: bool = False) -> None:
+    if configured_quick_tunnel:
+        from dotenv import dotenv_values
 
-finish_pending()
+        env_path = Path(__file__).resolve().parents[1] / ".env"
+        mode = (dotenv_values(env_path, encoding="utf-8").get("EXPOSURE_MODE") or "").strip()
+        if mode == "quick-tunnel":
+            from scripts.supervisor import run
 
-from logging.handlers import RotatingFileHandler  # noqa: E402
+            run()
+            return
 
-import uvicorn  # noqa: E402
+    # До импорта зависимостей: после обновления могут понадобиться новые Python-пакеты.
+    from .updater import finish_pending
 
-from .config import ROOT, load_config
+    finish_pending()
+    import uvicorn
 
-
-def main() -> None:
+    from .config import ROOT, load_config
     cfg = load_config()
     handlers: list[logging.Handler] = [
         logging.StreamHandler(sys.stdout),
@@ -30,4 +38,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(configured_quick_tunnel="--configured-quick-tunnel" in sys.argv[1:])

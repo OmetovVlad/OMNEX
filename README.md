@@ -156,7 +156,8 @@ cd OMNEX
 <details>
 <summary><b>Запуск вручную и автозапуск</b></summary>
 
-- Windows: `backend\run.bat`; macOS/Linux: `./run.sh` — только этот компьютер, без туннеля.
+- Windows: `backend\run.bat`, macOS/Linux: `./run.sh`. Если в мастере выбран временный адрес Cloudflare,
+  при запуске создаётся новый туннель. Когда адрес отвечает, кнопка «OMNEX» в Telegram открывает новый адрес.
 - Супервизор с туннелем и перезапуском при сбоях: `python scripts/supervisor.py` из папки `backend`.
 - Автозапуск на macOS/Linux: `./autostart.sh install | status | uninstall` (systemd или launchd);
   на Windows установщик добавляет ярлык в папку «Автозагрузка».

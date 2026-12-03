@@ -81,9 +81,13 @@ def wait_for_start(token: str, bot: dict, timeout: float = 300) -> dict | None:
     return None
 
 
+def menu_button(url: str) -> dict:
+    return {"type": "web_app", "text": "OMNEX", "web_app": {"url": url}}
+
+
 def setup_menu(token: str, url: str, chat_ids: list[int]) -> None:
     """Кнопка Mini App в меню бота (для всех и персонально) и приветствие с кнопкой."""
-    button = {"type": "web_app", "text": "OMNEX", "web_app": {"url": url}}
+    button = menu_button(url)
     api(token, "setChatMenuButton", menu_button=button)
     for chat_id in chat_ids:
         try:

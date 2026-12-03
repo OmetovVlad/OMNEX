@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -24,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import dotenv_values  # noqa: E402
 
 from app.setup import update_env  # noqa: E402
+from app.wizard import telegram  # noqa: E402
 
 PY = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 if not PY.exists():
@@ -60,31 +60,41 @@ def port() -> int:
     return int(os.getenv("PORT") or env().get("PORT") or 8787)
 
 
-def tg(method: str, **params) -> None:
-    e = env()
-    token = (e.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    if not token:
-        return
+def telegram_settings() -> tuple[str, list[int]]:
+    settings = env()
+    token = (settings.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    ids = [int(value) for raw in (settings.get("TELEGRAM_ALLOWED_IDS") or "").split(",")
+           if (value := raw.strip()).isascii() and value.isdigit()]
+    return token, list(dict.fromkeys(ids))
+
+
+def tg(token: str, method: str, **params) -> bool:
     try:
-        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=json.dumps(params).encode(),
-                                     headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=20).read()
-    except Exception as ex:
-        log("telegram", method, "ошибка:", ex)
+        telegram.api(token, method, **params)
+        return True
+    except (telegram.TelegramError, ValueError) as exc:
+        log("telegram", method, "ошибка:", str(exc).replace(token, "[скрыто]"))
+        return False
 
 
-def update_menu(url: str) -> None:
-    ids = [int(x) for x in (env().get("TELEGRAM_ALLOWED_IDS") or "").split(",") if x.strip()]
+def update_menu(url: str) -> bool:
+    token, ids = telegram_settings()
+    if not token:
+        return True
+    button = telegram.menu_button(url)
+    updated = tg(token, "setChatMenuButton", menu_button=button)
     for uid in ids:
-        tg("setChatMenuButton", chat_id=uid, menu_button={"type": "web_app", "text": "Claude", "web_app": {"url": url}})
+        updated = tg(token, "setChatMenuButton", chat_id=uid, menu_button=button) and updated
+    return updated
 
 
 def announce(url: str) -> None:
-    update_menu(url)
-    ids = [int(x) for x in (env().get("TELEGRAM_ALLOWED_IDS") or "").split(",") if x.strip()]
+    token, ids = telegram_settings()
+    if not token:
+        return
     for uid in ids:
-        tg("sendMessage", chat_id=uid, text=f"🔄 WebApp перезапущен, новый адрес:\n{url}",
-           reply_markup={"inline_keyboard": [[{"text": "Открыть Claude", "web_app": {"url": url}}]]})
+        tg(token, "sendMessage", chat_id=uid, text=f"🔄 Новый адрес OMNEX:\n{url}",
+           reply_markup={"inline_keyboard": [[{"text": "Открыть OMNEX", "web_app": {"url": url}}]]})
 
 
 class Tunnel:
@@ -97,11 +107,14 @@ class Tunnel:
         if TEST:
             CF_LOG = ROOT / "cloudflared-test.log"
         CF_LOG.unlink(missing_ok=True)
+        self.url = ""
         self.proc = subprocess.Popen([cloudflared(), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port()}",
                                       "--logfile", str(CF_LOG)], creationflags=NO_WINDOW,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(90):
             time.sleep(1)
+            if not self.alive():
+                raise RuntimeError(f"cloudflared завершился (код {self.proc.returncode}), подробности в {CF_LOG.name}")
             m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", CF_LOG.read_text("utf-8", "ignore")) \
                 if CF_LOG.exists() else None
             if m:
@@ -116,6 +129,11 @@ class Tunnel:
     def stop(self) -> None:
         if self.alive():
             self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
 
 
 class Backend:
@@ -140,7 +158,12 @@ class Backend:
 
     def stop(self) -> None:
         if self.alive():
-            self.proc.terminate()
+            if os.name == "nt":
+                from app.accounts import kill_process
+
+                kill_process(self.proc.pid)  # venv запускает Python-бэкенд дочерним процессом
+            else:
+                self.proc.terminate()
             try:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
@@ -253,78 +276,109 @@ def keep_backend(note: str) -> None:
             backend.start()
 
 
-def main() -> None:
-    # один экземпляр на машину
-    lock = socket.socket()
-    try:
-        lock.bind(("127.0.0.1", 8785 if TEST else 8786))
-    except OSError:
-        return
-    log("супервизор запущен")
-    mode = (env().get("EXPOSURE_MODE") or "quick-tunnel").strip()
-    if mode not in ("local", "quick-tunnel", "external", "ssh-tunnel", "cloudflare"):
-        raise ValueError("EXPOSURE_MODE должен быть local, quick-tunnel, ssh-tunnel, cloudflare или external")
-    if mode == "external" and not TEST:
-        serve_external()
-        return
-    if mode in ("ssh-tunnel", "cloudflare") and not TEST:
-        serve_tunnel(mode)
-        return
-    if mode == "local" and not TEST:
-        log("локальный режим: только http://127.0.0.1:%s, без туннеля" % port())
-        keep_backend("доступ только с этого компьютера")
-        return
+def serve_quick_tunnel() -> None:
     tunnel, backend = Tunnel(), Backend()
 
-    def bring_up_tunnel() -> None:
-        url = tunnel.start()
-        if not TEST:
-            update_env({"ALLOWED_ORIGINS": url, "PUBLIC_URL": url, "COOKIE_SECURE": "true"})
-        backend.stop()
-        backend.start()
-        if not TEST:
-            announce(url)
-
-    bring_up_tunnel()
-    if TEST:
-        for _ in range(20):
-            time.sleep(3)
-            if healthy(tunnel.url):
-                print("TEST OK", tunnel.url)
-                break
-        else:
-            print("TEST FAIL", tunnel.url)
-        backend.stop()
+    def bring_up_tunnel() -> str:
         tunnel.stop()
-        return
-    fails, last_check = 0, time.time()
-    while True:
-        time.sleep(5)
         try:
-            if not tunnel.alive():
-                log("туннель упал — поднимаю заново")
-                bring_up_tunnel()
-                continue
-            if not backend.alive():
-                log("бэкенд упал — перезапускаю")
-                time.sleep(2)
-                backend.start()
-            if time.time() - last_check > 120:
-                last_check = time.time()
-                fails = 0 if healthy(tunnel.url) else fails + 1
-                if fails >= 3:
-                    log("туннель не отвечает 6 минут — пересоздаю")
-                    fails = 0
-                    tunnel.stop()
-                    bring_up_tunnel()
-        except Exception as ex:
-            log("ошибка цикла:", ex)
-            time.sleep(30)
+            url = tunnel.start()
+            if not TEST:
+                configured = (env().get("ALLOWED_ORIGINS") or "").split(",")
+                origins = [url, f"http://127.0.0.1:{port()}", f"http://localhost:{port()}"]
+                for value in configured:
+                    origin = value.strip().rstrip("/")
+                    if origin and not origin.lower().endswith(".trycloudflare.com"):
+                        origins.append(origin)
+                update_env({"ALLOWED_ORIGINS": ",".join(dict.fromkeys(origins)), "PUBLIC_URL": url,
+                            "COOKIE_SECURE": "true"})
+            backend.stop()
+            backend.start()
+            return url
+        except Exception:
+            tunnel.stop()
+            raise
+
+    try:
+        if TEST:
+            url = bring_up_tunnel()
+            for _ in range(20):
+                time.sleep(3)
+                if healthy(url):
+                    print("TEST OK", url)
+                    return
+            print("TEST FAIL", url)
+            return
+
+        url = ""
+        while True:
+            try:
+                if not url or not tunnel.alive():
+                    if url:
+                        log("туннель остановился — создаю новый адрес")
+                    url = bring_up_tunnel()
+                    fails, last_check = 0, time.monotonic()
+                    menu_pending, announced, next_menu_attempt = True, False, 0.0
+                elif not backend.alive():
+                    log("бэкенд остановился — перезапускаю")
+                    backend.start()
+
+                now = time.monotonic()
+                if menu_pending and now >= next_menu_attempt:
+                    next_menu_attempt = now + 15
+                    if healthy(url):
+                        menu_pending = not update_menu(url)
+                        if not announced:
+                            announce(url)
+                            announced = True
+                if now - last_check >= 120:
+                    last_check = now
+                    fails = 0 if healthy(url) else fails + 1
+                    if fails >= 3:
+                        log("туннель не отвечает 6 минут — пересоздаю")
+                        tunnel.stop()
+                time.sleep(5)
+            except Exception as exc:
+                log("ошибка временного туннеля:", exc)
+                time.sleep(30)
+    finally:
+        try:
+            tunnel.stop()
+        finally:
+            backend.stop()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    # один экземпляр на машину
+    with socket.socket() as lock:
+        try:
+            lock.bind(("127.0.0.1", 8785 if TEST else 8786))
+        except OSError:
+            return
+        log("супервизор запущен")
+        mode = (env().get("EXPOSURE_MODE") or "quick-tunnel").strip()
+        if mode not in ("local", "quick-tunnel", "external", "ssh-tunnel", "cloudflare"):
+            raise ValueError("EXPOSURE_MODE должен быть local, quick-tunnel, ssh-tunnel, cloudflare или external")
+        if TEST or mode == "quick-tunnel":
+            serve_quick_tunnel()
+        elif mode == "external":
+            serve_external()
+        elif mode in ("ssh-tunnel", "cloudflare"):
+            serve_tunnel(mode)
+        else:
+            log("локальный режим: только http://127.0.0.1:%s, без туннеля" % port())
+            keep_backend("доступ только с этого компьютера")
+
+
+def run() -> None:
     try:
         main()
+    except KeyboardInterrupt:
+        log("супервизор остановлен")
     except Exception as exc:  # pythonw/служба: без лога ошибку никто не увидит
         log("ошибка запуска:", exc)
         raise
+
+
+if __name__ == "__main__":
+    run()
