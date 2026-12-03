@@ -32,7 +32,8 @@ BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend"
 PENDING = BACKEND / ".update-pending.json"  # что доделать при следующем старте (pip)
 DEFAULT_REMOTE = "https://github.com/OmetovVlad/OMNEX.git"
-CHECK_EVERY = 6 * 3600
+CHECK_EVERY = 3600
+CHECK_ON_OPEN = 15 * 60  # при открытии интерфейса проверяем, если прошлая проверка старше
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -72,6 +73,7 @@ class Updater:
         self.latest: dict | None = None
         self.checked: float | None = None
         self._task: asyncio.Task | None = None
+        self._open_check: asyncio.Task | None = None
         self._current: dict | None = None  # git-вызовы не на каждый статус: он уходит при каждом подключении
         self._slug: str | None = None
         self._lock = asyncio.Lock()
@@ -185,6 +187,12 @@ class Updater:
             if self.enabled:
                 await self.check(force=True)
             await asyncio.sleep(CHECK_EVERY)
+
+    def check_on_open(self) -> None:
+        """Кто-то открыл интерфейс: если давно не проверяли — проверить в фоне (git fetch дешёвый)."""
+        if self.enabled and self.state == "idle" and (not self.checked or time.time() - self.checked > CHECK_ON_OPEN):
+            if not (self._open_check and not self._open_check.done()):
+                self._open_check = asyncio.create_task(self.check())
 
     def available(self) -> bool:
         latest = self.latest or {}

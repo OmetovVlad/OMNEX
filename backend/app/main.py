@@ -1355,6 +1355,7 @@ async def ws(websocket: WebSocket) -> None:
                               "hiddenProjects": hidden_projects.public(), "build": build_id(),
                               **mgr.accounts.public()})
         conn.queue.put_nowait(updater.public())
+        updater.check_on_open()
         while True:
             data = await websocket.receive_json()
             try:
