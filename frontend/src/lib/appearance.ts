@@ -1,9 +1,10 @@
+import { readSynced, subscribeSynced, writeSynced } from './synced'
 import { AlarmClock, Bot, Building2, Sparkles, Store } from './icons'
 import { create } from 'zustand'
 
 /**
- * Настройки оформления, которые живут в браузере: ширина контента, ручка ширины в чате,
- * порядок и видимость кнопок бокового меню и панели инструментов.
+ * Настройки оформления, общие для всех устройств (хранятся на сервере, lib/synced.ts): ширина контента,
+ * ручка ширины в чате, порядок и видимость кнопок бокового меню и панели инструментов.
  */
 /** Пункты бокового меню над списком проектов; порядок и видимость настраиваются в «Оформлении». */
 export const NAV_ITEMS = [
@@ -26,7 +27,7 @@ type Appearance = {
 }
 
 export const PERCENT = { min: 40, max: 100, default: 80 } as const
-const STORAGE_KEY = 'appearance:v1'
+const STORAGE_KEY = 'appearance:v1' // общая для всех устройств (lib/synced.ts)
 const EMPTY: ListPrefs = { order: [], hidden: [] }
 const DEFAULTS: Appearance = { width: 'fixed', percent: PERCENT.default, resizer: true, nav: EMPTY, tools: EMPTY }
 
@@ -36,7 +37,7 @@ const clampPercent = (value: number) => Math.round(Math.max(PERCENT.min, Math.mi
 
 function saved(): Appearance {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
+    const raw = JSON.parse(readSynced(STORAGE_KEY) || 'null')
     if (!raw || typeof raw !== 'object') return DEFAULTS
     return {
       width: raw.width === 'percent' || raw.width === 'full' ? raw.width : 'fixed',
@@ -49,9 +50,8 @@ function saved(): Appearance {
 }
 
 export const useAppearance = create<Appearance>(() => saved())
-useAppearance.subscribe((state) => {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)) } catch { /* настройки работают и без хранилища */ }
-})
+useAppearance.subscribe((state) => writeSynced(STORAGE_KEY, JSON.stringify(state)))
+subscribeSynced([STORAGE_KEY], () => useAppearance.setState(saved()))
 
 export const setWidthMode = (width: WidthMode) => useAppearance.setState({ width })
 export const setWidthPercent = (percent: number) => useAppearance.setState({ percent: clampPercent(percent) })

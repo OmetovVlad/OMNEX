@@ -9,6 +9,7 @@ import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus, openUpdate } from './update'
 import { chatSessions, folderLabel, jobKey, projectKey, removedChecker, sessionFolder } from './lib/sessions'
 import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView, SyncStatus } from './types'
+import { applyServerPrefs } from './lib/synced'
 
 type Conn = 'connecting' | 'online' | 'offline'
 export type Toast = { text: string; action?: { label: string; run: () => void } }
@@ -333,6 +334,7 @@ function handle(m: any) {
       if (m.accounts && m.defaultAccount) applyAccounts(m)
       if (m.accountLogins) set({ accountLogins: Object.fromEntries(m.accountLogins.map((login: AccountLogin) => [login.id, login])) })
       if (Array.isArray(m.hiddenProjects)) set({ hiddenProjects: m.hiddenProjects })
+      if (m.uiPrefs && typeof m.uiPrefs === 'object') applyServerPrefs(m.uiPrefs, true)
       loadOffice()  // после переподключения могли пропустить события офиса
       break
     }
@@ -342,6 +344,9 @@ function handle(m: any) {
       else if (news === 'available') toast('Доступна новая версия OMNEX', { label: 'Подробнее', run: openUpdate })
       break
     }
+    case 'ui_prefs':
+      if (m.values && typeof m.values === 'object') applyServerPrefs(m.values, false, m.origin)
+      break
     case 'hidden_projects':
       set({ hiddenProjects: m.items })
       break

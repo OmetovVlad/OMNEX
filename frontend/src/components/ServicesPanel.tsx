@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { baseName, timeAgo } from '../lib/format'
 import { openInBrowser, toast, useChatFolder, useStore } from '../store'
+import { writeSynced } from '../lib/synced'
 
 type Port = { port: number; hosts: string[]; network: boolean; http?: { scheme: string; status: number; title: string | null } | null }
 type Process = {
@@ -80,7 +81,7 @@ export function ServicesPanel({ onClose }: { onClose: () => void }) {
 
   const chooseScope = (value: 'project' | 'all') => {
     setScopeChoice(value)
-    localStorage.setItem(SCOPE_KEY, value)
+    writeSynced(SCOPE_KEY, value)
   }
 
   const stop = async (item: Item) => {

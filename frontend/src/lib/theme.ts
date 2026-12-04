@@ -1,6 +1,7 @@
 import { api } from '../api'
 import { tg } from './telegram'
 import { PALETTE_KEYS, themeGlow, themeMode, themePalette, useMarketplace, type FontSlot, type MarketPackage, type ThemeManifest, type ThemeStyle } from './marketplace'
+import { readSynced, subscribeSynced, writeSynced } from './synced'
 import { setThemeIcons } from './theme-icons'
 import { parseLayout, useThemeLayout } from './theme-layout'
 
@@ -19,11 +20,12 @@ const PREF_EVENT = 'theme-pref'
 const THEME_KEY = 'theme'
 const MODE_KEY = 'theme-mode'
 
-// Раньше светлая и тёмная были темами в ключе theme — теперь это режим (index.html переносит так же, до отрисовки).
-const legacy = localStorage.getItem(THEME_KEY)
+// Тема и режим — общие для всех устройств (lib/synced.ts); index.html читает их кеш до отрисовки.
+// Раньше светлая и тёмная были темами в ключе theme — теперь это режим (index.html переносит так же).
+const legacy = readSynced(THEME_KEY)
 if (legacy === 'light' || legacy === 'dark') {
-  localStorage.setItem(MODE_KEY, legacy)
-  localStorage.removeItem(THEME_KEY)
+  writeSynced(MODE_KEY, legacy)
+  writeSynced(THEME_KEY, null)
 }
 
 function installedEntry(id: string | null) {
@@ -37,12 +39,12 @@ export function themePreference(repo: string): ThemeId {
 }
 
 export function getThemeId(): ThemeId {
-  const id = localStorage.getItem(THEME_KEY)
+  const id = readSynced(THEME_KEY)
   return installedEntry(id) ? id as ThemeId : 'omnex'
 }
 
 export function getMode(): ThemeMode {
-  const mode = localStorage.getItem(MODE_KEY)
+  const mode = readSynced(MODE_KEY)
   return mode === 'light' || mode === 'dark' ? mode : 'system'
 }
 
@@ -223,14 +225,12 @@ function changed() {
 }
 
 export function setThemeId(id: ThemeId) {
-  if (id === 'omnex') localStorage.removeItem(THEME_KEY)
-  else localStorage.setItem(THEME_KEY, id)
+  writeSynced(THEME_KEY, id === 'omnex' ? null : id)
   changed()
 }
 
 export function setMode(mode: ThemeMode) {
-  if (mode === 'system') localStorage.removeItem(MODE_KEY)
-  else localStorage.setItem(MODE_KEY, mode)
+  writeSynced(MODE_KEY, mode === 'system' ? null : mode)
   changed()
 }
 
@@ -254,3 +254,6 @@ export function watchSystemTheme(onChange: () => void) {
   media.addEventListener('change', update)
   ;(tg as any)?.onEvent?.('themeChanged', update)
 }
+
+// Тему, режим или установленные темы поменяли на другом устройстве.
+subscribeSynced([THEME_KEY, MODE_KEY, 'marketplace:v1'], changed)

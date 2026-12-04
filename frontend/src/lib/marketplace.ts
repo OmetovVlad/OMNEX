@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { AddonV2Manifest } from './addons'
+import { readSynced, subscribeSynced, writeSynced } from './synced'
 
 export const PALETTE_KEYS = ['bg', 'side', 'surface', 'surface2', 'line', 'fg', 'muted', 'faint', 'accent', 'accent-hi', 'on-accent'] as const
 /** canvas — фон между «островками» (style.islands); не обязателен и не входит в проверку контраста. */
@@ -82,6 +83,7 @@ export function previewUrl(repo: string, path: string, ref = 'HEAD') {
   return `/api/marketplace/preview/${repo.split('/').map(encodeURIComponent).join('/')}?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(ref)}`
 }
 
+/** Установленные темы и шаблоны — общие для всех устройств (lib/synced.ts). */
 const STORAGE = 'marketplace:v1'
 
 function validTheme(entry: any) {
@@ -93,7 +95,7 @@ function validTheme(entry: any) {
 
 function readInstalled(): MarketPackage[] {
   try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE) || '[]')
+    const stored = JSON.parse(readSynced(STORAGE) || '[]')
     return Array.isArray(stored) ? stored.filter((entry) => (
       typeof entry?.repo === 'string' && typeof entry.revision === 'string' && typeof entry.manifest?.name === 'string'
       && (entry.manifest.type === 'theme' ? validTheme(entry)
@@ -103,9 +105,10 @@ function readInstalled(): MarketPackage[] {
 }
 
 export const useMarketplace = create<{ installed: MarketPackage[] }>(() => ({ installed: readInstalled() }))
+subscribeSynced([STORAGE], () => useMarketplace.setState({ installed: readInstalled() }))
 
 function save(installed: MarketPackage[]) {
-  localStorage.setItem(STORAGE, JSON.stringify(installed))
+  writeSynced(STORAGE, JSON.stringify(installed))
   useMarketplace.setState({ installed })
 }
 

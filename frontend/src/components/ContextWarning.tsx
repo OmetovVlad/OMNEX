@@ -5,6 +5,7 @@ import { codexInputEstimate } from '../lib/context-cost'
 import { tokens } from '../lib/format'
 import { compactSession, newSession, toast } from '../store'
 import type { SessionView } from '../types'
+import { writeSynced } from '../lib/synced'
 
 const STEPS = [25_000, 50_000, 75_000, 100_000, 150_000, 200_000, 300_000, 400_000, 500_000, 600_000, 800_000, 1_000_000]
 
@@ -48,8 +49,9 @@ function Warning({ view, cwd }: { view: SessionView; cwd: string | null }) {
   const changeThreshold = (kind: 'warn' | 'alert', value: number) => {
     const next = { ...thresholds, [kind]: value }
     if (next.warn > next.alert) next[kind === 'warn' ? 'alert' : 'warn'] = value
-    localStorage.setItem(warnKey, String(next.warn))
-    localStorage.setItem(alertKey, String(next.alert))
+    // Пороги — общие для всех устройств.
+    writeSynced(warnKey, String(next.warn))
+    writeSynced(alertKey, String(next.alert))
     setThresholds(next)
   }
 

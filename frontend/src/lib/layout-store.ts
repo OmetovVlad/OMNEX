@@ -1,9 +1,10 @@
 import { create } from 'zustand'
 import { clampSize, normalizePanelSizes, PANEL_SPECS, type PanelKey, type PanelSizes } from './layout'
+import { readSynced, subscribeSynced, writeSynced } from './synced'
 
-const STORAGE_KEY = 'layout:sizes:v1'
+const STORAGE_KEY = 'layout:sizes:v1' // общая для всех устройств (lib/synced.ts)
 function savedSizes() {
-  try { return normalizePanelSizes(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')) }
+  try { return normalizePanelSizes(JSON.parse(readSynced(STORAGE_KEY) || 'null')) }
   catch { return normalizePanelSizes(null) }
 }
 
@@ -14,8 +15,9 @@ export function setPanelSize(key: PanelKey, value: number) {
 }
 export function resetPanelSize(key: PanelKey) { setPanelSize(key, PANEL_SPECS[key].default); savePanelSizes() }
 export function savePanelSizes() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(useLayout.getState().sizes)) } catch { /* Layout remains usable without storage. */ }
+  writeSynced(STORAGE_KEY, JSON.stringify(useLayout.getState().sizes))
 }
 let timer: number | undefined
 useLayout.subscribe(() => { clearTimeout(timer); timer = window.setTimeout(savePanelSizes, 150) })
 window.addEventListener('pagehide', savePanelSizes)
+subscribeSynced([STORAGE_KEY], () => useLayout.setState({ sizes: savedSizes() }))

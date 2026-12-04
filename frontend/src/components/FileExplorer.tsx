@@ -10,6 +10,7 @@ import { clampSize } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
 import { useElementSize } from '../lib/use-element-size'
 import { usePcName } from '../lib/pc'
+import { writeSynced } from '../lib/synced'
 
 export type ExplorerMode = 'browse' | 'files' | 'folder' | 'session'
 type Props = {
@@ -127,9 +128,10 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
     node.scrollLeft = node.scrollWidth
     return () => observer.disconnect()
   }, [path, editing])
-  useEffect(() => { localStorage.setItem('fb:hidden', JSON.stringify(hidden)) }, [hidden])
-  useEffect(() => { localStorage.setItem('fb:layout', layout) }, [layout])
-  useEffect(() => { localStorage.setItem('fb:favorites', JSON.stringify(favorites)) }, [favorites])
+  // Вид и избранное проводника — общие для всех устройств.
+  useEffect(() => { writeSynced('fb:hidden', JSON.stringify(hidden)) }, [hidden])
+  useEffect(() => { writeSynced('fb:layout', layout) }, [layout])
+  useEffect(() => { writeSynced('fb:favorites', JSON.stringify(favorites)) }, [favorites])
 
   const recent = useMemo(() => {
     const result: Place[] = []

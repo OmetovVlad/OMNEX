@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config
-from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets
+from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets, ui_prefs
 from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 cfg = load_config()
 mgr = Manager(cfg, ENV_PATH)
 hidden_projects = HiddenProjects(cfg.data_dir)
+ui_prefs.configure(cfg.data_dir, mgr.publish_all)
 addons.configure(cfg.data_dir)
 theme_assets.configure(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
@@ -172,6 +173,7 @@ def require_auth(request: Request) -> None:
 app.include_router(mcp.router, dependencies=[Depends(require_auth)])
 app.include_router(marketplace.router, dependencies=[Depends(require_auth)])
 app.include_router(addons.router, dependencies=[Depends(require_auth)])
+app.include_router(ui_prefs.router, dependencies=[Depends(require_auth)])
 # Без входа: только уже скачанные шрифты тем, см. theme_assets.py.
 app.include_router(theme_assets.router)
 
@@ -1355,7 +1357,7 @@ async def ws(websocket: WebSocket) -> None:
     try:
         conn.queue.put_nowait({"type": "hello", "running": sorted(mgr.running()), "limits": mgr.limits_by,
                               "accountLogins": [job.public() for job in mgr.accounts.jobs.values()],
-                              "hiddenProjects": hidden_projects.public(), "build": build_id(),
+                              "hiddenProjects": hidden_projects.public(), "uiPrefs": ui_prefs.public(), "build": build_id(),
                               **mgr.accounts.public()})
         conn.queue.put_nowait(updater.public())
         updater.check_on_open()

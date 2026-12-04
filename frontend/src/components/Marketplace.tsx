@@ -178,14 +178,14 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
       installPackage(pkg)
       refreshTheme(repo)
       toast(isTheme ? 'Тема установлена' : 'Аддон установлен')
-    } catch { toast('Не удалось сохранить пакет в этом браузере') }
+    } catch { toast('Не удалось сохранить пакет') }
   }
   const remove = () => {
     try {
       if (active) setThemeId('omnex')
       removePackage(repo)
       onRemoved()
-    } catch { toast('Не удалось удалить пакет из этого браузера') }
+    } catch { toast('Не удалось удалить пакет') }
   }
   return <article className="space-y-4 rounded-xl border border-line bg-bg p-4">
     <div className="space-y-1">
@@ -328,7 +328,7 @@ export function Marketplace() {
             {installed.filter((entry) => entry.manifest.type === 'addon').map((entry) => <PackageCard key={entry.repo} repo={entry.repo} description=""
               kind="addon" onOpen={() => setSelected({ repo: entry.repo, kind: 'addon', local: true })} />)}
           </div>
-        ) : <p className="rounded-xl border border-dashed border-line p-6 text-sm text-muted">В этом браузере пока нет установленных тем и аддонов.</p>
+        ) : <p className="rounded-xl border border-dashed border-line p-6 text-sm text-muted">Пока нет установленных тем и аддонов.</p>
         : tab === 'guide' ? <MarketplaceGuide initialKind={guideKind} />
         : <Catalog key={`${tab}:${page}`} kind={tab} page={page} setPage={setPage} onOpen={(repo) => setSelected({ repo, kind: tab })} onPublish={() => showTab('guide')} />}
     </WindowBody>

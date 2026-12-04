@@ -195,7 +195,7 @@ function OrderList({ listKey, title, hint, items }: { listKey: ListKey; title: s
   )
 }
 
-/** Окно «Оформление»: тема, ширина контента и кнопки боковых панелей. Всё хранится в этом браузере. */
+/** Окно «Оформление»: тема, ширина контента и кнопки боковых панелей. Настройки общие для всех устройств (lib/synced.ts). */
 export function Appearance() {
   const tools = useRailTools()
   const nav = NAV_ITEMS.map(({ id, label, icon: Icon }) => ({ id, label, icon: <Icon size={16} /> }))

@@ -94,7 +94,7 @@
 Иконки, которые может заменить тема:
 
 <!-- icons:start -->
-`alarm-clock`, `app-window`, `archive`, `archive-arrow-up`, `arrow-down`, `arrow-down-to-line`, `arrow-left`, `arrow-right`, `arrow-up`, `book-open`, `bot`, `brain`, `building-complex`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chevrons-up-down`, `circle`, `circle-arrow-up`, `circle-check`, `circle-dot`, `clipboard`, `clock`, `cloud-download`, `code-xml`, `container`, `copy`, `download`, `ellipsis`, `external-link`, `eye`, `eye-off`, `file`, `file-code-corner`, `file-image`, `file-pen`, `file-question-mark`, `file-text`, `folder`, `folder-git-2`, `folder-open`, `folder-plus`, `gauge`, `git-branch`, `git-branch-plus`, `git-commit-horizontal`, `globe`, `grip-vertical`, `hand`, `hard-drive`, `house`, `image`, `image-off`, `key-round`, `layers`, `layout-grid`, `list`, `list-checks`, `list-filter`, `list-todo`, `list-tree`, `loader-circle`, `lock`, `log-out`, `maximize-2`, `menu`, `message-square`, `message-square-plus`, `minimize-2`, `minus`, `monitor`, `moon`, `network`, `package`, `palette`, `panel-left`, `panel-right`, `paperclip`, `pencil`, `play`, `plug`, `plus`, `power`, `refresh-cw`, `rotate-cw`, `search`, `send`, `server`, `settings-2`, `shield-check`, `shield-exclamation-point`, `shield-x`, `shrink`, `smartphone`, `sparkles`, `square`, `square-pen`, `star`, `store`, `sun`, `terminal`, `timer`, `trash`, `triangle-exclamation-point`, `undo-2`, `user`, `users`, `users-round`, `wrench`, `x`, `zap`
+`alarm-clock`, `app-window`, `archive`, `archive-arrow-up`, `arrow-down`, `arrow-down-to-line`, `arrow-left`, `arrow-right`, `arrow-up`, `book-open`, `bot`, `brain`, `building-complex`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chevrons-up-down`, `circle`, `circle-arrow-up`, `circle-check`, `circle-dot`, `clipboard`, `clock`, `cloud`, `cloud-download`, `code-xml`, `columns-2`, `container`, `copy`, `download`, `ellipsis`, `external-link`, `eye`, `eye-off`, `file`, `file-code-corner`, `file-image`, `file-pen`, `file-question-mark`, `file-text`, `folder`, `folder-git-2`, `folder-open`, `folder-plus`, `gauge`, `git-branch`, `git-branch-plus`, `git-commit-horizontal`, `git-merge`, `globe`, `grip-vertical`, `hand`, `hard-drive`, `house`, `image`, `image-off`, `key-round`, `layers`, `layout-grid`, `list`, `list-checks`, `list-filter`, `list-todo`, `list-tree`, `loader-circle`, `lock`, `log-out`, `maximize-2`, `menu`, `message-square`, `message-square-plus`, `minimize-2`, `minus`, `monitor`, `moon`, `network`, `package`, `palette`, `panel-left`, `panel-right`, `paperclip`, `pencil`, `play`, `plug`, `plus`, `power`, `refresh-cw`, `rotate-ccw`, `rotate-ccw-clock`, `rotate-cw`, `rows-2`, `search`, `send`, `server`, `settings-2`, `shield-check`, `shield-exclamation-point`, `shield-x`, `shrink`, `smartphone`, `sparkles`, `square`, `square-pen`, `star`, `store`, `sun`, `tag`, `terminal`, `text-wrap`, `timer`, `trash`, `triangle-exclamation-point`, `undo-2`, `user`, `users`, `users-round`, `wrench`, `x`, `zap`
 <!-- icons:end -->
 
 ### Установка темы v2
@@ -109,9 +109,9 @@
 
 ## Установка и обновление
 
-Установленный манифест хранится в браузере. Для темы установка и применение — отдельные действия. В разделе «Установлено» можно удалить пакет или вручную проверить и принять обновление. Изменения в GitHub не меняют установленные пакеты автоматически.
+Установленные темы и шаблоны хранятся на сервере Omnex вместе с остальными настройками рабочего места и одинаковы на всех устройствах. Для темы установка и применение — отдельные действия. В разделе «Установлено» можно удалить пакет или вручную проверить и принять обновление. Изменения в GitHub не меняют установленные пакеты автоматически.
 
-Темы и аддоны v1 не выполняют код: это палитры и текстовые шаблоны, установленные в браузере. Темы v2 тоже не выполняют код: это проверенные значения стиля, шрифты WOFF2 и иконки из фигур.
+Темы и аддоны v1 не выполняют код: это палитры и текстовые шаблоны. Темы v2 тоже не выполняют код: это проверенные значения стиля, шрифты WOFF2 и иконки из фигур.
 
 ## Аддоны v2
 
