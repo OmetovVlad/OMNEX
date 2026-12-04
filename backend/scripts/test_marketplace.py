@@ -191,6 +191,12 @@ class ThemeV2Tests(unittest.TestCase):
             {**THEME_V2, "css": "body { display: none }"},
             {**THEME_V2, "style": {"radius": 3}},
             {**THEME_V2, "style": {"density": "huge"}},
+            {**THEME_V2, "style": {"islands": {"gap": 40}}},
+            {**THEME_V2, "style": {"islands": {"radius": -1}}},
+            {**THEME_V2, "style": {"islands": {"blur": 30}}},
+            {**THEME_V2, "style": {"glow": ["#fff"]}},
+            {**THEME_V2, "style": {"glow": ["#111111", "#222222", "#333333", "#444444"]}},
+            {**THEME_V2, "style": {"glow": ["url(x)"]}},
             {**THEME_V2, "fonts": {"sans": {"file": "fonts/sans.ttf"}}},
             {**THEME_V2, "fonts": {"sans": {"family": ["Inter'; } body { x: url(y)"]}}},
             {**THEME_V2, "fonts": {"sans": {}}},
@@ -207,6 +213,20 @@ class ThemeV2Tests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as error:
                     marketplace.package("Author", "Sample", "theme")
                 self.assertEqual(error.exception.status_code, 422)
+
+    def test_islands_glow_and_canvas_round_trip_with_defaults(self):
+        colors = {"bg": "#111214", "side": "#111214", "surface": "#17181b", "surface2": "#1f2125", "line": "#26292e",
+                  "fg": "#f3f3f4", "muted": "#9a9ea6", "faint": "#6a6e76", "accent": "#f3f3f4", "accent-hi": "#ffffff",
+                  "on-accent": "#0e0f11", "canvas": "#08090a"}
+        manifest = {**{k: v for k, v in THEME_V2.items() if k not in ("fonts", "icons")}, "colors": colors,
+                    "style": {"islands": {"split": True}, "glow": ["#8b5cf6"]}}
+        parsed = marketplace.parse_manifest(json.dumps(manifest).encode()).model_dump(by_alias=True, exclude_none=True)
+        self.assertEqual(parsed["colors"]["canvas"], "#08090a")
+        self.assertEqual(parsed["style"]["islands"], {"gap": 10, "radius": 20, "main": True, "split": True, "glass": False, "outline": True})
+        self.assertEqual(parsed["style"]["glow"], ["#8b5cf6"])
+        without = {**manifest, "style": {"radius": 1.5}}
+        parsed = marketplace.parse_manifest(json.dumps(without).encode()).model_dump(by_alias=True, exclude_none=True)
+        self.assertNotIn("islands", parsed["style"])
 
     def test_layout_places_follow_main(self):
         self.assertEqual(marketplace.layout_places(["sidebar main panel rail"]), {"sidebar": "left", "panel": "right", "rail": "right"})

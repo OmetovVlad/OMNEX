@@ -52,6 +52,8 @@ class Palette(ManifestModel):
     accent: Color
     accent_hi: Color = Field(alias="accent-hi")
     on_accent: Color = Field(alias="on-accent")
+    # Фон между «островками» (style.islands). Текста на нём нет, поэтому контраст не проверяется.
+    canvas: Color | None = None
 
     @model_validator(mode="after")
     def readable(self):
@@ -126,11 +128,23 @@ def layout_places(areas: list[str]) -> dict[str, str]:
     return places
 
 
+class Islands(ManifestModel):
+    """Меню, чат и колонка инструментов — отдельные скруглённые панели с промежутками (от 768 px)."""
+    gap: int = Field(default=10, ge=4, le=24)
+    radius: int = Field(default=20, ge=0, le=40)
+    main: bool = True
+    split: bool = False
+    glass: bool = False
+    outline: bool = True
+
+
 class Style(ManifestModel):
     radius: float = Field(default=1, ge=0, le=2)
     pills: bool = True
     shadows: Literal["default", "flat"] = "default"
     density: Literal["compact", "default", "comfortable"] = "default"
+    islands: Islands | None = None
+    glow: list[Color] = Field(default_factory=list, max_length=3)
 
 
 class Font(ManifestModel):

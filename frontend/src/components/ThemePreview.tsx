@@ -33,6 +33,9 @@ export function ThemePreview({ manifest, assets }: { manifest: ThemeManifest; as
     !style.pills && 'кнопки без «таблеток»',
     style.shadows === 'flat' && 'без теней',
     DENSITY_LABEL[style.density],
+    style.islands && (style.islands.split ? 'панели-«bento»' : 'панели-островки'),
+    style.islands?.glass && 'стекло',
+    !!style.glow?.length && 'свечение фона',
   ].filter(Boolean) : []
   const fonts = Object.entries(v2?.fonts ?? {}).flatMap(([slot, font]) => font
     ? [`${FONT_LABEL[slot as keyof typeof FONT_LABEL]}: ${font.family[0] ?? 'свой шрифт'}${font.file ? ' (файл темы)' : ''}`] : [])

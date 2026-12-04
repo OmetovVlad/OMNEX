@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import type { AddonV2Manifest } from './addons'
 
 export const PALETTE_KEYS = ['bg', 'side', 'surface', 'surface2', 'line', 'fg', 'muted', 'faint', 'accent', 'accent-hi', 'on-accent'] as const
-export type Palette = Record<typeof PALETTE_KEYS[number], string>
+/** canvas — фон между «островками» (style.islands); не обязателен и не входит в проверку контраста. */
+export type Palette = Record<typeof PALETTE_KEYS[number], string> & { canvas?: string }
 export type PackageKind = 'theme' | 'addon'
 type Manifest = { schema_version?: 1; name: string; description: string; version: string }
 
@@ -14,7 +15,14 @@ export const BASE_PALETTES: Record<'light' | 'dark', Palette> = {
     faint: '#7d828b', accent: '#1f2023', 'accent-hi': '#3a3c42', 'on-accent': '#ffffff' },
 }
 
-export type ThemeStyle = { radius: number; pills: boolean; shadows: 'default' | 'flat'; density: 'compact' | 'default' | 'comfortable' }
+/** Островки: меню, чат и колонка инструментов — отдельные скруглённые панели с промежутками (от 768 px). */
+export type ThemeIslands = { gap: number; radius: number; main: boolean; split: boolean; glass: boolean; outline: boolean }
+export type ThemeStyle = {
+  radius: number; pills: boolean; shadows: 'default' | 'flat'; density: 'compact' | 'default' | 'comfortable'
+  islands?: ThemeIslands
+  /** До трёх цветов мягкого свечения фона и рамки поля ввода. */
+  glow?: string[]
+}
 export type FontSlot = 'sans' | 'mono' | 'brand'
 export type ThemeFont = { file: string; family: string[]; weight: string }
 export type ThemeLayoutSpec = { areas: string[] }

@@ -1,6 +1,6 @@
 import { api } from '../api'
 import { tg } from './telegram'
-import { PALETTE_KEYS, useMarketplace, type FontSlot, type MarketPackage, type ThemeManifest } from './marketplace'
+import { PALETTE_KEYS, useMarketplace, type FontSlot, type MarketPackage, type ThemeManifest, type ThemeStyle } from './marketplace'
 import { setThemeIcons } from './theme-icons'
 import { parseLayout, useThemeLayout } from './theme-layout'
 
@@ -73,6 +73,40 @@ function applyStyle(root: HTMLElement, manifest: ThemeManifest | undefined) {
   else root.style.setProperty('--spacing', `${density}rem`)
   if (style?.shadows === 'flat') root.dataset.shadows = 'flat'
   else delete root.dataset.shadows
+  applyIslands(root, style)
+}
+
+const HEX = /^#[0-9a-f]{6}$/i
+const ISLAND_FLAGS = ['main', 'split', 'glass', 'outline'] as const
+
+/** Островки и свечение: значения проверены сервером, но тема могла лежать в localStorage со старых версий. */
+function applyIslands(root: HTMLElement, style: ThemeStyle | undefined) {
+  const islands = style?.islands
+  const gap = Number(islands?.gap)
+  const radius = Number(islands?.radius)
+  if (islands && gap >= 4 && gap <= 24 && radius >= 0 && radius <= 40) {
+    root.dataset.islands = ''
+    root.style.setProperty('--island-gap', `${Math.round(gap)}px`)
+    root.style.setProperty('--island-radius', `${Math.round(radius)}px`)
+    for (const flag of ISLAND_FLAGS) {
+      if (islands[flag] === true) root.dataset[`island${flag[0].toUpperCase()}${flag.slice(1)}`] = ''
+      else delete root.dataset[`island${flag[0].toUpperCase()}${flag.slice(1)}`]
+    }
+  } else {
+    delete root.dataset.islands
+    for (const flag of ISLAND_FLAGS) delete root.dataset[`island${flag[0].toUpperCase()}${flag.slice(1)}`]
+    root.style.removeProperty('--island-gap')
+    root.style.removeProperty('--island-radius')
+  }
+  const glow = (Array.isArray(style?.glow) ? style.glow : []).filter((color) => typeof color === 'string' && HEX.test(color)).slice(0, 3)
+  if (glow.length) {
+    root.dataset.glow = ''
+    // Меньше трёх цветов — повторяем последний: градиентам нужны все три переменные.
+    for (let i = 0; i < 3; i++) root.style.setProperty(`--glow-${i + 1}`, glow[Math.min(i, glow.length - 1)])
+  } else {
+    delete root.dataset.glow
+    for (let i = 1; i <= 3; i++) root.style.removeProperty(`--glow-${i}`)
+  }
 }
 
 // ---------- шрифты темы v2 ----------
@@ -142,13 +176,19 @@ export function applyTheme(animate = false) {
     if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty(`--color-${key}`, color)
     else root.style.removeProperty(`--color-${key}`)
   }
+  const canvas = palette?.canvas
+  if (typeof canvas === 'string' && HEX.test(canvas)) root.style.setProperty('--color-canvas', canvas)
+  else root.style.removeProperty('--color-canvas')
   applyStyle(root, manifest)
   applyFonts(root, entry)
   const v2 = manifest?.schema_version === 2 ? manifest : undefined
   setThemeIcons(v2?.icons ? entry?.assets?.icons : undefined)
   useThemeLayout.setState({ layout: v2?.layout ? parseLayout(v2.layout.areas) : null })
-  const bg = root.style.getPropertyValue('--color-bg') || COLORS[theme].bg
-  const side = root.style.getPropertyValue('--color-side') || COLORS[theme].side
+  // Островки включаются от 768 px; в узком окне и в Telegram на телефоне края остаются цвета меню и чата.
+  const islands = 'islands' in root.dataset && window.matchMedia('(min-width: 768px)').matches
+  const canvasColor = islands ? root.style.getPropertyValue('--color-canvas') : ''
+  const bg = canvasColor || root.style.getPropertyValue('--color-bg') || COLORS[theme].bg
+  const side = canvasColor || root.style.getPropertyValue('--color-side') || COLORS[theme].side
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bg)
   const w: any = tg
   if (w?.isVersionAtLeast?.('6.1')) {
