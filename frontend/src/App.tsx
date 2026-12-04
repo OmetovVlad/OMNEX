@@ -13,6 +13,8 @@ import { Lightbox } from './components/Lightbox'
 import { Login } from './components/Login'
 import { Marketplace } from './components/Marketplace'
 import { AddonSettings } from './components/AddonSettings'
+import { Appearance } from './components/Appearance'
+import { contentWidthCss, PERCENT, setWidthPercent, useAppearance } from './lib/appearance'
 import { loadAddons } from './lib/addons'
 import { Sidebar } from './components/Sidebar'
 import { UpdateDialog } from './components/UpdateDialog'
@@ -99,6 +101,9 @@ export default function App() {
   const main = useRef<HTMLElement>(null)
   const mainSize = useElementSize(main, { active: auth === 'in' })
   const contentWidth = useLayout((s) => s.sizes.content)
+  const widthMode = useAppearance((s) => s.width)
+  const widthPercent = useAppearance((s) => s.percent)
+  const showResizer = useAppearance((s) => s.resizer)
   // Стартовый экран не зависит от ширины области — разделитель там двигался бы вхолостую.
   const welcome = !['jobs', 'office', 'skills', 'agents'].includes(page) && !(current && view)
 
@@ -108,6 +113,7 @@ export default function App() {
   const marketplaceOpen = useWindows((s) => !!s.open.marketplace)
   const updateOpen = useWindows((s) => !!s.open.update)
   const addonSettingsOpen = useWindows((s) => !!s.open['addon-settings'])
+  const appearanceOpen = useWindows((s) => !!s.open.appearance)
   const lightbox = useStore((s) => s.lightbox)
 
   useEffect(() => {
@@ -126,11 +132,12 @@ export default function App() {
     else if (accountsOpen) setBackButton(() => toggleAccounts(false))
     else if (updateOpen) setBackButton(() => closeWindow('update'))
     else if (addonSettingsOpen) setBackButton(() => closeWindow('addon-settings'))
+    else if (appearanceOpen) setBackButton(() => closeWindow('appearance'))
     else if (marketplaceOpen) setBackButton(() => closeWindow('marketplace'))
     else if (sidebar) setBackButton(() => toggleSidebar(false))
     else if (activeTool) setBackButton(closeTool)
     else setBackButton(null)
-  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, activeTool])
+  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, activeTool])
 
   useEffect(() => {
     const running = view?.state.running
@@ -141,7 +148,7 @@ export default function App() {
   if (auth === 'out') return <Login />
 
   return (
-    <div className="flex h-full overflow-hidden" style={{ '--content-width': `${contentWidth}px` } as CSSProperties}>
+    <div className="flex h-full overflow-hidden" style={{ '--content-width': contentWidthCss(widthMode, contentWidth, widthPercent) } as CSSProperties}>
       <Sidebar onNew={startSession} />
       {accountsOpen && <Accounts onClose={() => toggleAccounts(false)} />}
       {providersOpen && <Providers onClose={() => toggleProviders(false)} />}
@@ -149,9 +156,12 @@ export default function App() {
       {marketplaceOpen && <Marketplace />}
       {addonSettingsOpen && <AddonSettings />}
       {updateOpen && <UpdateDialog />}
+      {appearanceOpen && <Appearance />}
       <main ref={main} className="app-main flex min-w-0 flex-1">
         {page === 'jobs' ? <Jobs /> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}
-        {mainSize.width >= 600 && page !== 'office' && !welcome && <ResizeHandle label="Ширина области содержимого" value={Math.min(contentWidth, mainSize.width)} min={Math.min(480, mainSize.width)} max={mainSize.width} scale={2} onChange={(width) => setPanelSize('content', width)} onReset={() => resetPanelSize('content')} className="content-width-resizer" />}
+        {mainSize.width >= 600 && page !== 'office' && !welcome && showResizer && widthMode !== 'full' && (widthMode === 'percent'
+          ? <ResizeHandle label="Ширина области содержимого" value={Math.round(mainSize.width * widthPercent / 100)} min={Math.round(mainSize.width * PERCENT.min / 100)} max={mainSize.width} scale={2} onChange={(width) => setWidthPercent(width / mainSize.width * 100)} onReset={() => setWidthPercent(PERCENT.default)} className="content-width-resizer" />
+          : <ResizeHandle label="Ширина области содержимого" value={Math.min(contentWidth, mainSize.width)} min={Math.min(480, mainSize.width)} max={mainSize.width} scale={2} onChange={(width) => setPanelSize('content', width)} onReset={() => resetPanelSize('content')} className="content-width-resizer" />)}
       </main>
       <WorkspaceTools />
       <Lightbox />

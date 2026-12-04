@@ -1,9 +1,8 @@
-import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Plus, Search, SquarePen, Store, SunMoon, Trash2, UsersRound, X } from 'lucide-react'
+import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, X } from 'lucide-react'
 import { isMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 import type { AgentNode, SessionInfo } from '../types'
 import { isActive, listSessionAgents, STATUS_LABEL, useAgents } from '../agents'
-import { ThemeSwitch } from './ThemeSwitch'
 import { ProjectAvatar } from './ProjectAvatar'
 import { AccountAvatar } from './AccountAvatar'
 import { AccountUsage } from './Limits'
@@ -14,6 +13,7 @@ import { clampSize } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
 import { useElementSize } from '../lib/use-element-size'
 import { openWindow } from '../lib/windows'
+import { NAV_ITEMS, useAppearance, visibleItems } from '../lib/appearance'
 import { plural, timeAgo } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
 import { openUpdate, useUpdate } from '../update'
@@ -233,11 +233,7 @@ function AccountMenu() {
               onClick={() => setShowRemoved(true)}
             />
           )}
-          <div className={`${MENU_ROW} hover:bg-transparent`}>
-            <SunMoon size={16} className="shrink-0 text-muted" />
-            <span className="min-w-0 flex-1 text-[15px] md:text-sm">Тема</span>
-            <ThemeSwitch />
-          </div>
+          <MenuItem icon={<Palette size={16} className="text-muted" />} label="Оформление" hint="тема, ширина, панели" onClick={go(() => { toggleSidebar(false); openWindow('appearance') })} />
           {!inTelegram && <>
             <MenuDivider />
             <MenuItem icon={<LogOut size={16} className="text-muted" />} label="Выйти" onClick={go(logout)} />
@@ -348,6 +344,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const open = useStore((s) => s.sidebar)
   useScrollLock(open && isMobile())
   const page = useStore((s) => s.page)
+  const navPrefs = useAppearance((s) => s.nav)
   const jobs = useStore((s) => s.jobs)
   const jobsRestarting = useStore((s) => s.jobsSync.state === 'restarting')
   const accounts = useStore((s) => s.accounts)
@@ -536,34 +533,35 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
         </div>
         <div className="drawer-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
         <div className="shrink-0 space-y-0.5 px-2 pt-2 pb-1">
-          <button
-            onClick={openJobs}
-            className={`${NAV} ${inJobs ? 'bg-surface2 text-fg' : 'text-muted'}`}
-          >
-            <AlarmClock size={16} /> Задания
-            <span className="ml-auto flex items-center gap-1.5">
-              {jobsUnread && !jobsBusy && <UnreadBadge label="Есть непрочитанные запуски заданий" />}
-              {jobsRestarting || jobsBusy
-                ? <span className="spin-star text-accent" title={jobsBusy ? 'Задание выполняется' : 'Перезапуск Claude Desktop'}>✻</span>
-                : jobs.length > 0 && <span className="meta" title="Включено заданий">{jobs.filter((j) => j.enabled).length}</span>}
-            </span>
-          </button>
-          <OfficeLink active={page === 'office'} />
-          <button
-            onClick={openSkills}
-            className={`${NAV} ${page === 'skills' ? 'bg-surface2 text-fg' : 'text-muted'}`}
-          >
-            <Sparkles size={16} /> Скиллы
-          </button>
-          <button
-            onClick={openAgents}
-            className={`${NAV} ${page === 'agents' ? 'bg-surface2 text-fg' : 'text-muted'}`}
-          >
-            <Bot size={16} /> Агенты
-          </button>
-          <button onClick={() => { toggleSidebar(false); openWindow('marketplace') }} className={`${NAV} text-muted`}>
-            <Store size={16} /> Маркетплейс
-          </button>
+          {visibleItems(NAV_ITEMS, navPrefs).map(({ id }) => {
+            if (id === 'jobs') return (
+              <button key={id} onClick={openJobs} className={`${NAV} ${inJobs ? 'bg-surface2 text-fg' : 'text-muted'}`}>
+                <AlarmClock size={16} /> Задания
+                <span className="ml-auto flex items-center gap-1.5">
+                  {jobsUnread && !jobsBusy && <UnreadBadge label="Есть непрочитанные запуски заданий" />}
+                  {jobsRestarting || jobsBusy
+                    ? <span className="spin-star text-accent" title={jobsBusy ? 'Задание выполняется' : 'Перезапуск Claude Desktop'}>✻</span>
+                    : jobs.length > 0 && <span className="meta" title="Включено заданий">{jobs.filter((j) => j.enabled).length}</span>}
+                </span>
+              </button>
+            )
+            if (id === 'office') return <OfficeLink key={id} active={page === 'office'} />
+            if (id === 'skills') return (
+              <button key={id} onClick={openSkills} className={`${NAV} ${page === 'skills' ? 'bg-surface2 text-fg' : 'text-muted'}`}>
+                <Sparkles size={16} /> Скиллы
+              </button>
+            )
+            if (id === 'agents') return (
+              <button key={id} onClick={openAgents} className={`${NAV} ${page === 'agents' ? 'bg-surface2 text-fg' : 'text-muted'}`}>
+                <Bot size={16} /> Агенты
+              </button>
+            )
+            return (
+              <button key={id} onClick={() => { toggleSidebar(false); openWindow('marketplace') }} className={`${NAV} text-muted`}>
+                <Store size={16} /> Маркетплейс
+              </button>
+            )
+          })}
           {chatFilter === 'profile' && (
             <div className="flex items-center gap-1 px-2.5 pt-1 text-[11px] text-faint">
               <span className="min-w-0 truncate">Только чаты {filterLabel}</span>
