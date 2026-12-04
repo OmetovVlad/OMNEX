@@ -1,10 +1,11 @@
-import { Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, CloudDownload, Copy, Folder, FolderGit2, FolderOpen, GitBranch, GitBranchPlus, GitCommitHorizontal, Loader2, Minus, Plus, RefreshCw, Search, Trash2, TriangleAlert, Undo2, X } from '../lib/icons'
+import { Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, CloudDownload, Copy, Folder, FolderGit2, FolderOpen, AppWindow, GitBranch, GitBranchPlus, GitCommitHorizontal, Loader2, Minus, Plus, RefreshCw, Search, Trash2, TriangleAlert, Undo2, X } from '../lib/icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, ApiError } from '../api'
 import { baseName, timeAgo } from '../lib/format'
 import { readSaved } from '../lib/explorer'
 import { branchTree, fileState, insideRepo, OPERATION_NAMES, parsePatch, splitPath, treeFolders, type BranchNode, type GitBranch as LocalBranch, type GitBranches, type GitRemoteBranch, type GitCommit, type GitCommitDetail, type GitFile, type GitRepo, type GitResult, type GitStatus, type PatchFile } from '../lib/git'
 import { sessionFolder } from '../lib/sessions'
+import { openGitClient } from '../lib/git-client'
 import { toast, useChatFolder, useStore } from '../store'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 
@@ -222,6 +223,10 @@ export function GitPanel({ onClose }: { onClose: () => void }) {
         </button>
         {status && picked && picked.chat === current && chatFolder && !insideRepo(chatFolder, status.root) && <span className="truncate text-[11px] text-faint">не папка чата</span>}
         <span className="flex-1" />
+        <button title="Открыть полноценный Git-клиент: граф веток, построчная подготовка, merge, rebase, теги" aria-label="Открыть Git-клиент в окне"
+          onClick={() => openGitClient(status?.root ?? target)} className={`${iconButton} flex items-center gap-1.5 text-xs`}>
+          <AppWindow size={15} /><span className="hidden sm:inline">Клиент</span>
+        </button>
         <button title="Обновить" aria-label="Обновить" disabled={!target} onClick={() => { void refresh(); setRevision((v) => v + 1) }} className={iconButton}>
           <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
         </button>

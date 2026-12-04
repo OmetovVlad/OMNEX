@@ -17,6 +17,7 @@ import {
   ArrowUpCircle as ArrowUpCircleBase,
   BookOpen as BookOpenBase,
   Bot as BotBase,
+  Boxes as BoxesBase,
   Brain as BrainBase,
   Building2 as Building2Base,
   Check as CheckBase,
@@ -30,8 +31,10 @@ import {
   CircleDot as CircleDotBase,
   Clipboard as ClipboardBase,
   Clock as ClockBase,
+  Cloud as CloudBase,
   CloudDownload as CloudDownloadBase,
   Code2 as Code2Base,
+  Columns2 as Columns2Base,
   Container as ContainerBase,
   Copy as CopyBase,
   Download as DownloadBase,
@@ -48,14 +51,18 @@ import {
   FolderGit2 as FolderGit2Base,
   FolderOpen as FolderOpenBase,
   FolderPlus as FolderPlusBase,
+  FolderTree as FolderTreeBase,
   Gauge as GaugeBase,
   GitBranch as GitBranchBase,
   GitBranchPlus as GitBranchPlusBase,
   GitCommitHorizontal as GitCommitHorizontalBase,
+  GitCompare as GitCompareBase,
+  GitMerge as GitMergeBase,
   Globe as GlobeBase,
   GripVertical as GripVerticalBase,
   Hand as HandBase,
   HardDrive as HardDriveBase,
+  History as HistoryBase,
   Home as HomeBase,
   ImageIcon as ImageIconBase,
   ImageOff as ImageOffBase,
@@ -65,6 +72,7 @@ import {
   List as ListBase,
   ListChecks as ListChecksBase,
   ListFilter as ListFilterBase,
+  ListOrdered as ListOrderedBase,
   ListTodo as ListTodoBase,
   ListTree as ListTreeBase,
   Loader2 as Loader2Base,
@@ -92,7 +100,10 @@ import {
   Plus as PlusBase,
   Power as PowerBase,
   RefreshCw as RefreshCwBase,
+  RotateCcw as RotateCcwBase,
   RotateCw as RotateCwBase,
+  Rows2 as Rows2Base,
+  ScanText as ScanTextBase,
   Search as SearchBase,
   Send as SendBase,
   Server as ServerBase,
@@ -108,6 +119,7 @@ import {
   Star as StarBase,
   Store as StoreBase,
   Sun as SunBase,
+  Tag as TagBase,
   Terminal as TerminalBase,
   Timer as TimerBase,
   Trash2 as Trash2Base,
@@ -116,6 +128,7 @@ import {
   User as UserBase,
   Users as UsersBase,
   UsersRound as UsersRoundBase,
+  WrapText as WrapTextBase,
   Wrench as WrenchBase,
   X as XBase,
   Zap as ZapBase,
@@ -149,6 +162,7 @@ export const ArrowUp = themed('arrow-up', ArrowUpBase)
 export const ArrowUpCircle = themed('circle-arrow-up', ArrowUpCircleBase)
 export const BookOpen = themed('book-open', BookOpenBase)
 export const Bot = themed('bot', BotBase)
+export const Boxes = themed('boxes', BoxesBase)
 export const Brain = themed('brain', BrainBase)
 export const Building2 = themed('building-complex', Building2Base)
 export const Check = themed('check', CheckBase)
@@ -162,8 +176,10 @@ export const CircleCheck = themed('circle-check', CircleCheckBase)
 export const CircleDot = themed('circle-dot', CircleDotBase)
 export const Clipboard = themed('clipboard', ClipboardBase)
 export const Clock = themed('clock', ClockBase)
+export const Cloud = themed('cloud', CloudBase)
 export const CloudDownload = themed('cloud-download', CloudDownloadBase)
 export const Code2 = themed('code-xml', Code2Base)
+export const Columns2 = themed('columns-2', Columns2Base)
 export const Container = themed('container', ContainerBase)
 export const Copy = themed('copy', CopyBase)
 export const Download = themed('download', DownloadBase)
@@ -180,14 +196,18 @@ export const Folder = themed('folder', FolderBase)
 export const FolderGit2 = themed('folder-git-2', FolderGit2Base)
 export const FolderOpen = themed('folder-open', FolderOpenBase)
 export const FolderPlus = themed('folder-plus', FolderPlusBase)
+export const FolderTree = themed('folder-tree', FolderTreeBase)
 export const Gauge = themed('gauge', GaugeBase)
 export const GitBranch = themed('git-branch', GitBranchBase)
 export const GitBranchPlus = themed('git-branch-plus', GitBranchPlusBase)
 export const GitCommitHorizontal = themed('git-commit-horizontal', GitCommitHorizontalBase)
+export const GitCompare = themed('git-compare', GitCompareBase)
+export const GitMerge = themed('git-merge', GitMergeBase)
 export const Globe = themed('globe', GlobeBase)
 export const GripVertical = themed('grip-vertical', GripVerticalBase)
 export const Hand = themed('hand', HandBase)
 export const HardDrive = themed('hard-drive', HardDriveBase)
+export const History = themed('rotate-ccw-clock', HistoryBase)
 export const Home = themed('house', HomeBase)
 export const ImageIcon = themed('image', ImageIconBase)
 export const ImageOff = themed('image-off', ImageOffBase)
@@ -197,6 +217,7 @@ export const LayoutGrid = themed('layout-grid', LayoutGridBase)
 export const List = themed('list', ListBase)
 export const ListChecks = themed('list-checks', ListChecksBase)
 export const ListFilter = themed('list-filter', ListFilterBase)
+export const ListOrdered = themed('list-ordered', ListOrderedBase)
 export const ListTodo = themed('list-todo', ListTodoBase)
 export const ListTree = themed('list-tree', ListTreeBase)
 export const Loader2 = themed('loader-circle', Loader2Base)
@@ -224,7 +245,10 @@ export const Plug = themed('plug', PlugBase)
 export const Plus = themed('plus', PlusBase)
 export const Power = themed('power', PowerBase)
 export const RefreshCw = themed('refresh-cw', RefreshCwBase)
+export const RotateCcw = themed('rotate-ccw', RotateCcwBase)
 export const RotateCw = themed('rotate-cw', RotateCwBase)
+export const Rows2 = themed('rows-2', Rows2Base)
+export const ScanText = themed('scan-text', ScanTextBase)
 export const Search = themed('search', SearchBase)
 export const Send = themed('send', SendBase)
 export const Server = themed('server', ServerBase)
@@ -240,6 +264,7 @@ export const SquarePen = themed('square-pen', SquarePenBase)
 export const Star = themed('star', StarBase)
 export const Store = themed('store', StoreBase)
 export const Sun = themed('sun', SunBase)
+export const Tag = themed('tag', TagBase)
 export const Terminal = themed('terminal', TerminalBase)
 export const Timer = themed('timer', TimerBase)
 export const Trash2 = themed('trash', Trash2Base)
@@ -248,9 +273,10 @@ export const Undo2 = themed('undo-2', Undo2Base)
 export const User = themed('user', UserBase)
 export const Users = themed('users', UsersBase)
 export const UsersRound = themed('users-round', UsersRoundBase)
+export const WrapText = themed('text-wrap', WrapTextBase)
 export const Wrench = themed('wrench', WrenchBase)
 export const X = themed('x', XBase)
 export const Zap = themed('zap', ZapBase)
 
 /** id всех иконок, которые может заменить тема. */
-export const THEME_ICON_IDS = ["alarm-clock","app-window","archive","archive-arrow-up","arrow-down","arrow-down-to-line","arrow-left","arrow-right","arrow-up","book-open","bot","brain","building-complex","check","chevron-down","chevron-left","chevron-right","chevron-up","chevrons-up-down","circle","circle-arrow-up","circle-check","circle-dot","clipboard","clock","cloud-download","code-xml","container","copy","download","ellipsis","external-link","eye","eye-off","file","file-code-corner","file-image","file-pen","file-question-mark","file-text","folder","folder-git-2","folder-open","folder-plus","gauge","git-branch","git-branch-plus","git-commit-horizontal","globe","grip-vertical","hand","hard-drive","house","image","image-off","key-round","layers","layout-grid","list","list-checks","list-filter","list-todo","list-tree","loader-circle","lock","log-out","maximize-2","menu","message-square","message-square-plus","minimize-2","minus","monitor","moon","network","package","palette","panel-left","panel-right","paperclip","pencil","play","plug","plus","power","refresh-cw","rotate-cw","search","send","server","settings-2","shield-check","shield-exclamation-point","shield-x","shrink","smartphone","sparkles","square","square-pen","star","store","sun","terminal","timer","trash","triangle-exclamation-point","undo-2","user","users","users-round","wrench","x","zap"]
+export const THEME_ICON_IDS = ["alarm-clock","app-window","archive","archive-arrow-up","arrow-down","arrow-down-to-line","arrow-left","arrow-right","arrow-up","book-open","bot","boxes","brain","building-complex","check","chevron-down","chevron-left","chevron-right","chevron-up","chevrons-up-down","circle","circle-arrow-up","circle-check","circle-dot","clipboard","clock","cloud","cloud-download","code-xml","columns-2","container","copy","download","ellipsis","external-link","eye","eye-off","file","file-code-corner","file-image","file-pen","file-question-mark","file-text","folder","folder-git-2","folder-open","folder-plus","folder-tree","gauge","git-branch","git-branch-plus","git-commit-horizontal","git-compare","git-merge","globe","grip-vertical","hand","hard-drive","house","image","image-off","key-round","layers","layout-grid","list","list-checks","list-filter","list-ordered","list-todo","list-tree","loader-circle","lock","log-out","maximize-2","menu","message-square","message-square-plus","minimize-2","minus","monitor","moon","network","package","palette","panel-left","panel-right","paperclip","pencil","play","plug","plus","power","refresh-cw","rotate-ccw","rotate-ccw-clock","rotate-cw","rows-2","scan-text","search","send","server","settings-2","shield-check","shield-exclamation-point","shield-x","shrink","smartphone","sparkles","square","square-pen","star","store","sun","tag","terminal","text-wrap","timer","trash","triangle-exclamation-point","undo-2","user","users","users-round","wrench","x","zap"]

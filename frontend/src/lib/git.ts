@@ -18,11 +18,26 @@ export type GitRemoteBranch = {
   name: string; remote: string; short: string; hash: string; date: number; subject: string
   local: string | null; tracked: boolean
 }
-export type GitBranches = { current: string | null; local: GitBranch[]; remote: GitRemoteBranch[] }
+export type GitTag = { name: string; oid: string; date: number; subject: string; annotated: boolean }
+export type GitRemote = { name: string; url: string }
+export type GitBranches = {
+  current: string | null; local: (GitBranch & { oid?: string })[]; remote: (GitRemoteBranch & { oid?: string })[]
+  tags?: GitTag[]; remotes?: GitRemote[]; worktrees?: GitWorktree[]; submodules?: GitSubmodule[]
+}
+export type GitWorktree = { path: string; branch: string | null; head: string | null; detached: boolean; locked: boolean; current: boolean; allowed: boolean; bare: boolean }
+export type GitSubmodule = { path: string; abs: string; head: string; state: 'ok' | 'missing' | 'changed' | 'conflict'; allowed: boolean }
 export type GitCommit = {
   hash: string; short: string; author: string; email: string; date: number
-  parents: string[]; refs: string[]; subject: string; unpushed?: boolean
+  parents: string[]; refs: string[]; subject: string; unpushed?: boolean; committer?: string; cdate?: number
 }
+export type GitCommitFile = {
+  path: string; orig: string | null; status: string; added: number; removed: number; binary: boolean; untracked?: boolean
+}
+export type GitCommitInfo = {
+  hash: string; author: string; email: string; date: number; committer: string; committer_email: string; cdate: number
+  parents: string[]; refs: string[]; message: string; files: GitCommitFile[]; total: number; branches: string[]
+}
+export type GitActionResult = { status: GitStatus; output?: string; conflict?: boolean }
 export type GitCommitDetail = Omit<GitCommit, 'short' | 'subject' | 'unpushed'> & { message: string; patch: string; truncated: boolean }
 export type GitRepo = { root: string; name: string; branch: string | null }
 export type GitResult = { status: GitStatus }

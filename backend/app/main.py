@@ -1144,6 +1144,11 @@ class GitStage(GitPath):
 class GitCommit(GitPath):
     message: str
     all: bool = False
+    amend: bool = False
+
+class GitAction(GitPath):
+    action: str
+    args: dict = {}
 
 class GitStash(GitPath):
     action: Literal["push", "pop", "apply", "drop"]
@@ -1163,16 +1168,47 @@ async def git_branches(path: str) -> dict:
     return await asyncio.to_thread(gitops.branches, cfg, path)
 
 @app.get("/api/git/log", dependencies=[Depends(require_auth)])
-async def git_log(path: str, ref: str | None = None, skip: int = 0) -> dict:
-    return await asyncio.to_thread(gitops.log, cfg, path, ref, skip)
+async def git_log(path: str, ref: str | None = None, skip: int = 0, limit: int = 50, all: bool = False,
+                  search: str | None = None, mode: str = "message", file: str | None = None) -> dict:
+    return await asyncio.to_thread(gitops.log, cfg, path, ref, skip, limit, all, search, mode, file)
+
+@app.get("/api/git/commit", dependencies=[Depends(require_auth)])
+async def git_commit_info(path: str, commit: str) -> dict:
+    return await asyncio.to_thread(gitops.commit_info, cfg, path, commit)
+
+@app.get("/api/git/commit-diff", dependencies=[Depends(require_auth)])
+async def git_commit_diff(path: str, commit: str, file: str, orig: str | None = None, untracked: bool = False,
+                          context: int | None = None, ignore_ws: bool = False, base: str | None = None) -> dict:
+    return await asyncio.to_thread(gitops.commit_diff, cfg, path, commit, file, orig, untracked, context, ignore_ws, base)
+
+@app.get("/api/git/compare", dependencies=[Depends(require_auth)])
+async def git_compare(path: str, base: str, commit: str) -> dict:
+    return await asyncio.to_thread(gitops.compare, cfg, path, base, commit)
+
+@app.get("/api/git/blame", dependencies=[Depends(require_auth)])
+async def git_blame(path: str, file: str, rev: str | None = None, ignore_ws: bool = False) -> dict:
+    return await asyncio.to_thread(gitops.blame, cfg, path, file, rev, ignore_ws)
+
+@app.get("/api/git/rebase-plan", dependencies=[Depends(require_auth)])
+async def git_rebase_plan(path: str, base: str | None = None) -> dict:
+    return await asyncio.to_thread(gitops.rebase_plan, cfg, path, base)
+
+@app.get("/api/git/head-message", dependencies=[Depends(require_auth)])
+async def git_head_message(path: str) -> dict:
+    return await asyncio.to_thread(gitops.head_message, cfg, path)
+
+@app.post("/api/git/action", dependencies=[Depends(require_auth)])
+async def git_action(body: GitAction) -> dict:
+    return await asyncio.to_thread(gitops.action, cfg, body.path, body.action, body.args)
 
 @app.get("/api/git/show", dependencies=[Depends(require_auth)])
 async def git_show(path: str, commit: str) -> dict:
     return await asyncio.to_thread(gitops.show, cfg, path, commit)
 
 @app.get("/api/git/diff", dependencies=[Depends(require_auth)])
-async def git_diff(path: str, file: str, orig: str | None = None, untracked: bool = False) -> dict:
-    return await asyncio.to_thread(gitops.diff, cfg, path, file, orig, untracked)
+async def git_diff(path: str, file: str, orig: str | None = None, untracked: bool = False, mode: str | None = None,
+                   context: int | None = None, ignore_ws: bool = False) -> dict:
+    return await asyncio.to_thread(gitops.diff, cfg, path, file, orig, untracked, mode, context, ignore_ws)
 
 @app.post("/api/git/checkout", dependencies=[Depends(require_auth)])
 async def git_checkout(body: GitCheckout) -> dict:
@@ -1192,7 +1228,7 @@ async def git_stage(body: GitStage) -> dict:
 
 @app.post("/api/git/commit", dependencies=[Depends(require_auth)])
 async def git_commit(body: GitCommit) -> dict:
-    return await asyncio.to_thread(gitops.commit, cfg, body.path, body.message, body.all)
+    return await asyncio.to_thread(gitops.commit, cfg, body.path, body.message, body.all, body.amend)
 
 @app.post("/api/git/stash", dependencies=[Depends(require_auth)])
 async def git_stash(body: GitStash) -> dict:

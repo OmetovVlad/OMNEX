@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import threading
 from contextlib import contextmanager
@@ -23,7 +24,9 @@ COMMIT_TIMEOUT = 180  # хуки pre-commit бывают долгими
 NETWORK_TIMEOUT = 180
 FILE_LIMIT = 2000
 PATCH_LIMIT = 512 * 1024
-LOG_LIMIT = 100
+LOG_LIMIT = 500
+COMMIT_FILES_LIMIT = 3000
+STASH_REF = re.compile(r'^stash@\{(\d{1,5})\}$')
 HASH = re.compile(r'^[0-9a-fA-F]{4,64}$')
 
 _locks: dict[str, threading.Lock] = {}
@@ -69,11 +72,12 @@ def _command(args) -> list[str]:
     return ['git', '-c', 'core.quotepath=false', '-c', 'color.ui=never', *args]
 
 
-def _run(root: Path, args, *, timeout: float = LOCAL_TIMEOUT, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+def _run(root: Path, args, *, timeout: float = LOCAL_TIMEOUT, stdin: bytes | None = None,
+         env: dict | None = None) -> subprocess.CompletedProcess:
     io = {'input': stdin} if stdin is not None else {'stdin': subprocess.DEVNULL}
     try:
         return subprocess.run(_command(args), cwd=root, capture_output=True, timeout=timeout,
-                              env=_env(), creationflags=NO_WINDOW, **io)
+                              env={**_env(), **(env or {})}, creationflags=NO_WINDOW, **io)
     except FileNotFoundError:
         raise HTTPException(500, 'Git не найден на ПК') from None
     except subprocess.TimeoutExpired:
@@ -350,7 +354,7 @@ def branches(cfg, value: str) -> dict:
     root = repo_root(cfg, value)
     remotes = sorted(_remotes(root), key=len, reverse=True)
     fmt = ('%(refname)%00%(objectname:short)%00%(upstream:short)%00%(upstream:track,nobracket)'
-           '%00%(committerdate:unix)%00%(HEAD)%00%(subject)')
+           '%00%(committerdate:unix)%00%(HEAD)%00%(subject)%00%(objectname)')
     out = _git(root, 'for-each-ref', f'--format={fmt}', '--sort=-committerdate', 'refs/heads', 'refs/remotes')
     local, remote = [], []
     for line in out.splitlines():
@@ -358,7 +362,7 @@ def branches(cfg, value: str) -> dict:
         if len(parts) < 7:
             continue
         ref, short, upstream, track, stamp, head, subject = parts[:7]
-        entry = {'hash': short, 'date': int(stamp or 0), 'subject': subject}
+        entry = {'hash': short, 'oid': parts[7] if len(parts) > 7 else short, 'date': int(stamp or 0), 'subject': subject}
         if ref.startswith('refs/heads/'):
             ahead = re.search(r'ahead (\d+)', track)
             behind = re.search(r'behind (\d+)', track)
@@ -375,32 +379,133 @@ def branches(cfg, value: str) -> dict:
         b['local'] = b['short'] if b['short'] in names else None
         b['tracked'] = b['name'] in tracked
     current = next((b['name'] for b in local if b['current']), None)
-    return {'current': current, 'local': local, 'remote': remote}
+    tags = []
+    tag_fmt = '%(refname:short)%00%(objectname)%00%(*objectname)%00%(creatordate:unix)%00%(subject)%00%(objecttype)'
+    for line in _git(root, 'for-each-ref', f'--format={tag_fmt}', '--sort=-creatordate', 'refs/tags').splitlines():
+        parts = line.split('\0')
+        if len(parts) >= 6:
+            name, oid, target, stamp, subject, kind = parts[:6]
+            tags.append({'name': name, 'oid': target or oid, 'date': int(stamp or 0),
+                         'subject': subject if kind == 'tag' else '', 'annotated': kind == 'tag'})
+    urls: dict[str, str] = {}
+    for line in _git(root, 'remote', '-v').splitlines():
+        name, _, rest = line.partition('\t')
+        if rest.endswith('(fetch)'):
+            urls[name] = _redact(rest[:-7].strip())
+    return {'current': current, 'local': local, 'remote': remote, 'tags': tags,
+            'remotes': [{'name': r, 'url': urls.get(r, '')} for r in sorted(remotes)],
+            'worktrees': _worktrees(cfg, root), 'submodules': _submodules(cfg, root)}
 
 
-def log(cfg, value: str, ref: str | None = None, skip: int = 0, limit: int = 50) -> dict:
+def _worktrees(cfg, root: Path) -> list[dict]:
+    """Рабочие копии репозитория (git worktree): путь, ветка, можно ли открыть."""
+    result, entry = [], None
+    for line in _git(root, 'worktree', 'list', '--porcelain').splitlines() + ['']:
+        if line.startswith('worktree '):
+            path = Path(line[9:]).resolve()
+            entry = {'path': str(path), 'branch': None, 'head': None, 'detached': False, 'locked': False,
+                     'current': os.path.normcase(str(path)) == os.path.normcase(str(root)),
+                     'allowed': cfg.path_allowed(str(path)), 'bare': False}
+        elif entry is None:
+            continue
+        elif line.startswith('HEAD '):
+            entry['head'] = line[5:]
+        elif line.startswith('branch '):
+            entry['branch'] = line[7:].removeprefix('refs/heads/')
+        elif line == 'detached':
+            entry['detached'] = True
+        elif line == 'bare':
+            entry['bare'] = True
+        elif line.startswith('locked'):
+            entry['locked'] = True
+        elif not line:
+            result.append(entry)
+            entry = None
+    return result
+
+
+def _submodules(cfg, root: Path) -> list[dict]:
+    """Подмодули верхнего уровня: путь, коммит и состояние (не загружен, сдвинут, конфликт)."""
+    if not (root / '.gitmodules').is_file():
+        return []
+    proc = _run(root, ['submodule', 'status'])
+    if proc.returncode:
+        return []
+    states = {'-': 'missing', '+': 'changed', 'U': 'conflict'}
+    result = []
+    for line in _text(proc.stdout).splitlines():
+        if len(line) < 42:
+            continue
+        rest = line[1:].split(' ', 1)
+        path = rest[1].rsplit(' (', 1)[0].strip() if len(rest) > 1 else ''
+        full = (root / path).resolve()
+        result.append({'path': path, 'abs': str(full), 'head': rest[0], 'state': states.get(line[0], 'ok'),
+                       'allowed': cfg.path_allowed(str(full))})
+    return result
+
+
+def _redact(url: str) -> str:
+    """Пароль или токен в адресе remote не показываем."""
+    return re.sub(r'(://)[^/@]+@', r'\1***@', url)
+
+
+SEARCH_MODES = ('message', 'author', 'content', 'hash')
+LOG_FORMAT = '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%D%x1f%s%x1f%cn%x1f%ct%x1e'
+
+
+def _parse_log(out: str) -> list[dict]:
+    commits = []
+    for record in out.split('\x1e'):
+        parts = record.strip('\n').split('\x1f')
+        if len(parts) < 10:
+            continue
+        full, short, author, email, stamp, parents, refs, subject, committer, cstamp = parts[:10]
+        commits.append({'hash': full, 'short': short, 'author': author, 'email': email, 'date': int(stamp or 0),
+                        'committer': committer, 'cdate': int(cstamp or 0),
+                        'parents': parents.split(), 'refs': [r for r in refs.split(', ') if r], 'subject': subject})
+    return commits
+
+
+def log(cfg, value: str, ref: str | None = None, skip: int = 0, limit: int = 50, all_refs: bool = False,
+        search: str | None = None, mode: str = 'message', file: str | None = None) -> dict:
+    """История: одна ветка или весь граф (все ветки, remotes и теги), с поиском и фильтром по файлу."""
     root = repo_root(cfg, value)
     limit = max(1, min(LOG_LIMIT, limit))
     if not _has_head(root):
         return {'commits': [], 'more': False}
-    args = ['log', f'-n{limit + 1}', f'--skip={max(0, skip)}', '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%P%x1f%D%x1f%s%x1e']
-    if ref:
+    search = (search or '').strip()[:200]
+    if mode not in SEARCH_MODES:
+        raise HTTPException(400, 'Неизвестный режим поиска')
+    if search and mode == 'hash':
+        if not HASH.match(search):
+            return {'commits': [], 'more': False}
+        proc = _run(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', search + '^{commit}'])
+        if proc.returncode or skip:
+            return {'commits': [], 'more': False}
+        out = _git(root, 'log', '-n1', LOG_FORMAT, _text(proc.stdout).strip(), '--')
+        return {'commits': _parse_log(out), 'more': False}
+    args = ['log', f'-n{limit + 1}', f'--skip={max(0, skip)}', LOG_FORMAT]
+    if all_refs:
+        args += ['--date-order', '--branches', '--remotes', '--tags', 'HEAD']
+    if search and mode == 'message':
+        args += ['--regexp-ignore-case', '--fixed-strings', f'--grep={search}']
+    elif search and mode == 'author':
+        args += ['--regexp-ignore-case', '--fixed-strings', f'--author={search}']
+    elif search and mode == 'content':
+        args += [f'-S{search}']
+    paths = _rel_files(root, [file]) if file else []
+    if paths:
+        args.append('--follow')
+    if ref and not all_refs:
         args += ['--end-of-options', _revision(root, ref)]
-    out = _git(root, *args, '--')
-    commits = []
-    for record in out.split('\x1e'):
-        parts = record.strip('\n').split('\x1f')
-        if len(parts) < 8:
-            continue
-        full, short, author, email, stamp, parents, refs, subject = parts[:8]
-        commits.append({'hash': full, 'short': short, 'author': author, 'email': email, 'date': int(stamp or 0),
-                        'parents': parents.split(), 'refs': [r for r in refs.split(', ') if r], 'subject': subject})
+    out = _git(root, *args, '--', *paths, timeout=NETWORK_TIMEOUT if search and mode == 'content' else LOCAL_TIMEOUT)
+    commits = _parse_log(out)
     more = len(commits) > limit
     commits = commits[:limit]
     # Коммиты, которых нет ни в одной удалённой ветке, ещё не отправлены
     if commits and _remotes(root):
-        tip = _revision(root, ref) if ref else 'HEAD'  # проверенная ревизия не начинается с «-»
-        unpushed = set(_git(root, 'rev-list', '-n500', tip, '--not', '--remotes', '--').split())
+        tip = _revision(root, ref) if ref and not all_refs else 'HEAD'  # проверенная ревизия не начинается с «-»
+        unpushed = set(_git(root, 'rev-list', '-n2000', tip, '--not', '--remotes', '--').split())
         for c in commits:
             c['unpushed'] = c['hash'] in unpushed
     return {'commits': commits, 'more': more}
@@ -418,18 +523,226 @@ def show(cfg, value: str, commit: str) -> dict:
             'refs': [r for r in refs.split(', ') if r], 'message': body.strip(), 'patch': patch, 'truncated': truncated}
 
 
-def diff(cfg, value: str, file: str, orig: str | None = None, untracked: bool = False) -> dict:
-    """Изменения файла относительно последнего коммита: и подготовленные, и нет."""
+def _diff_options(context: int | None, ignore_ws: bool) -> list[str]:
+    opts = [f'-U{max(0, min(int(context), 1000))}'] if context is not None else []
+    return opts + (['--ignore-all-space'] if ignore_ws else [])
+
+
+def _empty_tree(root: Path) -> str:
+    return _git(root, 'hash-object', '-t', 'tree', '--stdin', stdin=b'').strip()
+
+
+def diff(cfg, value: str, file: str, orig: str | None = None, untracked: bool = False, mode: str | None = None,
+         context: int | None = None, ignore_ws: bool = False) -> dict:
+    """Изменения файла: относительно последнего коммита (по умолчанию), только подготовленные (staged)
+    или только неподготовленные (unstaged) — для подготовки к коммиту по частям."""
     root = repo_root(cfg, value)
     files = _rel_files(root, [file] + ([orig] if orig else []))
+    opts = _diff_options(context, ignore_ws)
     if untracked:
         if file.endswith(('/', '\\')):
             return {'patch': '', 'truncated': False, 'directory': True}
-        patch, truncated = _limited(root, ['diff', '--no-index', '--', '/dev/null', files[0]])
+        patch, truncated = _limited(root, ['diff', *opts, '--no-index', '--', '/dev/null', files[0]])
+    elif mode == 'unstaged':
+        patch, truncated = _limited(root, ['--literal-pathspecs', 'diff', *opts, '--', files[0]])
     else:
-        base = 'HEAD' if _has_head(root) else _git(root, 'hash-object', '-t', 'tree', '--stdin', stdin=b'').strip()
-        patch, truncated = _limited(root, ['--literal-pathspecs', 'diff', '-M', base, '--', *reversed(files)])
+        base = 'HEAD' if _has_head(root) else _empty_tree(root)
+        cached = ['--cached'] if mode == 'staged' else []
+        patch, truncated = _limited(root, ['--literal-pathspecs', 'diff', *cached, *opts, '-M', base, '--', *reversed(files)])
     return {'patch': patch, 'truncated': truncated, 'directory': False}
+
+
+def _commit_ref(root: Path, value: str) -> str:
+    """Полный хеш коммита по хешу или записи stash@{N}."""
+    value = (value or '').strip()
+    if not (HASH.match(value) or STASH_REF.match(value)):
+        raise HTTPException(404, 'Коммит не найден')
+    proc = _run(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', value + '^{commit}'])
+    if proc.returncode:
+        raise HTTPException(404, 'Коммит не найден')
+    return _text(proc.stdout).strip()
+
+
+def _parents(root: Path, oid: str) -> list[str]:
+    return _git(root, 'rev-list', '--parents', '-n1', oid, '--').split()[1:]
+
+
+def _changes(root: Path, base: str, target: str) -> list[dict]:
+    """Файлы между двумя ревизиями: состояние, прежний путь и число строк."""
+    names = _git(root, 'diff', '--name-status', '-z', '-M', base, target, '--').split('\0')
+    stats = _git(root, 'diff', '--numstat', '-z', '-M', base, target, '--').split('\0')
+    files, i = [], 0
+    while i + 1 < len(names) and names[i]:
+        code = names[i]
+        if code[:1] in 'RC' and i + 2 < len(names):
+            files.append({'status': code[0], 'orig': names[i + 1], 'path': names[i + 2]})
+            i += 3
+        else:
+            files.append({'status': code[:1], 'orig': None, 'path': names[i + 1]})
+            i += 2
+    counts, j = [], 0
+    while j < len(stats) and stats[j]:
+        added, _, rest = stats[j].partition('\t')
+        removed, _, path = rest.partition('\t')
+        counts.append((added, removed))
+        j += 1 if path else 3  # у переименования оба пути идут отдельными записями
+    for entry, (added, removed) in zip(files, counts):
+        entry['binary'] = added == '-'
+        entry['added'] = int(added) if added.isdigit() else 0
+        entry['removed'] = int(removed) if removed.isdigit() else 0
+    return files
+
+
+def commit_info(cfg, value: str, commit: str) -> dict:
+    """Шапка коммита (или stash) и список изменённых файлов — без самих изменений."""
+    root = repo_root(cfg, value)
+    oid = _commit_ref(root, commit)
+    stash_entry = bool(STASH_REF.match(commit.strip()))
+    head = _git(root, 'show', '-s', '--format=%H%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%P%x1f%D%x1f%B', oid, '--')
+    full, author, email, stamp, committer, cemail, cstamp, parents, refs, body = (head.split('\x1f', 9) + [''] * 10)[:10]
+    parent_list = parents.split()
+    files = _changes(root, parent_list[0] if parent_list else _empty_tree(root), oid)
+    if stash_entry and len(parent_list) > 2:
+        # Новые (неотслеживаемые) файлы stash лежат в третьем родителе
+        for name in _git(root, 'ls-tree', '-r', '--name-only', '-z', parent_list[2]).split('\0'):
+            if name:
+                files.append({'status': 'A', 'orig': None, 'path': name, 'binary': False, 'added': 0, 'removed': 0,
+                              'untracked': True})
+    contains = [] if stash_entry else [
+        line.strip() for line in _git(root, 'branch', '-a', '--format=%(refname:short)', '--contains', oid).splitlines()
+        if line.strip() and not line.strip().endswith('/HEAD')][:30]
+    return {'hash': full, 'author': author, 'email': email, 'date': int(stamp or 0), 'committer': committer,
+            'committer_email': cemail, 'cdate': int(cstamp or 0), 'parents': parent_list,
+            'refs': [r for r in refs.split(', ') if r], 'message': body.strip(),
+            'files': files[:COMMIT_FILES_LIMIT], 'total': len(files), 'branches': contains}
+
+
+def compare(cfg, value: str, base: str, commit: str) -> dict:
+    """Файлы, которые отличаются между двумя коммитами (от base к commit)."""
+    root = repo_root(cfg, value)
+    old, new = _commit_ref(root, base), _commit_ref(root, commit)
+    files = _changes(root, old, new)
+    ahead = int(_git(root, 'rev-list', '--count', f'{old}..{new}', '--').strip() or 0)
+    behind = int(_git(root, 'rev-list', '--count', f'{new}..{old}', '--').strip() or 0)
+    return {'base': old, 'commit': new, 'files': files[:COMMIT_FILES_LIMIT], 'total': len(files),
+            'ahead': ahead, 'behind': behind}
+
+
+def commit_diff(cfg, value: str, commit: str, file: str, orig: str | None = None, untracked: bool = False,
+                context: int | None = None, ignore_ws: bool = False, base: str | None = None) -> dict:
+    """Изменения одного файла в коммите относительно первого родителя (или относительно base при сравнении)."""
+    root = repo_root(cfg, value)
+    oid = _commit_ref(root, commit)
+    files = _rel_files(root, [file] + ([orig] if orig else []))
+    parents = _parents(root, oid)
+    if base:
+        base, target = _commit_ref(root, base), oid
+    elif untracked:
+        if len(parents) < 3:
+            raise HTTPException(404, 'В этом stash нет новых файлов')
+        base, target = _empty_tree(root), parents[2]
+    else:
+        base, target = (parents[0] if parents else _empty_tree(root)), oid
+    patch, truncated = _limited(root, ['--literal-pathspecs', 'diff', *_diff_options(context, ignore_ws), '-M',
+                                       base, target, '--', *reversed(files)])
+    return {'patch': patch, 'truncated': truncated}
+
+
+def head_message(cfg, value: str) -> dict:
+    """Сообщение последнего коммита — чтобы исправить его (amend)."""
+    root = repo_root(cfg, value)
+    return {'message': _git(root, 'log', '-1', '--format=%B').strip() if _has_head(root) else ''}
+
+
+BLAME_LIMIT = 16 * 1024 * 1024
+BLAME_LINES = 30000
+ZERO = re.compile(r'^0+$')
+
+
+def blame(cfg, value: str, file: str, rev: str | None = None, ignore_ws: bool = False) -> dict:
+    """Кто и в каком коммите последним менял каждую строку файла (в рабочей копии или в ревизии)."""
+    root = repo_root(cfg, value)
+    rel = _rel_files(root, [file])[0]
+    args = ['--literal-pathspecs', 'blame', '--porcelain', *(['-w'] if ignore_ws else [])]
+    if rev:
+        args.append(_commit_ref(root, rev))
+    out, truncated = _limited(root, [*args, '--', rel], BLAME_LIMIT)
+    if not out and not truncated:
+        proc = _run(root, [*args, '--', rel])
+        if proc.returncode:
+            raise HTTPException(409, _explain(_failure(proc)))
+    commits: dict[str, dict] = {}
+    lines: list[dict] = []
+    current = None
+    for raw in out.split('\n'):
+        if raw.startswith('\t'):
+            if current:
+                lines.append({'hash': current, 'text': raw[1:]})
+                if len(lines) >= BLAME_LINES:
+                    truncated = True
+                    break
+            continue
+        head = raw.split(' ')
+        if len(head) >= 3 and HASH.match(head[0]) and len(head[0]) >= 40:
+            current = head[0]
+            commits.setdefault(current, {'author': '', 'email': '', 'time': 0, 'summary': '', 'uncommitted': bool(ZERO.match(current))})
+            continue
+        if current is None:
+            continue
+        key, _, rest = raw.partition(' ')
+        info = commits[current]
+        if key == 'author':
+            info['author'] = rest
+        elif key == 'author-mail':
+            info['email'] = rest.strip('<>')
+        elif key == 'author-time':
+            info['time'] = int(rest or 0)
+        elif key == 'summary':
+            info['summary'] = rest
+    if truncated and lines and out and not out.endswith('\n'):
+        lines.pop()  # последняя строка могла оборваться
+    return {'file': rel, 'rev': rev, 'commits': commits, 'lines': lines, 'truncated': truncated}
+
+
+REBASE_LIMIT = 300
+REBASE_ACTIONS = ('pick', 'reword', 'squash', 'fixup', 'drop')
+
+
+def _rebase_range(root: Path, base: str | None) -> tuple[str | None, list[str]]:
+    """Коммиты от base (не включая) до HEAD, старые первыми. base=None — от самого первого коммита."""
+    if not _has_head(root):
+        raise HTTPException(409, 'В репозитории ещё нет коммитов')
+    oid = _commit_ref(root, base) if base else None
+    if oid and not _ok(root, 'merge-base', '--is-ancestor', oid, 'HEAD'):
+        raise HTTPException(409, 'Выбранный коммит не входит в историю текущей ветки')
+    spec = [f'{oid}..HEAD'] if oid else ['HEAD']
+    if _git(root, 'rev-list', '-n1', '--merges', *spec, '--').strip():
+        raise HTTPException(409, 'В диапазоне есть коммиты слияния — интерактивный rebase их не сохранит. Выберите коммит после последнего слияния.')
+    hashes = _git(root, 'rev-list', '--reverse', '--topo-order', *spec, '--').split()
+    if not hashes:
+        raise HTTPException(409, 'После выбранного коммита в ветке ничего нет')
+    if len(hashes) > REBASE_LIMIT:
+        raise HTTPException(409, f'Слишком много коммитов для интерактивного rebase: {len(hashes)} (не больше {REBASE_LIMIT})')
+    return oid, hashes
+
+
+def rebase_plan(cfg, value: str, base: str | None = None) -> dict:
+    """Коммиты для интерактивного rebase с сообщениями; отмечены уже отправленные на сервер."""
+    root = repo_root(cfg, value)
+    oid, hashes = _rebase_range(root, base)
+    out = _git(root, 'show', '-s', '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%B%x1e', *hashes, '--')
+    found = {}
+    for record in out.split('\x1e'):
+        parts = record.strip('\n').split('\x1f')
+        if len(parts) >= 6:
+            found[parts[0]] = {'hash': parts[0], 'short': parts[1], 'author': parts[2], 'email': parts[3],
+                               'date': int(parts[4] or 0), 'message': parts[5].strip()}
+    pushed = set()
+    if _remotes(root):
+        local = set(_git(root, 'rev-list', *([f'{oid}..HEAD'] if oid else ['HEAD']), '--not', '--remotes', '--').split())
+        pushed = {h for h in hashes if h not in local}
+    commits = [{**found[h], 'pushed': h in pushed} for h in hashes if h in found]
+    return {'base': oid, 'branch': _current_branch(root), 'commits': commits}
 
 
 # ---------- изменения ----------
@@ -509,7 +822,7 @@ def stage(cfg, value: str, files: list[str], add: bool) -> dict:
         return {'status': _status(root, git_dir)}
 
 
-def commit(cfg, value: str, message: str, all_changes: bool = False) -> dict:
+def commit(cfg, value: str, message: str, all_changes: bool = False, amend: bool = False) -> dict:
     root, git_dir = _repo(cfg, value)
     text = (message or '').replace('\r\n', '\n').strip()
     if not text:
@@ -517,9 +830,12 @@ def commit(cfg, value: str, message: str, all_changes: bool = False) -> dict:
     if len(text) > 20000:
         raise HTTPException(400, 'Сообщение коммита слишком длинное')
     with _exclusive(root):
+        if amend and not _has_head(root):
+            raise HTTPException(409, 'Исправлять нечего: в репозитории ещё нет коммитов')
         if all_changes:
             _git(root, 'add', '-A')
-        _git(root, 'commit', '-F', '-', stdin=(text + '\n').encode('utf-8'), timeout=COMMIT_TIMEOUT)
+        _git(root, 'commit', *(['--amend'] if amend else []), '-F', '-', stdin=(text + '\n').encode('utf-8'),
+             timeout=COMMIT_TIMEOUT)
         short = _git(root, 'rev-parse', '--short', 'HEAD').strip()
         return {'status': _status(root, git_dir), 'commit': short}
 
@@ -545,3 +861,472 @@ def stash(cfg, value: str, action: str, index: int = 0, message: str = '') -> di
         else:
             raise HTTPException(400, 'Неизвестное действие')
         return {'status': _status(root, git_dir)}
+
+
+# ---------- операции полноценного клиента ----------
+
+PATCH_INPUT_LIMIT = 8 * 1024 * 1024
+
+
+def _tag_name(root: Path, name) -> str:
+    name = name.strip() if isinstance(name, str) else ''
+    if not name or name.startswith('-') or len(name) > 250 or not _ok(root, 'check-ref-format', f'refs/tags/{name}'):
+        raise HTTPException(400, f'Недопустимое имя тега: {name or "пусто"}')
+    return name
+
+
+def _remote_name(root: Path, name) -> str:
+    remotes = _remotes(root)
+    if not remotes:
+        raise HTTPException(409, 'У репозитория нет удалённого репозитория (remote)')
+    if not name:
+        return 'origin' if 'origin' in remotes else remotes[0]
+    if name not in remotes:
+        raise HTTPException(400, f'Нет такого remote: {name}')
+    return name
+
+
+def _local_branch(root: Path, name) -> str:
+    name = _branch_name(root, name if isinstance(name, str) else '')
+    if not _ok(root, 'show-ref', '--verify', '--quiet', f'refs/heads/{name}'):
+        raise HTTPException(404, f'Ветка не найдена: {name}')
+    return name
+
+
+def _remote_branch(root: Path, value) -> tuple[str, str]:
+    """origin/feature/x → ('origin', 'feature/x'), только для существующих удалённых веток."""
+    value = value.strip() if isinstance(value, str) else ''
+    if not value or value.startswith('-') or not _ok(root, 'show-ref', '--verify', '--quiet', f'refs/remotes/{value}'):
+        raise HTTPException(400, f'Удалённая ветка не найдена: {value or "пусто"}')
+    owner = next((r for r in sorted(_remotes(root), key=len, reverse=True) if value.startswith(r + '/')), None)
+    if not owner:
+        raise HTTPException(400, f'Удалённая ветка не найдена: {value}')
+    return owner, value[len(owner) + 1:]
+
+
+def _upstream(root: Path, branch: str) -> tuple[str, str] | None:
+    """Remote и ветка на нём, с которой связана локальная ветка."""
+    out = _git(root, 'for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', f'refs/heads/{branch}').strip()
+    remote, _, ref = out.partition('\0')
+    return (remote, ref) if remote and ref else None
+
+
+def _current_branch(root: Path) -> str | None:
+    proc = _run(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+    return (_text(proc.stdout).strip() or None) if proc.returncode == 0 else None
+
+
+def _flag(args: dict, key: str) -> bool:
+    return args.get(key) is True
+
+
+def _attempt(root: Path, git_dir: Path, args: list[str], *, timeout: float = LOCAL_TIMEOUT) -> dict:
+    """Операция, которая может остановиться на конфликте: это не ошибка, а новое состояние репозитория."""
+    before = _operation(git_dir)
+    proc = _run(root, args, timeout=timeout)
+    if proc.returncode:
+        status = _status(root, git_dir)
+        if any(f['conflict'] for f in status['files']) or (status['operation'] and not before):
+            return {'status': status, 'conflict': True, 'output': _failure(proc)}
+        raise HTTPException(409, _explain(_failure(proc)))
+    output = (_text(proc.stdout) + '\n' + _text(proc.stderr)).strip()
+    return {'status': _status(root, git_dir), 'output': output[-2000:]}
+
+
+def _done(root: Path, git_dir: Path, output: str = '') -> dict:
+    return {'status': _status(root, git_dir), 'output': output.strip()[-2000:]}
+
+
+def _fetch(root, git_dir, a):
+    if a.get('remote'):
+        out = _git(root, 'fetch', '--prune', '--tags', _remote_name(root, a.get('remote')), timeout=NETWORK_TIMEOUT)
+    else:
+        _remote_name(root, None)
+        out = _git(root, 'fetch', '--all', '--prune', '--tags', timeout=NETWORK_TIMEOUT)
+    return _done(root, git_dir, out)
+
+
+def _pull(root, git_dir, a):
+    flags = {'ff-only': ['--ff-only'], 'merge': ['--no-rebase', '--no-edit'], 'rebase': ['--rebase']}.get(a.get('mode') or 'ff-only')
+    if flags is None:
+        raise HTTPException(400, 'Неизвестный режим pull')
+    branch = _current_branch(root)
+    if not branch or not _upstream(root, branch):
+        raise HTTPException(409, 'У текущей ветки нет связанной удалённой ветки')
+    extra = ['--autostash'] if _flag(a, 'autostash') else []
+    return _attempt(root, git_dir, ['pull', *flags, *extra], timeout=NETWORK_TIMEOUT)
+
+
+def _push(root, git_dir, a):
+    branch = _local_branch(root, a['branch']) if a.get('branch') else _current_branch(root)
+    if not branch:
+        raise HTTPException(409, 'HEAD не на ветке — отправлять нечего')
+    flags = (['--force-with-lease'] if _flag(a, 'force') else []) + (['--follow-tags'] if _flag(a, 'tags') else [])
+    upstream = _upstream(root, branch)
+    if upstream and not a.get('remote'):
+        remote, ref = upstream
+        out = _git(root, 'push', *flags, remote, f'refs/heads/{branch}:{ref}', timeout=NETWORK_TIMEOUT)
+    else:
+        remote = _remote_name(root, a.get('remote'))
+        out = _git(root, 'push', *flags, '-u', remote, f'refs/heads/{branch}:refs/heads/{branch}', timeout=NETWORK_TIMEOUT)
+    return _done(root, git_dir, out)
+
+
+def _branch_create(root, git_dir, a):
+    name = _branch_name(root, a.get('name') if isinstance(a.get('name'), str) else '')
+    start = [_revision(root, a['start'])] if a.get('start') else []
+    if _flag(a, 'checkout'):
+        _git(root, 'switch', '-c', name, *start)
+    else:
+        _git(root, 'branch', name, *start)
+    return _done(root, git_dir)
+
+
+def _branch_rename(root, git_dir, a):
+    old = _local_branch(root, a.get('branch'))
+    _git(root, 'branch', '-m', old, _branch_name(root, a.get('name') if isinstance(a.get('name'), str) else ''))
+    return _done(root, git_dir)
+
+
+def _branch_delete_remote(root, git_dir, a):
+    remote, name = _remote_branch(root, a.get('ref'))
+    out = _git(root, 'push', remote, '--delete', f'refs/heads/{name}', timeout=NETWORK_TIMEOUT)
+    return _done(root, git_dir, out)
+
+
+def _branch_upstream(root, git_dir, a):
+    branch = _local_branch(root, a.get('branch'))
+    if a.get('upstream'):
+        remote, name = _remote_branch(root, a.get('upstream'))
+        _git(root, 'branch', f'--set-upstream-to={remote}/{name}', branch)
+    else:
+        _git(root, 'branch', '--unset-upstream', branch)
+    return _done(root, git_dir)
+
+
+def _branch_ff(root, git_dir, a):
+    """Перемотать ветку (не текущую) до её удалённой — без переключения."""
+    branch = _local_branch(root, a.get('branch'))
+    if branch == _current_branch(root):
+        raise HTTPException(409, 'Это текущая ветка — обновите её через Pull')
+    if not _upstream(root, branch):
+        raise HTTPException(409, 'У ветки нет связанной удалённой ветки')
+    tracking = _git(root, 'rev-parse', '--symbolic-full-name', f'{branch}@{{upstream}}').strip()
+    if not tracking.startswith('refs/'):
+        raise HTTPException(409, 'Не удалось определить удалённую ветку')
+    _git(root, 'fetch', '.', f'{tracking}:refs/heads/{branch}')
+    return _done(root, git_dir)
+
+
+def _checkout_detach(root, git_dir, a):
+    _git(root, 'switch', '--detach', _revision(root, a.get('commit')))
+    return _done(root, git_dir)
+
+
+def _merge(root, git_dir, a):
+    target = _revision(root, a.get('ref'))
+    flags = {'ff': [], 'no-ff': ['--no-ff'], 'ff-only': ['--ff-only'], 'squash': ['--squash']}.get(a.get('mode') or 'ff')
+    if flags is None:
+        raise HTTPException(400, 'Неизвестный режим слияния')
+    return _attempt(root, git_dir, ['merge', *flags, '--no-edit', '--end-of-options', target])
+
+
+def _rebase(root, git_dir, a):
+    return _attempt(root, git_dir, ['rebase', '--end-of-options', _revision(root, a.get('onto'))])
+
+
+def _rebase_interactive(root, git_dir, a):
+    """Интерактивный rebase по плану из интерфейса: порядок, pick/reword/squash/fixup/drop, новые сообщения.
+
+    Список git (todo) подставляется вместо редактора; новое сообщение задаётся строкой exec после коммита
+    (или после группы squash/fixup), поэтому переживает остановку на конфликте и «Продолжить».
+    """
+    if _operation(git_dir):
+        raise HTTPException(409, 'Сначала завершите или отмените текущую операцию')
+    oid, hashes = _rebase_range(root, a.get('base') or None)
+    todo = a.get('todo')
+    if not isinstance(todo, list) or not todo:
+        raise HTTPException(400, 'Пустой план rebase')
+    steps = []
+    for item in todo:
+        if not isinstance(item, dict) or item.get('action') not in REBASE_ACTIONS or not isinstance(item.get('hash'), str):
+            raise HTTPException(400, 'Недопустимый шаг плана')
+        message = item.get('message')
+        steps.append({'hash': item['hash'], 'action': item['action'],
+                      'message': message.replace('\r\n', '\n').strip() if isinstance(message, str) else ''})
+    if sorted(s['hash'] for s in steps) != sorted(hashes):
+        raise HTTPException(409, 'Ветка изменилась, пока открыт план. Откройте rebase заново.')
+    kept = [s for s in steps if s['action'] != 'drop']
+    if not kept:
+        raise HTTPException(400, 'Нельзя выбросить все коммиты — для этого есть «Сбросить ветку»')
+    if kept[0]['action'] in ('squash', 'fixup'):
+        raise HTTPException(400, 'Первый коммит не с чем объединить: squash и fixup склеивают с предыдущим')
+    if any(s['action'] == 'reword' and not s['message'] for s in steps):
+        raise HTTPException(400, 'У коммита для reword пустое сообщение')
+
+    work = git_dir / 'webapp-rebase'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+    posix = lambda p: str(p).replace('\\', '/')  # noqa: E731 — пути для sh из Git
+    if "'" in posix(work):
+        raise HTTPException(409, 'Путь к репозиторию содержит апостроф — интерактивный rebase недоступен')
+    lines, pending = [], None
+    for i, step in enumerate(steps):
+        if step['action'] in ('pick', 'reword', 'drop') and pending:
+            lines.append(pending)
+            pending = None
+        lines.append(f"{'pick' if step['action'] == 'reword' else step['action']} {step['hash']}")
+        if step['action'] == 'reword':
+            message_file = work / f'message-{i}.txt'
+            message_file.write_text(step['message'] + '\n', encoding='utf-8', newline='\n')
+            pending = f"exec git commit --amend --quiet --no-verify --allow-empty -F '{posix(message_file)}'"
+    if pending:
+        lines.append(pending)
+    plan = work / 'todo.txt'
+    plan.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+    # Свой stash вместо --autostash: git возвращает изменения без индекса, а подготовленное должно остаться подготовленным
+    stashed = False
+    if _flag(a, 'autostash') and _parse_status(_git(root, 'status', '--porcelain=v2', '-z', '--untracked-files=no'))['files']:
+        _git(root, 'stash', 'push', '-m', 'WebApp: перед интерактивным rebase')
+        stashed = True
+    proc = _run(root, ['rebase', '-i', *([oid] if oid else ['--root'])], timeout=COMMIT_TIMEOUT,
+                env={'GIT_SEQUENCE_EDITOR': 'cp "$WEBAPP_REBASE_TODO"', 'WEBAPP_REBASE_TODO': posix(plan)})
+    status = _status(root, git_dir)
+    note = ''
+    if stashed:
+        if status['operation']:
+            note = 'Незакоммиченные изменения спрятаны в stash «WebApp: перед интерактивным rebase» — верните их после завершения rebase.'
+        else:
+            restore = _run(root, ['stash', 'pop', '--index'])
+            if restore.returncode:
+                restore = _run(root, ['stash', 'pop'])
+            if restore.returncode:
+                note = 'Не удалось вернуть изменения из stash: ' + _failure(restore)
+            status = _status(root, git_dir)
+    if proc.returncode:
+        if any(f['conflict'] for f in status['files']) or status['operation']:
+            return {'status': status, 'conflict': True, 'output': '\n\n'.join(filter(None, [_failure(proc), note]))}
+        raise HTTPException(409, _explain('\n\n'.join(filter(None, [_failure(proc), note]))))
+    if not status['operation']:
+        shutil.rmtree(work, ignore_errors=True)
+    return {'status': status, 'output': note}
+
+
+def _pick(kind: str):
+    def run(root, git_dir, a):
+        oid = _commit_ref(root, a.get('commit'))
+        mainline = ['-m', '1'] if len(_parents(root, oid)) > 1 else []
+        extra = ['--no-edit'] if kind == 'revert' else []
+        return _attempt(root, git_dir, [kind, *extra, *mainline, oid])
+    return run
+
+
+def _reset(root, git_dir, a):
+    mode = a.get('mode') or 'mixed'
+    if mode not in ('soft', 'mixed', 'hard'):
+        raise HTTPException(400, 'Неизвестный режим reset')
+    _git(root, 'reset', '-q', f'--{mode}', _commit_ref(root, a.get('commit')), '--')
+    return _done(root, git_dir)
+
+
+def _tag_create(root, git_dir, a):
+    name = _tag_name(root, a.get('name'))
+    target = _commit_ref(root, a.get('commit')) if a.get('commit') else 'HEAD'
+    message = a.get('message').strip() if isinstance(a.get('message'), str) else ''
+    if message:
+        _git(root, 'tag', '-a', '-F', '-', name, target, stdin=(message[:20000] + '\n').encode('utf-8'))
+    else:
+        _git(root, 'tag', name, target)
+    return _done(root, git_dir)
+
+
+def _tag_delete(root, git_dir, a):
+    _git(root, 'tag', '-d', _tag_name(root, a.get('name')))
+    return _done(root, git_dir)
+
+
+def _tag_push(root, git_dir, a):
+    name = _tag_name(root, a.get('name'))
+    out = _git(root, 'push', _remote_name(root, a.get('remote')), f'refs/tags/{name}', timeout=NETWORK_TIMEOUT)
+    return _done(root, git_dir, out)
+
+
+def _tag_delete_remote(root, git_dir, a):
+    name = _tag_name(root, a.get('name'))
+    out = _git(root, 'push', _remote_name(root, a.get('remote')), '--delete', f'refs/tags/{name}', timeout=NETWORK_TIMEOUT)
+    return _done(root, git_dir, out)
+
+
+def _operation_step(step: str):
+    def run(root, git_dir, a):
+        op = _operation(git_dir)
+        if not op:
+            raise HTTPException(409, 'Сейчас не идёт ни слияние, ни rebase, ни cherry-pick')
+        if step == 'skip' and op == 'merge':
+            raise HTTPException(400, 'Слияние нельзя пропустить — только завершить или отменить')
+        if step == 'abort':
+            _git(root, op, '--abort')
+            return _done(root, git_dir)
+        return _attempt(root, git_dir, [op, f'--{step}'])
+    return run
+
+
+def _apply(root, git_dir, a):
+    """Подготовить, убрать или отменить отдельные блоки и строки: патч собирает интерфейс."""
+    patch = a.get('patch')
+    if not isinstance(patch, str) or not patch.startswith('diff --git ') or len(patch) > PATCH_INPUT_LIMIT:
+        raise HTTPException(400, 'Недопустимый патч')
+    args = ['apply', '--recount', '--whitespace=nowarn']
+    if _flag(a, 'cached'):
+        args.append('--cached')
+    if _flag(a, 'reverse'):
+        args.append('--reverse')
+    _git(root, *args, '-', stdin=patch.replace('\r\n', '\n').encode('utf-8'))
+    return _done(root, git_dir)
+
+
+def _discard(root, git_dir, a):
+    """Отменить изменения файлов: неподготовленные — до индекса, с флагом staged — до последнего коммита."""
+    paths = _rel_files(root, a.get('files') or [])
+    if not paths:
+        raise HTTPException(400, 'Не выбраны файлы')
+    out = _git(root, 'status', '--porcelain=v2', '-z', '--untracked-files=normal')
+    state = {f['path']: f for f in _parse_status(out)['files']}
+    untracked = [p for p in paths if state.get(p, {}).get('untracked')]
+    tracked = [p for p in paths if p not in untracked]
+    if any(state.get(p, {}).get('conflict') for p in tracked):
+        raise HTTPException(409, 'У файла конфликт: выберите нашу или их версию')
+    if tracked and _flag(a, 'staged'):
+        if not _has_head(root):
+            raise HTTPException(409, 'В репозитории ещё нет коммитов — отменять не к чему')
+        known = set(_git(root, '--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', *tracked).split('\0'))
+        old = [p for p in tracked if p in known]
+        added = [p for p in tracked if p not in known]
+        if old:
+            _git(root, '--literal-pathspecs', 'restore', '--source=HEAD', '--staged', '--worktree', '--', *old)
+        if added:  # новый подготовленный файл: убрать из индекса и удалить
+            _git(root, '--literal-pathspecs', 'rm', '-f', '-q', '--', *added)
+    elif tracked:
+        _git(root, '--literal-pathspecs', 'restore', '--worktree', '--', *tracked)
+    if untracked:
+        _git(root, '--literal-pathspecs', 'clean', '-f', '-d', '-q', '--', *untracked)
+    return _done(root, git_dir)
+
+
+def _resolve(root, git_dir, a):
+    side = a.get('side')
+    if side not in ('ours', 'theirs'):
+        raise HTTPException(400, 'Выберите нашу или их версию')
+    paths = _rel_files(root, a.get('files') or [])
+    if not paths:
+        raise HTTPException(400, 'Не выбраны файлы')
+    _git(root, '--literal-pathspecs', 'checkout', f'--{side}', '--', *paths)
+    _git(root, '--literal-pathspecs', 'add', '--', *paths)
+    return _done(root, git_dir)
+
+
+def _ignore(root, git_dir, a):
+    pattern = a.get('pattern').strip() if isinstance(a.get('pattern'), str) else ''
+    if not pattern or len(pattern) > 500 or any(ch in pattern for ch in '\r\n\0'):
+        raise HTTPException(400, 'Недопустимый шаблон')
+    target = root / '.gitignore'
+    try:
+        text = target.read_text('utf-8') if target.exists() else ''
+        if pattern not in (line.strip() for line in text.splitlines()):
+            with open(target, 'a', encoding='utf-8', newline='\n') as fh:
+                fh.write(('' if not text or text.endswith('\n') else '\n') + pattern + '\n')
+    except (OSError, UnicodeDecodeError) as e:
+        raise HTTPException(409, f'Не удалось изменить .gitignore: {e}') from None
+    return _done(root, git_dir)
+
+
+def _remote_add(root, git_dir, a):
+    name, url = a.get('name'), a.get('url')
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9._][A-Za-z0-9._-]{0,99}', name):
+        raise HTTPException(400, 'Недопустимое имя remote')
+    if not isinstance(url, str) or not url.strip() or url.strip().startswith('-') or len(url) > 2000:
+        raise HTTPException(400, 'Недопустимый адрес remote')
+    _git(root, 'remote', 'add', '--', name, url.strip())
+    return _done(root, git_dir)
+
+
+def _remote_remove(root, git_dir, a):
+    name = a.get('name')
+    if name not in _remotes(root):
+        raise HTTPException(400, f'Нет такого remote: {name}')
+    _git(root, 'remote', 'remove', name)
+    return _done(root, git_dir)
+
+
+def _stash_save(root, git_dir, a):
+    message = a.get('message').strip()[:500] if isinstance(a.get('message'), str) else ''
+    args = ['stash', 'push']
+    if _flag(a, 'staged'):
+        args.append('--staged')
+    else:
+        if a.get('untracked', True) is not False:
+            args.append('--include-untracked')
+        if _flag(a, 'keep_index'):
+            args.append('--keep-index')
+    _git(root, *args, *(['-m', message] if message else []))
+    return _done(root, git_dir)
+
+
+def _worktree_add(root, git_dir, a):
+    """Новая рабочая копия рядом с репозиторием: папка <имя> в той же родительской папке."""
+    name = a.get('name').strip() if isinstance(a.get('name'), str) else ''
+    if not re.fullmatch(r'[^\\/:*?"<>|\0]{1,120}', name) or name in ('.', '..') or name.startswith('-'):
+        raise HTTPException(400, 'Недопустимое имя папки')
+    target = (root.parent / name).resolve()
+    if target.parent != root.parent.resolve() or not a['_cfg'].path_allowed(str(target)):
+        raise HTTPException(403, 'Папка вне разрешённых')
+    if target.exists():
+        raise HTTPException(409, f'Папка уже существует: {target}')
+    branch = a.get('branch') if isinstance(a.get('branch'), str) else ''
+    if _flag(a, 'create'):
+        start = [_revision(root, a['start'])] if a.get('start') else []
+        _git(root, 'worktree', 'add', '-b', _branch_name(root, branch), str(target), *start)
+    else:
+        _git(root, 'worktree', 'add', str(target), _local_branch(root, branch))
+    return {**_done(root, git_dir), 'path': str(target)}
+
+
+def _worktree_remove(root, git_dir, a):
+    path = a.get('path') if isinstance(a.get('path'), str) else ''
+    known = {os.path.normcase(w['path']): w for w in _worktrees(a['_cfg'], root)}
+    entry = known.get(os.path.normcase(str(Path(path).resolve()))) if path else None
+    if not entry or entry['current'] or entry['bare']:
+        raise HTTPException(400, 'Эту рабочую копию удалить нельзя')
+    _git(root, 'worktree', 'remove', *(['--force'] if _flag(a, 'force') else []), entry['path'])
+    _git(root, 'worktree', 'prune')
+    return _done(root, git_dir)
+
+
+def _submodule_update(root, git_dir, a):
+    paths = _rel_files(root, [a['path']]) if a.get('path') else []
+    out = _git(root, 'submodule', 'update', '--init', '--recursive', '--', *paths, timeout=NETWORK_TIMEOUT)
+    return _done(root, git_dir, out)
+
+
+ACTIONS = {
+    'worktree.add': _worktree_add, 'worktree.remove': _worktree_remove, 'submodule.update': _submodule_update,
+    'fetch': _fetch, 'pull': _pull, 'push': _push,
+    'branch.create': _branch_create, 'branch.rename': _branch_rename, 'branch.delete_remote': _branch_delete_remote,
+    'branch.upstream': _branch_upstream, 'branch.ff': _branch_ff, 'checkout.detach': _checkout_detach,
+    'merge': _merge, 'rebase': _rebase, 'rebase.interactive': _rebase_interactive, 'cherry-pick': _pick('cherry-pick'), 'revert': _pick('revert'), 'reset': _reset,
+    'tag.create': _tag_create, 'tag.delete': _tag_delete, 'tag.push': _tag_push, 'tag.delete_remote': _tag_delete_remote,
+    'op.continue': _operation_step('continue'), 'op.abort': _operation_step('abort'), 'op.skip': _operation_step('skip'),
+    'apply': _apply, 'discard': _discard, 'resolve': _resolve, 'ignore': _ignore,
+    'remote.add': _remote_add, 'remote.remove': _remote_remove, 'stash.save': _stash_save,
+}
+
+
+def action(cfg, value: str, name: str, args: dict | None = None) -> dict:
+    """Операции полноценного клиента: одна за раз на репозиторий, в ответе — свежий статус."""
+    handler = ACTIONS.get(name)
+    if not handler:
+        raise HTTPException(400, 'Неизвестная операция')
+    root, git_dir = _repo(cfg, value)
+    with _exclusive(root):
+        # _cfg — для проверки разрешённых папок (worktree); из запроса это поле не принимается
+        return handler(root, git_dir, {**(args if isinstance(args, dict) else {}), '_cfg': cfg})

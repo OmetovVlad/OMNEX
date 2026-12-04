@@ -1,5 +1,5 @@
 import { Menu, Plus } from './lib/icons'
-import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { ProjectAvatar } from './components/ProjectAvatar'
 import { Chat } from './components/Chat'
 import { WorkspaceTools } from './components/WorkspaceTools'
@@ -28,6 +28,9 @@ import { ResizeHandle } from './components/ResizeHandle'
 import { resetPanelSize, setPanelSize, useLayout } from './lib/layout-store'
 import { useElementSize } from './lib/use-element-size'
 import { useShellLayout } from './lib/theme-layout'
+
+// Git-клиент большой (граф, дифф, подсветка) — грузится только при открытии окна.
+const GitClient = lazy(() => import('./components/git/GitClient'))
 
 function Welcome({ onNew }: { onNew: () => void }) {
   const sessions = useStore((s) => s.sessions)
@@ -116,6 +119,7 @@ export default function App() {
   const updateOpen = useWindows((s) => !!s.open.update)
   const addonSettingsOpen = useWindows((s) => !!s.open['addon-settings'])
   const appearanceOpen = useWindows((s) => !!s.open.appearance)
+  const gitOpen = useWindows((s) => !!s.open.git)
   const lightbox = useStore((s) => s.lightbox)
 
   useEffect(() => {
@@ -162,6 +166,7 @@ export default function App() {
       {addonSettingsOpen && <AddonSettings />}
       {updateOpen && <UpdateDialog />}
       {appearanceOpen && <Appearance />}
+      {gitOpen && <Suspense fallback={null}><GitClient /></Suspense>}
       <main ref={main} className="app-main flex min-w-0 flex-1">
         {page === 'jobs' ? <Jobs /> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}
         {mainSize.width >= 600 && page !== 'office' && !welcome && showResizer && widthMode !== 'full' && (widthMode === 'percent'
