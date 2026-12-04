@@ -1,4 +1,4 @@
-import { Bot, ExternalLink, Globe, KeyRound, PanelRight, Settings2 } from 'lucide-react'
+import { Bot, ExternalLink, Globe, KeyRound, PanelRight, Settings2 } from '../lib/icons'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { addonTool, removeAddon, saveAddonSettings, useAddons, type ServerAddon } from '../lib/addons'
 import { closeWindow } from '../lib/windows'
@@ -15,7 +15,7 @@ const host = (url: string) => { try { return new URL(url).host } catch { return 
 /** Что аддону разрешено — показывается перед установкой и в настройках. */
 export function AddonPermissions({ manifest }: { manifest: ServerAddon['manifest'] }) {
   const rows = [
-    manifest.panel && { icon: <PanelRight size={15} />, text: `Панель «${manifest.panel.title}» в правой колонке. Код панели работает в изолированной песочнице без доступа к Omnex, cookie и сети.` },
+    manifest.panel && { icon: <PanelRight size={15} />, text: `Панель «${manifest.panel.title}» в колонке инструментов. Код панели работает в изолированной песочнице без доступа к Omnex, cookie и сети.` },
     ...manifest.network.map((n) => ({
       icon: <Globe size={15} />,
       text: `Запросы к ${host(n.origin)} через сервер Omnex${Object.keys(n.headers).length ? ' — с вашими ключами, сам аддон их не видит' : ''}.`,

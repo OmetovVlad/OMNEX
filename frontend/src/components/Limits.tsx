@@ -1,4 +1,4 @@
-import { Gauge } from 'lucide-react'
+import { Gauge } from '../lib/icons'
 import { useEffect, useRef, useState } from 'react'
 import { Dropdown } from './Dropdown'
 import { useSessionAccountId, useStore } from '../store'

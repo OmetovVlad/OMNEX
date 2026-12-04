@@ -1,4 +1,4 @@
-import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, X } from 'lucide-react'
+import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, X } from '../lib/icons'
 import { isMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 import type { AgentNode, SessionInfo } from '../types'
@@ -12,6 +12,7 @@ import { ResizeHandle } from './ResizeHandle'
 import { clampSize } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
 import { useElementSize } from '../lib/use-element-size'
+import { resizeEdge, useShellLayout } from '../lib/theme-layout'
 import { openWindow } from '../lib/windows'
 import { NAV_ITEMS, useAppearance, visibleItems } from '../lib/appearance'
 import { plural, timeAgo } from '../lib/format'
@@ -77,7 +78,7 @@ function ProjectMenu({ cwd }: { cwd: string | null }) {
         aria-expanded={open}
         aria-label={`Действия с проектом ${label}`}
         title="Ещё"
-        className={`mr-1 rounded p-1 text-faint hover:bg-surface2 hover:text-fg ${open ? 'bg-surface2 text-fg' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100'}`}
+        className={`mr-1 rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg ${open ? 'bg-surface2 text-fg' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100'}`}
       >
         <MoreHorizontal size={14} />
       </button>
@@ -334,6 +335,12 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const savedWidth = useLayout((s) => s.sizes.sidebar)
   const maxWidth = Math.max(220, Math.min(480, available.width * .35))
   const panelWidth = clampSize(savedWidth, { min: 220, max: maxWidth })
+  // Раскладка темы может поставить меню справа, сверху или снизу; сверху и снизу ручка меняет высоту.
+  const place = useShellLayout()?.places.sidebar
+  const horizontal = place === 'top' || place === 'bottom'
+  const savedHeight = useLayout((s) => s.sizes.sidebarHeight)
+  const maxHeight = Math.max(140, available.height * .5)
+  const panelHeight = clampSize(savedHeight, { min: 140, max: maxHeight })
   const sessions = useStore((s) => s.sessions)
   const chats = useChatSessions()
   const running = useStore((s) => s.running)
@@ -487,7 +494,8 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
       {open && <div className="drawer-backdrop fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => toggleSidebar(false)} />}
       <aside
         ref={panel}
-        style={{ '--sidebar-width': `${panelWidth}px` } as CSSProperties}
+        data-place={place}
+        style={{ '--sidebar-width': `${panelWidth}px`, '--sidebar-height': `${panelHeight}px` } as CSSProperties}
         className={`app-sidebar fixed inset-y-0 left-0 z-40 flex flex-col border-r border-line/60 bg-side transition-transform md:relative md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div className="pt-safe flex h-12 shrink-0 items-center gap-1 border-b border-line/60 px-2">
@@ -505,7 +513,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                 onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), closeSearch())}
                 onBlur={() => !q && setSearching(false)}
               />
-              <button onMouseDown={(e) => e.preventDefault()} onClick={closeSearch} aria-label="Закрыть поиск" title="Закрыть поиск (Esc)" className="shrink-0 rounded p-0.5 text-faint hover:text-fg">
+              <button onMouseDown={(e) => e.preventDefault()} onClick={closeSearch} aria-label="Закрыть поиск" title="Закрыть поиск (Esc)" className="shrink-0 rounded-sm p-0.5 text-faint hover:text-fg">
                 <X size={15} />
               </button>
             </label>
@@ -595,7 +603,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                   <button
                     title={g.cwd ? `Новая сессия в ${folderLabel(g.cwd)}` : 'Новая сессия без папки'}
                     onClick={() => newSession(g.cwd).catch((e) => toast(e.message))}
-                    className="rounded p-1 text-faint opacity-100 hover:bg-surface2 hover:text-fg md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
+                    className="rounded-sm p-1 text-faint opacity-100 hover:bg-surface2 hover:text-fg md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
                   >
                     <Plus size={14} />
                   </button>
@@ -633,7 +641,9 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
         <div className="pb-safe flex shrink-0 items-center border-t border-line/60 px-3 pt-2 md:px-2">
           <AccountMenu />
         </div>
-        <ResizeHandle label="Ширина бокового меню" value={panelWidth} min={220} max={maxWidth} onChange={(width) => setPanelSize('sidebar', width)} onReset={() => resetPanelSize('sidebar')} />
+        {horizontal
+          ? <ResizeHandle label="Высота бокового меню" edge={resizeEdge(place, 'right')} value={panelHeight} min={140} max={maxHeight} onChange={(height) => setPanelSize('sidebarHeight', height)} onReset={() => resetPanelSize('sidebarHeight')} />
+          : <ResizeHandle label="Ширина бокового меню" edge={resizeEdge(place, 'right')} value={panelWidth} min={220} max={maxWidth} onChange={(width) => setPanelSize('sidebar', width)} onReset={() => resetPanelSize('sidebar')} />}
       </aside>
     </>
   )

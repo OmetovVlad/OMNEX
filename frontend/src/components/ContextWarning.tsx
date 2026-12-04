@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, Layers, Plus, Settings2, Shrink } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Layers, Plus, Settings2, Shrink } from '../lib/icons'
 import { useState } from 'react'
 import { Select } from './Dropdown'
 import { codexInputEstimate } from '../lib/context-cost'
@@ -70,7 +70,7 @@ function Warning({ view, cwd }: { view: SessionView; cwd: string | null }) {
             </div>
             {strong && !nearLimit && <div className="mt-0.5 text-faint">Сожмите разговор или начните новую сессию для новой задачи.</div>}
           </div>
-          <button title={`Пороги предупреждения ${agent}`} aria-expanded={settings} onClick={() => setSettings(!settings)} className="shrink-0 rounded p-0.5 text-faint hover:text-fg">
+          <button title={`Пороги предупреждения ${agent}`} aria-expanded={settings} onClick={() => setSettings(!settings)} className="shrink-0 rounded-sm p-0.5 text-faint hover:text-fg">
             <Settings2 size={13} />
           </button>
         </div>

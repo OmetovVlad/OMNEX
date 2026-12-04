@@ -1,4 +1,4 @@
-import { Building2, GitBranch, Globe, ListTree, Monitor, Server, Terminal } from 'lucide-react'
+import { Building2, GitBranch, Globe, ListTree, Monitor, Server, Terminal } from './icons'
 import { useMemo, type ReactNode } from 'react'
 import { AddonIcon } from '../components/AddonIcon'
 import { useStore } from '../store'

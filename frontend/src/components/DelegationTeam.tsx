@@ -1,4 +1,4 @@
-import { Plus, Send, UsersRound, X } from 'lucide-react'
+import { Plus, Send, UsersRound, X } from '../lib/icons'
 import { Window } from './Window'
 import { useEffect, useId, useState } from 'react'
 import { api } from '../api'

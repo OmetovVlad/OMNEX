@@ -1,4 +1,4 @@
-import { Menu, Plus } from 'lucide-react'
+import { Menu, Plus } from './lib/icons'
 import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { ProjectAvatar } from './components/ProjectAvatar'
 import { Chat } from './components/Chat'
@@ -27,6 +27,7 @@ import { checkAuth, closeLightbox, closeToast, closeTool, newSession, toast, tog
 import { ResizeHandle } from './components/ResizeHandle'
 import { resetPanelSize, setPanelSize, useLayout } from './lib/layout-store'
 import { useElementSize } from './lib/use-element-size'
+import { useShellLayout } from './lib/theme-layout'
 
 function Welcome({ onNew }: { onNew: () => void }) {
   const sessions = useStore((s) => s.sessions)
@@ -104,6 +105,7 @@ export default function App() {
   const widthMode = useAppearance((s) => s.width)
   const widthPercent = useAppearance((s) => s.percent)
   const showResizer = useAppearance((s) => s.resizer)
+  const shell = useShellLayout()
   // Стартовый экран не зависит от ширины области — разделитель там двигался бы вхолостую.
   const welcome = !['jobs', 'office', 'skills', 'agents'].includes(page) && !(current && view)
 
@@ -148,7 +150,10 @@ export default function App() {
   if (auth === 'out') return <Login />
 
   return (
-    <div className="flex h-full overflow-hidden" style={{ '--content-width': contentWidthCss(widthMode, contentWidth, widthPercent) } as CSSProperties}>
+    <div className="app-shell flex h-full overflow-hidden" data-layout={shell ? '' : undefined} style={{
+      '--content-width': contentWidthCss(widthMode, contentWidth, widthPercent),
+      ...shell && { '--layout-areas': shell.areas, '--layout-columns': shell.columns, '--layout-rows': shell.rows },
+    } as CSSProperties}>
       <Sidebar onNew={startSession} />
       {accountsOpen && <Accounts onClose={() => toggleAccounts(false)} />}
       {providersOpen && <Providers onClose={() => toggleProviders(false)} />}

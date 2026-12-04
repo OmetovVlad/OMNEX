@@ -1,4 +1,4 @@
-import { Sparkles, UsersRound } from 'lucide-react'
+import { Sparkles, UsersRound } from '../lib/icons'
 import { insertIntoComposer } from '../lib/composer-insert'
 import { sessionFolder } from '../lib/sessions'
 import { closeWindow, useWindows } from '../lib/windows'

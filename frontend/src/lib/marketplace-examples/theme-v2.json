@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "type": "theme",
+  "name": "Терминал",
+  "description": "Строгая тёмная тема: прямые углы, без теней, панель инструментов сверху.",
+  "version": "1.0.0",
+  "base": "dark",
+  "colors": {
+    "bg": "#0b0d0b",
+    "side": "#080a08",
+    "surface": "#121612",
+    "surface2": "#1a201a",
+    "line": "#2c362c",
+    "fg": "#d8f5d0",
+    "muted": "#9bbf93",
+    "faint": "#6f8f68",
+    "accent": "#7ee787",
+    "accent-hi": "#a5f0ab",
+    "on-accent": "#0b0d0b"
+  },
+  "style": { "radius": 0, "pills": false, "shadows": "flat", "density": "compact" },
+  "fonts": {
+    "sans": { "family": ["IBM Plex Sans", "Segoe UI"] },
+    "mono": { "family": ["IBM Plex Mono", "Consolas"] }
+  },
+  "layout": {
+    "areas": [
+      "sidebar rail",
+      "sidebar panel",
+      "sidebar main"
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-import { ImageOff } from 'lucide-react'
+import { ImageOff } from '../lib/icons'
 import { useEffect, useState } from 'react'
 import { getToken } from '../api'
 import { openLightbox } from '../store'

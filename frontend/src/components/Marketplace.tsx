@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ExternalLink, Package, Palette, Store } from 'lucide-react'
+import { ArrowDownToLine, ExternalLink, Package, Palette, Store } from '../lib/icons'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { githubRepoUrl, installPackage, isV2, removePackage, useMarketplace, type MarketPackage, type PackageKind, type RemotePackage } from '../lib/marketplace'
@@ -9,6 +9,7 @@ import { toast, toggleTool, useStore } from '../store'
 import { AddonIcon } from './AddonIcon'
 import { AddonPermissions } from './AddonSettings'
 import { MarketplaceGuide } from './MarketplaceGuide'
+import { ThemePreview } from './ThemePreview'
 import { Window, WindowBody } from './Window'
 
 type Repo = { repo: string; description: string }
@@ -85,7 +86,8 @@ function Catalog({ kind, page, setPage, onOpen, onPublish }: { kind: PackageKind
 function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; installed?: MarketPackage; onCheck?: () => void; onRemoved: () => void }) {
   const pref = useSyncExternalStore(subscribeTheme, getPref)
   const { manifest, repo } = pkg
-  const current = installed?.revision === pkg.revision
+  // Тема v2 привязана к коммиту: новые шрифты или иконки приходят с новым коммитом при том же omnex.json.
+  const current = installed?.revision === pkg.revision && installed?.commit === pkg.commit
   const isTheme = manifest.type === 'theme'
   const active = pref === themePreference(repo)
   const install = () => {
@@ -112,15 +114,7 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
       <p className="mt-2 text-sm wrap-anywhere text-muted">{manifest.description}</p>
     </div>
     {isTheme ? (
-      <div className="space-y-2 rounded-lg border p-4" style={{ backgroundColor: manifest.colors.bg, color: manifest.colors.fg, borderColor: manifest.colors.line }}>
-        <p className="text-sm font-medium">Предпросмотр · {manifest.base === 'dark' ? 'тёмная основа' : 'светлая основа'}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          {(['side', 'surface', 'surface2', 'muted', 'accent'] as const).map((key) => (
-            <span key={key} title={key} className="size-6 rounded-full border" style={{ backgroundColor: manifest.colors[key], borderColor: manifest.colors.line }} />
-          ))}
-          <span className="rounded-md px-2 py-1 text-xs" style={{ backgroundColor: manifest.colors.accent, color: manifest.colors['on-accent'] }}>Акцент</span>
-        </div>
-      </div>
+      <ThemePreview manifest={manifest} assets={pkg.assets} />
     ) : (
       <div className="space-y-2">
         <p className="text-xs text-muted">Шаблон вставляется в черновик чата, но не отправляется автоматически. Проверьте текст перед отправкой.</p>
@@ -137,6 +131,7 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
       {onCheck && <button className={BUTTON} onClick={onCheck}>Проверить обновления</button>}
       {current && <button className={`${BUTTON} text-bad`} onClick={remove}>Удалить</button>}
     </div>
+    {pkg.commit && <p className="meta">Коммит {pkg.commit.slice(0, 7)} · обновления ставятся только вручную</p>}
   </article>
 }
 

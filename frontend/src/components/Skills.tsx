@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, Building2, ChevronRight, FolderOpen, Loader2, Menu, Plus, Search, Sparkles, User, UsersRound } from 'lucide-react'
+import { AlertTriangle, Bot, Building2, ChevronRight, FolderOpen, Loader2, Menu, Plus, Search, Sparkles, User, UsersRound } from '../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { baseName, foldPath } from '../lib/format'

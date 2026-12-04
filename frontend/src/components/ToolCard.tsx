@@ -1,4 +1,4 @@
-import { Check, Circle, CircleDot, ChevronRight, FolderOpen } from 'lucide-react'
+import { Check, Circle, CircleDot, ChevronRight, FolderOpen } from '../lib/icons'
 import { openFiles } from '../store'
 import { memo, useId, useState } from 'react'
 import { lineCount, plural, relPath } from '../lib/format'
@@ -182,7 +182,7 @@ function PlainToolCard({ item, cwd, waiting }: { item: Tool; cwd: string | null;
           <button
             title="Открыть файл в проводнике"
             onClick={() => openFiles(item.input.file_path)}
-            className="ml-auto shrink-0 rounded p-1 text-faint hover:bg-surface2 hover:text-fg"
+            className="ml-auto shrink-0 rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg"
           >
             <FolderOpen size={14} />
           </button>

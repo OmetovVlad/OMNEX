@@ -1,9 +1,9 @@
-import { ArrowDown, ArrowUp, Check, Eye, EyeOff, GripVertical, Monitor, Moon, Palette, Store, Sun } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Eye, EyeOff, GripVertical, Monitor, Moon, Palette, Store, Sun } from '../lib/icons'
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { arrange, moveItem, NAV_ITEMS, PERCENT, resetList, setResizer, setWidthMode, setWidthPercent, toggleHidden, useAppearance, type ListKey, type WidthMode } from '../lib/appearance'
 import { PANEL_SPECS } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
-import { useMarketplace, type ThemeManifest } from '../lib/marketplace'
+import { themeColors, useMarketplace, type ThemeManifest } from '../lib/marketplace'
 import { useRailTools } from '../lib/rail-tools'
 import { getPref, setPref, subscribeTheme, themePreference, type ThemePref } from '../lib/theme'
 import { closeWindow, openWindow } from '../lib/windows'
@@ -75,10 +75,11 @@ function ThemePicker() {
           preview={<span className="relative block h-full w-full"><Mini c={LIGHT} /><span className="absolute inset-0 [clip-path:polygon(100%_0,100%_100%,0_100%)]"><Mini c={DARK} /></span></span>} />
         <ThemeCard pref="light" current={pref} label="Светлая" icon={<Sun size={13} />} preview={<Mini c={LIGHT} />} />
         <ThemeCard pref="dark" current={pref} label="Тёмная" icon={<Moon size={13} />} preview={<Mini c={DARK} />} />
-        {themes.map(({ repo, manifest }) => (
-          <ThemeCard key={repo} pref={themePreference(repo)} current={pref} label={manifest.name}
-            preview={<Mini c={{ bg: manifest.colors.bg, side: manifest.colors.side, surface2: manifest.colors.surface2, fg: manifest.colors.fg, accent: manifest.colors.accent }} />} />
-        ))}
+        {themes.map(({ repo, manifest }) => {
+          const c = themeColors(manifest)
+          return <ThemeCard key={repo} pref={themePreference(repo)} current={pref} label={manifest.name}
+            preview={<Mini c={{ bg: c.bg, side: c.side, surface2: c.surface2, fg: c.fg, accent: c.accent }} />} />
+        })}
       </div>
     </Section>
   )
@@ -120,10 +121,10 @@ function WidthSettings() {
   const spec = PANEL_SPECS.content
   return (
     <Section title="Ширина контента" hint="чат, задания, скиллы">
-      <div role="radiogroup" aria-label="Ширина контента" className="flex gap-0.5 rounded-[10px] border border-line/70 bg-bg p-[3px]">
+      <div role="radiogroup" aria-label="Ширина контента" className="flex gap-0.5 rounded-[calc(10px*var(--radius-scale,1))] border border-line/70 bg-bg p-[3px]">
         {WIDTH_MODES.map(([value, label]) => (
           <button key={value} type="button" role="radio" aria-checked={mode === value} onClick={() => setWidthMode(value)}
-            className={`h-8 min-w-0 flex-1 truncate rounded-[7px] px-1 text-xs transition-colors sm:px-2 sm:text-[13px] ${mode === value ? 'bg-surface2 text-fg ring-1 ring-line' : 'text-muted hover:text-fg'}`}>
+            className={`h-8 min-w-0 flex-1 truncate rounded-[calc(7px*var(--radius-scale,1))] px-1 text-xs transition-colors sm:px-2 sm:text-[13px] ${mode === value ? 'bg-surface2 text-fg ring-1 ring-line' : 'text-muted hover:text-fg'}`}>
             {label}
           </button>
         ))}

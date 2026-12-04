@@ -44,7 +44,7 @@ await page.route('**/api/**', (route) => {
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default' },
     '/api/projects': [], '/api/projects/hidden': [],
     '/api/accounts': { accounts: [], defaultAccount: { claude: null, codex: null } },
-    '/api/sessions': [session], '/api/jobs': { tasks: [], status: { state: 'idle' }, found: true },
+    '/api/sessions': [session], '/api/jobs': { tasks: [], status: { state: 'idle' }, found: true }, '/api/addons': [],
   }[url.pathname]
   return route.fulfill({ json: data ?? {} })
 })

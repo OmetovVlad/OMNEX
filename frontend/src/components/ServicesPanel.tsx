@@ -1,4 +1,4 @@
-import { ChevronRight, Container, ExternalLink, Globe, Loader2, Lock, Network, RefreshCw, Server, Square, X } from 'lucide-react'
+import { ChevronRight, Container, ExternalLink, Globe, Loader2, Lock, Network, RefreshCw, Server, Square, X } from '../lib/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { baseName, timeAgo } from '../lib/format'

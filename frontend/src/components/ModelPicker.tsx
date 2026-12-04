@@ -1,4 +1,4 @@
-import { Brain, Check, ChevronDown } from 'lucide-react'
+import { Brain, Check, ChevronDown } from '../lib/icons'
 import { useRef, useState } from 'react'
 import { setPrefs, useSessionAccountId, useStore } from '../store'
 import { Dropdown } from './Dropdown'
@@ -171,7 +171,7 @@ function EffortControl({ levels, effort, codex, running, onChange }: { levels: s
   return (
     <div className="border-t border-line/60 px-3 pt-2.5 pb-3">
       <div className="caption mb-2 flex items-center gap-1.5 px-0"><Brain size={12} /> Уровень размышления</div>
-      <div role="radiogroup" aria-label="Уровень размышления" className="flex gap-0.5 rounded-[10px] border border-line/70 bg-bg p-[3px]"
+      <div role="radiogroup" aria-label="Уровень размышления" className="flex gap-0.5 rounded-[calc(10px*var(--radius-scale,1))] border border-line/70 bg-bg p-[3px]"
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); move(1) }
           else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); move(-1) }
@@ -181,7 +181,7 @@ function EffortControl({ levels, effort, codex, running, onChange }: { levels: s
           return (
             <button key={l} type="button" role="radio" aria-checked={on} aria-label={label(l)} title={label(l)} tabIndex={on ? 0 : -1}
               onClick={() => onChange(l)} onMouseEnter={() => setHover(l)} onMouseLeave={() => setHover(null)}
-              className={`flex h-7 min-w-0 flex-1 items-center justify-center rounded-[7px] ${on ? 'bg-surface2 text-fg shadow-[0_1px_2px_rgba(0,0,0,0.25)] ring-1 ring-line' : 'text-faint hover:text-fg'}`}>
+              className={`flex h-7 min-w-0 flex-1 items-center justify-center rounded-[calc(7px*var(--radius-scale,1))] ${on ? 'bg-surface2 text-fg shadow-[0_1px_2px_rgba(0,0,0,0.25)] ring-1 ring-line' : 'text-faint hover:text-fg'}`}>
               {l === 'default' ? <EffortAuto size={13} /> : <EffortBars effort={l} size={13} />}
             </button>
           )

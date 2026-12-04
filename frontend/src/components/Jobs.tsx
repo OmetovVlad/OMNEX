@@ -1,4 +1,4 @@
-import { AlarmClock, AlertTriangle, ChevronRight, FolderOpen, Menu, Monitor, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { AlarmClock, AlertTriangle, ChevronRight, FolderOpen, Menu, Monitor, Pencil, Play, Plus, RefreshCw, Trash2 } from '../lib/icons'
 import { Window } from './Window'
 import { useState } from 'react'
 import { Select } from './Dropdown'

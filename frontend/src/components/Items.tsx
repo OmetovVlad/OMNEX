@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronRight, ImageIcon } from 'lucide-react'
+import { AlertTriangle, ChevronRight, ImageIcon } from '../lib/icons'
 import { memo, useState } from 'react'
 import { splitAttachments } from '../lib/files'
 import { duration, plural, tokens } from '../lib/format'

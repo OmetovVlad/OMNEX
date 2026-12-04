@@ -16,6 +16,7 @@ import { AddonPanel } from './AddonPanel'
 import { addonTool, useAddons } from '../lib/addons'
 import { TOOLS, useRailTools } from '../lib/rail-tools'
 import { useAppearance, visibleItems } from '../lib/appearance'
+import { resizeEdge, useShellLayout } from '../lib/theme-layout'
 
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
 
@@ -41,6 +42,11 @@ export function WorkspaceTools() {
   const maxWidth = Math.max(320, available.width - sidebarWidth - 52 - 320)
   const sizeKey = active?.startsWith('addon:') ? 'addon' : (active as Exclude<typeof active, `addon:${string}`>) || 'browser'
   const panelWidth = clampSize(sizes[sizeKey], { min: 320, max: maxWidth })
+  // Раскладка темы: панель и кнопки могут стоять слева, сверху или снизу; сверху и снизу панель меняет высоту.
+  const places = useShellLayout()?.places
+  const horizontal = places?.panel === 'top' || places?.panel === 'bottom'
+  const maxHeight = Math.max(200, available.height - 240)
+  const panelHeight = clampSize(sizes.panelHeight, { min: 200, max: maxHeight })
   const availableTools = terminal ? TOOLS : TOOLS.filter((t) => t.id !== 'terminal')
   // Аддоны с панелью встают в ту же колонку, что и встроенные инструменты.
   const addons = useAddons((s) => s.list).filter((a) => a.manifest.panel)
@@ -52,11 +58,14 @@ export function WorkspaceTools() {
   }
 
   return <>
-    {active && tool && <aside id="workspace-tool-panel" aria-label={tool.panel}
-      style={{ '--tool-panel-width': `${panelWidth}px` } as CSSProperties}
+    {active && tool && <aside id="workspace-tool-panel" aria-label={tool.panel} data-place={places?.panel}
+      style={{ '--tool-panel-width': `${panelWidth}px`, '--tool-panel-height': `${panelHeight}px` } as CSSProperties}
       className={`app-tool-panel app-${addon ? 'addon' : active}-panel`}>
-      <ResizeHandle label={tool.width} edge="left"
-        value={panelWidth} min={320} max={maxWidth} onChange={(width) => setPanelSize(sizeKey, width)} onReset={() => resetPanelSize(sizeKey)} />
+      {horizontal
+        ? <ResizeHandle label={tool.width.replace('Ширина', 'Высота')} edge={resizeEdge(places?.panel, 'left')}
+          value={panelHeight} min={200} max={maxHeight} onChange={(height) => setPanelSize('panelHeight', height)} onReset={() => resetPanelSize('panelHeight')} />
+        : <ResizeHandle label={tool.width} edge={resizeEdge(places?.panel, 'left')}
+          value={panelWidth} min={320} max={maxWidth} onChange={(width) => setPanelSize(sizeKey, width)} onReset={() => resetPanelSize(sizeKey)} />}
       {addon ? <AddonPanel key={addon.repo} addon={addon} onClose={close} />
         : active === 'browser' ? <BrowserPanel onClose={close} />
         : active === 'git' ? <GitPanel onClose={close} />
@@ -66,7 +75,7 @@ export function WorkspaceTools() {
         : active === 'agents' ? <AgentsPanel onClose={close} />
         : <FileExplorer openRequest={fileRequest} onClose={close} />}
     </aside>}
-    <nav ref={rail} aria-label="Инструменты" className="app-tool-rail">
+    <nav ref={rail} aria-label="Инструменты" className="app-tool-rail" data-place={places?.rail}>
       {visibleItems(railTools, railPrefs).map(({ id, label: name, icon, addon: a }) => {
         // «Рабочий ПК» заодно показывает, на связи ли компьютер, где работают агенты
         const label = id === 'files' ? `${pc} · ${CONN[conn].text}` : name

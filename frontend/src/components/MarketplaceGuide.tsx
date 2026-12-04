@@ -1,7 +1,8 @@
-import { Copy, Package, Palette } from 'lucide-react'
+import { Copy, Package, Palette } from '../lib/icons'
 import { useState } from 'react'
 import addonExample from '../lib/marketplace-examples/addon.json?raw'
-import themeExample from '../lib/marketplace-examples/theme.json?raw'
+import themeExample from '../lib/marketplace-examples/theme-v2.json?raw'
+import { THEME_ICON_IDS } from '../lib/icons'
 import type { PackageKind } from '../lib/marketplace'
 import { toast } from '../store'
 
@@ -44,15 +45,23 @@ export function MarketplaceGuide({ initialKind }: { initialKind: PackageKind }) 
     </div>
     <div className="space-y-2 text-muted">
       <h4 className="font-medium text-fg">Что можно поменять</h4>
-      <p><code>name</code> и <code>description</code> — текст карточки. <code>version</code> — версия вида <code>1.0.0</code>; повышайте её при обновлении. Оставьте <code>schema_version: 1</code> и <code>type: "{kind}"</code>.</p>
+      <p><code>name</code> и <code>description</code> — текст карточки. <code>version</code> — версия вида <code>1.0.0</code>; повышайте её при обновлении. Оставьте <code>schema_version: {isTheme ? 2 : 1}</code> и <code>type: "{kind}"</code>.</p>
       {isTheme ? <>
-        <p><code>base</code> — светлая (<code>light</code>) или тёмная (<code>dark</code>) основа. В <code>colors</code> не удаляйте поля и используйте только цвета <code>#RRGGBB</code>.</p>
-        <p><code>bg</code> — фон, <code>side</code> — боковое меню, <code>surface</code> и <code>surface2</code> — панели, <code>line</code> — границы. <code>fg</code>, <code>muted</code> и <code>faint</code> — основной и приглушённый текст; <code>accent</code>, <code>accent-hi</code> и <code>on-accent</code> — кнопка, её цвет при наведении и текст на ней.</p>
-        <p>Если палитра не проходит проверку, увеличьте контраст: минимум 4,5:1 для <code>fg</code> и <code>muted</code> на всех четырёх фонах и для <code>on-accent</code> на обоих акцентах.</p>
+        <p><code>base</code> — светлая (<code>light</code>) или тёмная (<code>dark</code>) основа. Остальные блоки необязательны: оставьте только то, что хотите поменять.</p>
+        <p><strong className="text-fg">Цвета.</strong> В <code>colors</code> нужны все 11 полей в формате <code>#RRGGBB</code>. <code>bg</code> — фон, <code>side</code> — боковое меню, <code>surface</code> и <code>surface2</code> — панели, <code>line</code> — границы. <code>fg</code>, <code>muted</code> и <code>faint</code> — основной и приглушённый текст; <code>accent</code>, <code>accent-hi</code> и <code>on-accent</code> — кнопка, её цвет при наведении и текст на ней. Контраст <code>fg</code> и <code>muted</code> со всеми четырьмя фонами и <code>on-accent</code> с обоими акцентами — не меньше 4,5:1.</p>
+        <p><strong className="text-fg">Стиль.</strong> <code>style.radius</code> — множитель скруглений от 0 (прямые углы) до 2. <code>pills: false</code> — главные кнопки и вкладки без «таблеток». <code>shadows: "flat"</code> — без теней. <code>density</code> — <code>compact</code>, <code>default</code> или <code>comfortable</code>.</p>
+        <p><strong className="text-fg">Шрифты.</strong> В <code>fonts</code> есть <code>sans</code> (текст), <code>mono</code> (код) и <code>brand</code> (логотип). В <code>family</code> укажите названия шрифтов, установленных у пользователя, а в <code>file</code> — путь к своему файлу <code>.woff2</code> в репозитории (до 2 МиБ). Для вариативного шрифта задайте <code>weight: "100 900"</code>.</p>
+        <p><strong className="text-fg">Раскладка.</strong> В <code>layout.areas</code> задайте от 1 до 4 строк сетки из областей <code>sidebar</code> (меню), <code>main</code> (чат), <code>panel</code> (панель инструмента) и <code>rail</code> (кнопки инструментов). Пустая ячейка — <code>.</code>. Каждая область должна быть прямоугольником и стоять с одной стороны от <code>main</code>. Пример выше поднимает кнопки и панель над чатом. Своя раскладка действует на экранах от 1024 px.</p>
+        <p><strong className="text-fg">Иконки.</strong> В <code>icons</code> укажите путь к SVG-спрайту: каждая иконка — <code>&lt;symbol id="send" viewBox="0 0 24 24"&gt;</code> с <code>id</code> иконки из lucide.dev. Внутри допустимы только фигуры (<code>path</code>, <code>circle</code>, <code>rect</code>, <code>line</code>, <code>polyline</code>, <code>polygon</code>, <code>ellipse</code>) и группы <code>g</code>. Скрипты, ссылки, картинки и градиенты не принимаются. Иконки, которых нет в спрайте, останутся стандартными.</p>
+        <details className="rounded-lg border border-line px-3 py-2">
+          <summary className="cursor-pointer text-fg">Какие иконки можно заменить · {THEME_ICON_IDS.length}</summary>
+          <p className="mt-2 font-mono text-xs leading-relaxed wrap-anywhere">{THEME_ICON_IDS.join(', ')}</p>
+        </details>
+        <p>Тема v2 ставится с конкретного коммита, как аддон: файлы шрифтов и иконок Omnex проверит и покажет в предпросмотре до установки. Простая тема только с палитрой (<code>schema_version: 1</code>) тоже поддерживается. Полное описание формата — в <a className="text-fg underline underline-offset-2" href="https://github.com/OmetovVlad/OMNEX/blob/main/backend/MARKETPLACE.md" target="_blank" rel="noopener noreferrer">MARKETPLACE.md</a>.</p>
       </> : <>
         <p>В <code>actions</code> добавьте от одного до восьми шаблонов. <code>label</code> — подпись в меню (до 60 символов), <code>text</code> — текст для черновика (до 2000 символов).</p>
         <p>После установки в поле ввода появится меню «Шаблоны аддонов». Такие плагины добавляют только текст: они не отправляют сообщения и не запускают JavaScript или команды.</p>
-        <p><strong className="text-fg">Аддоны v2</strong> (<code>schema_version: 2</code>) умеют больше: свою панель в правой колонке (HTML в песочнице без доступа к Omnex), запросы к объявленным API с ключами пользователя — ключи хранит сервер Omnex, — и MCP-серверы для Claude и Codex. Пользователь видит все разрешения до установки. Формат манифеста и API панели описаны в <a className="text-fg underline underline-offset-2" href="https://github.com/OmetovVlad/OMNEX/blob/main/backend/ADDONS.md" target="_blank" rel="noopener noreferrer">ADDONS.md</a>.</p>
+        <p><strong className="text-fg">Аддоны v2</strong> (<code>schema_version: 2</code>) умеют больше: свою панель рядом с чатом (HTML в песочнице без доступа к Omnex), запросы к объявленным API с ключами пользователя — ключи хранит сервер Omnex, — и MCP-серверы для Claude и Codex. Пользователь видит все разрешения до установки. Формат манифеста и API панели описаны в <a className="text-fg underline underline-offset-2" href="https://github.com/OmetovVlad/OMNEX/blob/main/backend/ADDONS.md" target="_blank" rel="noopener noreferrer">ADDONS.md</a>.</p>
       </>}
     </div>
   </section>

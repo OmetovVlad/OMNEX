@@ -1,4 +1,4 @@
-import { Package } from 'lucide-react'
+import { Package } from '../lib/icons'
 import { useRef, useState } from 'react'
 import { useMarketplace } from '../lib/marketplace'
 import { useAddons } from '../lib/addons'

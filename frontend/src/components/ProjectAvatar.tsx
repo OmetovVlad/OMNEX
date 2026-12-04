@@ -1,4 +1,4 @@
-import { MessageSquare } from 'lucide-react'
+import { MessageSquare } from '../lib/icons'
 
 /** Устойчивый номер цвета 1–6 по имени проекта. */
 function hue(name: string) {

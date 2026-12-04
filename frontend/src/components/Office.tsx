@@ -1,4 +1,4 @@
-import { Bot, BookOpen, Building2, Check, Globe, Maximize2, Menu, MessageSquare, Pencil, Play, Square, Terminal, Users, Wrench, X, type LucideIcon } from 'lucide-react'
+import { Bot, BookOpen, Building2, Check, Globe, Maximize2, Menu, MessageSquare, Pencil, Play, Square, Terminal, Users, Wrench, X, type LucideIcon } from '../lib/icons'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { closeTool, openOffice, openSessionAgent, select, toggleSidebar, useStore } from '../store'
 import { MAP, ROOMS, ZONE_ORDER, labelAnchor, pathLength, route, slotPoint, type MapZone, type Point } from '../lib/office-map'
@@ -406,7 +406,7 @@ function AgentRow({ agent, names, selected, onSelect, t }: {
                 <li key={s.id}>
                   <button type="button" title="Открыть ленту субагента" disabled={agent.sid.startsWith('demo-')}
                     onClick={() => openSessionAgent(agent.sid, s.id)}
-                    className="flex w-full items-center gap-1.5 rounded text-left text-xs text-muted enabled:hover:text-fg">
+                    className="flex w-full items-center gap-1.5 rounded-sm text-left text-xs text-muted enabled:hover:text-fg">
                     {s.kind === 'shell' ? <Terminal size={12} className="shrink-0 text-accent" /> : <Bot size={12} className="shrink-0 text-accent" />}
                     <span className="min-w-0 [overflow-wrap:anywhere]"><b className="font-medium text-fg">{s.type}</b> · {s.action}{s.detail ? `: ${s.detail}` : ''}</span>
                   </button>

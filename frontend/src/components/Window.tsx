@@ -1,4 +1,4 @@
-import { ChevronLeft, Maximize2, Minimize2, X } from 'lucide-react'
+import { ChevronLeft, Maximize2, Minimize2, X } from '../lib/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { focusWindow, mountWindow, resetWindow, setWindowRect, toggleMaximize, unmountWindow, useWindows, type Rect } from '../lib/windows'

@@ -1,4 +1,4 @@
-import { Check, FolderOpen, MessageSquare, Monitor, Search } from 'lucide-react'
+import { Check, FolderOpen, MessageSquare, Monitor, Search } from '../lib/icons'
 import { useMemo, useState, type RefObject } from 'react'
 import { foldPath } from '../lib/format'
 import { folderLabel, listedSessions, sessionFolder, visibleSessions } from '../lib/sessions'

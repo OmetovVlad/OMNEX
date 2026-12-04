@@ -1,4 +1,4 @@
-import { Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, CloudDownload, Copy, Folder, FolderGit2, FolderOpen, GitBranch, GitBranchPlus, GitCommitHorizontal, Loader2, Minus, Plus, RefreshCw, Search, Trash2, TriangleAlert, Undo2, X } from 'lucide-react'
+import { Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, CloudDownload, Copy, Folder, FolderGit2, FolderOpen, GitBranch, GitBranchPlus, GitCommitHorizontal, Loader2, Minus, Plus, RefreshCw, Search, Trash2, TriangleAlert, Undo2, X } from '../lib/icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, ApiError } from '../api'
 import { baseName, timeAgo } from '../lib/format'
@@ -262,11 +262,11 @@ export function GitPanel({ onClose }: { onClose: () => void }) {
             </button>
             <button title="Pull: забрать новые коммиты с сервера (только fast-forward)" disabled={!!busy || !status.upstream} onClick={() => sync('pull')} className={toolButton}>
               {busy === 'pull' ? spinner() : <ArrowDown size={14} />}<span>Pull</span>
-              {status.behind > 0 && <span className="rounded bg-accent/20 px-1 font-medium text-accent">{status.behind}</span>}
+              {status.behind > 0 && <span className="rounded-sm bg-accent/20 px-1 font-medium text-accent">{status.behind}</span>}
             </button>
             <button title={status.upstream ? 'Push: отправить коммиты на сервер' : 'Опубликовать ветку на сервере'} disabled={!!busy || !status.branch || !status.remotes.length} onClick={() => sync('push')} className={toolButton}>
               {busy === 'push' ? spinner() : <ArrowUp size={14} />}<span>{status.upstream ? 'Push' : 'Опубликовать'}</span>
-              {status.ahead > 0 && <span className="rounded bg-accent/20 px-1 font-medium text-accent">{status.ahead}</span>}
+              {status.ahead > 0 && <span className="rounded-sm bg-accent/20 px-1 font-medium text-accent">{status.ahead}</span>}
             </button>
           </div>
         </div>
@@ -278,13 +278,13 @@ export function GitPanel({ onClose }: { onClose: () => void }) {
         {opError && <div role="alert" className="flex shrink-0 items-start gap-2 border-b border-line bg-bad/10 px-3 py-2 text-xs text-bad">
           <TriangleAlert size={14} className="mt-0.5 shrink-0" />
           <pre className="max-h-48 min-w-0 flex-1 overflow-auto font-sans whitespace-pre-wrap break-words">{opError}</pre>
-          <button title="Скрыть" aria-label="Скрыть ошибку" onClick={() => setOpError('')} className="shrink-0 rounded p-0.5 hover:bg-bad/20"><X size={14} /></button>
+          <button title="Скрыть" aria-label="Скрыть ошибку" onClick={() => setOpError('')} className="shrink-0 rounded-sm p-0.5 hover:bg-bad/20"><X size={14} /></button>
         </div>}
 
         <div role="tablist" aria-label="Разделы git" className="flex shrink-0 gap-1 border-b border-line px-2">
           {([['changes', 'Изменения'], ['branches', 'Ветки'], ['history', 'История']] as const).map(([id, label]) => (
             <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
-              className={`relative flex items-center px-2.5 py-2 text-xs ${tab === id ? 'text-fg after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded after:bg-accent' : 'text-muted hover:text-fg'}`}>
+              className={`relative flex items-center px-2.5 py-2 text-xs ${tab === id ? 'text-fg after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-sm after:bg-accent' : 'text-muted hover:text-fg'}`}>
               {label}
               {id === 'changes' && status.total > 0 && <span className="ml-1.5 rounded-full bg-surface2 px-1.5 text-[10px] text-muted">{status.total}</span>}
             </button>
@@ -318,7 +318,7 @@ function ChangesView({ status, revision, busy, onStage, onStash }: {
     onStage(paths.length > 400 ? [] : paths, add)
   }
   const groupAction = (label: string, run: () => void) =>
-    <button disabled={!!busy} onClick={run} className="rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-surface2 hover:text-fg">{label}</button>
+    <button disabled={!!busy} onClick={run} className="rounded-sm px-1.5 py-0.5 text-[11px] text-muted hover:bg-surface2 hover:text-fg">{label}</button>
   return <div className="p-1.5">
     {!status.files.length && <div className="flex flex-col items-center gap-2 px-4 py-12 text-center text-sm text-faint">
       <CircleCheck size={28} strokeWidth={1.4} className="text-ok" />Нет незакоммиченных изменений
@@ -499,7 +499,7 @@ function BranchesView({ root, branch, revision, busy, onCheckout, onDelete }: {
     const anyOpen = !needle && folders.some((p) => isOpen(scope, p))
     return <div className={`flex items-center gap-2 px-2 pb-1 ${top ? 'pt-2' : 'pt-4'}`}>
       <h3 className="min-w-0 flex-1 truncate text-[11px] font-medium tracking-wide text-faint uppercase">{title}</h3>
-      {anyOpen && <button onClick={() => collapseAll(scope, folders)} className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-surface2 hover:text-fg">Свернуть всё</button>}
+      {anyOpen && <button onClick={() => collapseAll(scope, folders)} className="shrink-0 rounded-sm px-1.5 py-0.5 text-[11px] text-muted hover:bg-surface2 hover:text-fg">Свернуть всё</button>}
     </div>
   }
 
@@ -588,8 +588,8 @@ function HistoryView({ root, head, revision }: { root: string; head: string; rev
           <span className="block truncate text-[13px]">{c.subject || '(без сообщения)'}</span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-faint">
             <span className="font-mono">{c.short}</span><span>·</span><span className="truncate">{c.author}</span><span>·</span><span>{ago(c.date)}</span>
-            {c.unpushed && <span title="Коммит ещё не отправлен на сервер" className="rounded bg-accent/15 px-1 text-accent">не отправлен</span>}
-            {c.refs.map((r) => <span key={r} className={`max-w-40 truncate rounded px-1 ${r.startsWith('HEAD') ? 'bg-accent/15 text-accent' : r.startsWith('tag: ') ? 'bg-warn/15 text-warn' : 'bg-surface2 text-muted'}`}>{r.replace(/^HEAD -> /, '')}</span>)}
+            {c.unpushed && <span title="Коммит ещё не отправлен на сервер" className="rounded-sm bg-accent/15 px-1 text-accent">не отправлен</span>}
+            {c.refs.map((r) => <span key={r} className={`max-w-40 truncate rounded-sm px-1 ${r.startsWith('HEAD') ? 'bg-accent/15 text-accent' : r.startsWith('tag: ') ? 'bg-warn/15 text-warn' : 'bg-surface2 text-muted'}`}>{r.replace(/^HEAD -> /, '')}</span>)}
           </span>
         </span>
       </button>
@@ -622,7 +622,7 @@ function CommitDetail({ root, hash }: { root: string; hash: string }) {
     <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
       <span>{data.author} &lt;{data.email}&gt;</span>
       <span>{new Date(data.date * 1000).toLocaleString('ru-RU')}</span>
-      <button onClick={copy} className="flex items-center gap-1 rounded px-1 py-0.5 font-mono hover:bg-surface2 hover:text-fg" title="Скопировать полный хеш"><Copy size={11} />{hash.slice(0, 10)}</button>
+      <button onClick={copy} className="flex items-center gap-1 rounded-sm px-1 py-0.5 font-mono hover:bg-surface2 hover:text-fg" title="Скопировать полный хеш"><Copy size={11} />{hash.slice(0, 10)}</button>
       {data.parents.length > 1 && <span className="text-warn">слияние — изменения относительно первого родителя</span>}
     </div>
     <PatchFiles files={files} />
@@ -637,7 +637,7 @@ function PatchFiles({ files }: { files: PatchFile[] }) {
   return <div className="space-y-1">
     <div className="text-[11px] text-faint">Файлов: {files.length} · <span className="text-ok">+{files.reduce((n, f) => n + f.added, 0)}</span> <span className="text-bad">−{files.reduce((n, f) => n + f.removed, 0)}</span></div>
     {files.map((f, i) => <div key={i}>
-      <button onClick={() => toggle(i)} aria-expanded={open.has(i)} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path} className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-1 text-left text-xs hover:bg-surface2">
+      <button onClick={() => toggle(i)} aria-expanded={open.has(i)} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path} className="flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1 py-1 text-left text-xs hover:bg-surface2">
         <ChevronRight size={12} className={`shrink-0 text-faint transition-transform ${open.has(i) ? 'rotate-90' : ''}`} />
         <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}</span>
         <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{f.added}</span> <span className="text-bad">−{f.removed}</span></span>

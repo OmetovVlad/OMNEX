@@ -1,4 +1,4 @@
-import { ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react'
+import { ShieldAlert, ShieldCheck, ShieldX } from '../lib/icons'
 import { memo, useState } from 'react'
 import { answerPermission, setPrefs } from '../store'
 import { EDIT_TOOLS, toolName, toolSummary } from '../lib/tools'

@@ -1,4 +1,4 @@
-import { BookOpen, Code2, FileQuestion, Loader2 } from 'lucide-react'
+import { BookOpen, Code2, FileQuestion, Loader2 } from '../lib/icons'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { LocalImage } from './LocalImage'

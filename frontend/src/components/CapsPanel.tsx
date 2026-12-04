@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, FolderOpen, Gauge, Loader2, MessageSquarePlus, Pencil, Plug, Plus, RefreshCw, Search, Send, Sparkles, User } from 'lucide-react'
+import { AlertTriangle, Bot, FolderOpen, Gauge, Loader2, MessageSquarePlus, Pencil, Plug, Plus, RefreshCw, Search, Send, Sparkles, User } from '../lib/icons'
 import { api } from '../api'
 import { SkillEditor, type Skill } from './SkillEditor'
 import { AgentEditor } from './AgentEditor'
@@ -59,7 +59,7 @@ function CommandRow({ c, prefix = '/', onPick }: { c: Command; prefix?: string; 
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className="font-mono text-[13px] text-fg">{prefix}{name}</span>
         {c.argumentHint && <span className="font-mono text-[11px] text-faint">{c.argumentHint}</span>}
-        {plugin && <span className="rounded bg-surface2 px-1.5 text-[10px] text-muted">{plugin}</span>}
+        {plugin && <span className="rounded-sm bg-surface2 px-1.5 text-[10px] text-muted">{plugin}</span>}
       </div>
       {c.description && <div className="mt-0.5 line-clamp-2 text-xs text-muted">{c.description.replace(/^\([^)]*\)\s*/, '')}</div>}
     </button>
@@ -159,7 +159,7 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
                     <div className="font-mono text-[13px]">{prefix}{m.name}</div>
                     <div className="line-clamp-1 text-xs text-muted">{m.description}</div>
                   </button>
-                  {!m.readOnly && <button title="Изменить" onClick={() => setEditing(m)} className="rounded p-1 text-faint hover:bg-line hover:text-fg"><Pencil size={13} /></button>}
+                  {!m.readOnly && <button title="Изменить" onClick={() => setEditing(m)} className="rounded-sm p-1 text-faint hover:bg-line hover:text-fg"><Pencil size={13} /></button>}
                 </div>
               ))}
               {mine.length === 0 && <div className="px-2 py-1.5 text-xs text-faint">Своих скиллов пока нет. {agent} подключает скилл по описанию задачи или по команде «{prefix}имя».</div>}
@@ -218,7 +218,7 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <span className="font-mono text-[13px]">{a.name}</span>
-                      <span className="rounded bg-surface2 px-1.5 text-[10px] text-muted group-hover:bg-line">{SCOPE_LABEL[a.scope]}{a.source === 'config' ? ' · config.toml' : ''}</span>
+                      <span className="rounded-sm bg-surface2 px-1.5 text-[10px] text-muted group-hover:bg-line">{SCOPE_LABEL[a.scope]}{a.source === 'config' ? ' · config.toml' : ''}</span>
                       {(a.error || a.trusted === false) && (
                         <span title={a.error || 'Проект не доверен в Codex — роль не загрузится'} className="flex items-center gap-0.5 text-[10px] text-warn">
                           <AlertTriangle size={11} /> {a.error ? 'ошибка' : 'не доверен'}
@@ -227,8 +227,8 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
                     </div>
                     <div className="line-clamp-1 text-xs text-muted">{a.description}</div>
                   </div>
-                  {!a.error && <button title="Поручить задачу" onClick={() => assign(a.name)} className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-muted hover:bg-line hover:text-fg"><Send size={12} /> Поручить</button>}
-                  {!a.readOnly && <button title="Изменить" onClick={() => setEditingAgent(a)} className="rounded p-1 text-faint hover:bg-line hover:text-fg"><Pencil size={13} /></button>}
+                  {!a.error && <button title="Поручить задачу" onClick={() => assign(a.name)} className="flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-muted hover:bg-line hover:text-fg"><Send size={12} /> Поручить</button>}
+                  {!a.readOnly && <button title="Изменить" onClick={() => setEditingAgent(a)} className="rounded-sm p-1 text-faint hover:bg-line hover:text-fg"><Pencil size={13} /></button>}
                 </div>
               ))}
               {myAgents.length === 0 && (
@@ -273,7 +273,7 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
                     <div className="flex items-center gap-2 text-sm font-medium"><Bot size={14} className="shrink-0 text-accent" /> <span className="truncate">{a.name}</span></div>
                     {a.description && <div className="mt-0.5 line-clamp-3 text-xs text-muted">{a.description}</div>}
                   </div>
-                  <button title="Поручить задачу" onClick={() => assign(a.name)} className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-muted hover:bg-line hover:text-fg"><Send size={12} /> Поручить</button>
+                  <button title="Поручить задачу" onClick={() => assign(a.name)} className="flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-muted hover:bg-line hover:text-fg"><Send size={12} /> Поручить</button>
                 </div>
               ))}
               {caps.agents.length === 0 && engine === 'codex' && caps.supports_agents === false && (

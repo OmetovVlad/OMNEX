@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Check, LoaderCircle, RotateCw } from 'lucide-react'
+import { ArrowUpCircle, Check, LoaderCircle, RotateCw } from '../lib/icons'
 import { useState } from 'react'
 import { closeWindow } from '../lib/windows'
 import { plural, timeAgo } from '../lib/format'

@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from 'lucide-react'
+import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
 import { useTeamSize } from './DelegationTeam'
 import { ComposerAddons } from './ComposerAddons'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
@@ -276,7 +276,7 @@ export function Composer({ view }: { view: SessionView }) {
           </div>
         )}
         <div
-          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[22px] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
+          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[calc(22px*var(--radius-scale,1))] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()

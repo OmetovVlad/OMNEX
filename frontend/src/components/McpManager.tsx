@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ExternalLink, Loader2, Plus, Search, Trash2 } from 'lucide-react'
+import { ExternalLink, Loader2, Plus, Search, Trash2 } from '../lib/icons'
 import { api } from '../api'
 import { invalidateCaps, toast } from '../store'
 

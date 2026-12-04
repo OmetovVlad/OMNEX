@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, Copy, Download, Eye, EyeOff, File, FileCode2, FileImage, FileText, Folder, FolderOpen, FolderPlus, HardDrive, Home, LayoutGrid, List, Loader2, Menu, Monitor, PanelLeft, Pencil, RefreshCw, Search, Star, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, Copy, Download, Eye, EyeOff, File, FileCode2, FileImage, FileText, Folder, FolderOpen, FolderPlus, HardDrive, Home, LayoutGrid, List, Loader2, Menu, Monitor, PanelLeft, Pencil, RefreshCw, Search, Star, X } from '../lib/icons'
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { api } from '../api'
 import { downloadFile, fileSize, type Uploaded } from '../lib/files'
@@ -277,7 +277,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
           <button title="Перейти" aria-label="Перейти по пути" disabled={resolving} className="explorer-icon">{resolving ? <Loader2 size={15} className="animate-spin" /> : <ArrowRight size={15} />}</button>
         </form> : <div ref={crumbsRef} className="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap text-xs" aria-label="Текущий путь">
           {!path && <span className="text-muted">{pc}</span>}
-          {breadcrumbs(currentPath).map((part) => <span key={part.path} className="flex shrink-0 items-center"><ChevronRight size={12} className="text-faint" /><button title={part.path} className="rounded px-1.5 py-1 hover:bg-surface2" onClick={() => navigate(part.path)}>{part.name}</button></span>)}
+          {breadcrumbs(currentPath).map((part) => <span key={part.path} className="flex shrink-0 items-center"><ChevronRight size={12} className="text-faint" /><button title={part.path} className="rounded-sm px-1.5 py-1 hover:bg-surface2" onClick={() => navigate(part.path)}>{part.name}</button></span>)}
           <button aria-label="Ввести путь" title="Ввести путь (Ctrl+L)" className="min-w-6 flex-1 self-stretch" onClick={() => { setAddress(currentPath); setEditing(true) }}>&nbsp;</button>
         </div>}
         {!editing && <button aria-label="Изменить путь" title="Ввести путь (Ctrl+L)" className="explorer-icon" onClick={() => { setAddress(currentPath); setEditing(true) }}><Pencil size={13} /></button>}
@@ -361,7 +361,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
                   <EntryIcon entry={entry} size={layout === 'grid' ? 40 : 19} />
                   <span className={`min-w-0 text-[13px] ${layout === 'grid' ? 'line-clamp-2 w-full text-center break-words' : 'truncate'}`}>{entry.name}</span>
                 </div>
-                {layout === 'list' && <><span className="explorer-column-mtime truncate text-[11px] text-faint">{date(entry.mtime)}</span><span className="explorer-column-type truncate text-[11px] text-faint">{entryType(entry)}</span><span className="text-right text-[11px] text-faint">{entry.dir ? <button className="ml-auto flex rounded p-1 hover:bg-line" title={`Открыть папку ${entry.name}`} aria-label={`Открыть папку ${entry.name}`} onClick={(e) => { e.stopPropagation(); navigate(entry.path) }}><ChevronRight size={15} /></button> : fileSize(entry.size)}</span></>}
+                {layout === 'list' && <><span className="explorer-column-mtime truncate text-[11px] text-faint">{date(entry.mtime)}</span><span className="explorer-column-type truncate text-[11px] text-faint">{entryType(entry)}</span><span className="text-right text-[11px] text-faint">{entry.dir ? <button className="ml-auto flex rounded-sm p-1 hover:bg-line" title={`Открыть папку ${entry.name}`} aria-label={`Открыть папку ${entry.name}`} onClick={(e) => { e.stopPropagation(); navigate(entry.path) }}><ChevronRight size={15} /></button> : fileSize(entry.size)}</span></>}
                 {layout === 'grid' && <span className="text-[10px] text-faint">{entry.dir ? 'Папка' : fileSize(entry.size)}</span>}
               </div>
             })}

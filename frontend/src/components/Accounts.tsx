@@ -1,4 +1,4 @@
-import { Check, Clipboard, ExternalLink, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react'
+import { Check, Clipboard, ExternalLink, Pencil, Plus, RotateCw, Trash2 } from '../lib/icons'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api } from '../api'
 import { ENGINES, ENGINE_NAME } from '../lib/sessions'

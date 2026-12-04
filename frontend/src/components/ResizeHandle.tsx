@@ -10,14 +10,15 @@ export function ResizeHandle({ label, value, min, max, onChange, onReset, edge =
   max: number
   onChange: (value: number) => void
   onReset: () => void
-  edge?: 'left' | 'right' | 'bottom'
+  edge?: 'left' | 'right' | 'top' | 'bottom'
   scale?: number
   className?: string
 }) {
   const drag = useRef<{ origin: number; size: number; limits: SizeLimits; pointer: number } | null>(null)
   const [dragging, setDragging] = useState(false)
-  const vertical = edge !== 'bottom'
-  const direction = edge === 'left' ? -1 : 1
+  const vertical = edge === 'left' || edge === 'right'
+  // Ручка слева или сверху: тянем от элемента — он растёт.
+  const direction = edge === 'left' || edge === 'top' ? -1 : 1
   const limits = { min, max: Math.max(min, max) }
   const effective = clampSize(value, limits)
 

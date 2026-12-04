@@ -1,4 +1,4 @@
-import { FileText, FolderOpen } from 'lucide-react'
+import { FileText, FolderOpen } from '../lib/icons'
 import { openFiles } from '../store'
 
 /** Файл на ПК: по нажатию открывается в проводнике с предпросмотром. */

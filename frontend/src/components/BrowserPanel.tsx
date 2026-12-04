@@ -1,4 +1,4 @@
-import { AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Globe, Hand, Monitor, Plus, Power, RefreshCw, Send, Smartphone, X } from 'lucide-react'
+import { AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Globe, Hand, Monitor, Plus, Power, RefreshCw, Send, Smartphone, X } from '../lib/icons'
 import { useEffect, useRef, useState } from 'react'
 import { api, getToken } from '../api'
 import { takeBrowserRequest, toast, useStore } from '../store'

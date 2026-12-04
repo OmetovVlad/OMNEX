@@ -13,6 +13,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from . import theme_assets
+
 router = APIRouter(prefix="/api/marketplace")
 PAGE_SIZE = 24
 MAX_PAGE = 42
@@ -61,6 +63,16 @@ class Palette(ManifestModel):
         return self
 
 
+REPO_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}){0,7}")
+
+
+def _check_repo_path(path: str, suffix: str = "") -> None:
+    """Путь внутри репозитория: без «..», начальных точек и обратных слешей."""
+    if path and (not REPO_PATH.fullmatch(path) or any(part.strip(".") == "" for part in path.split("/"))
+                 or not path.lower().endswith(suffix)):
+        raise ValueError("Invalid repository path")
+
+
 class Manifest(ManifestModel):
     schema_version: Literal[1]
     name: str = Field(min_length=1, max_length=80)
@@ -72,6 +84,100 @@ class Theme(Manifest):
     type: Literal["theme"]
     base: Literal["light", "dark"]
     colors: Palette
+
+
+# ---------- Тема v2: стиль, шрифты, раскладка и иконки ----------
+
+SLOTS = ("sidebar", "main", "panel", "rail")
+AREA_ROW = r"^(?:sidebar|main|panel|rail|\.)(?: (?:sidebar|main|panel|rail|\.)){0,5}$"
+FONT_FAMILY = r"^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$"
+
+
+def layout_places(areas: list[str]) -> dict[str, str]:
+    """Где каждая область стоит относительно main: left, right, top или bottom.
+
+    Правила совпадают с frontend/src/lib/theme-layout.ts: все четыре области на месте,
+    каждая — прямоугольник и лежит строго с одной стороны от main (не по диагонали).
+    """
+    grid = [row.split(" ") for row in areas]
+    if len({len(row) for row in grid}) != 1:
+        raise ValueError("Layout rows must have the same number of cells")
+    boxes: dict[str, list[int]] = {}
+    for y, row in enumerate(grid):
+        for x, name in enumerate(row):
+            if name == ".":
+                continue
+            box = boxes.setdefault(name, [x, y, x, y, 0])
+            box[0], box[1], box[2], box[3] = min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)
+            box[4] += 1
+    if set(boxes) != set(SLOTS):
+        raise ValueError("Layout must place sidebar, main, panel and rail")
+    for x0, y0, x1, y1, count in boxes.values():
+        if count != (x1 - x0 + 1) * (y1 - y0 + 1):
+            raise ValueError("Layout areas must be rectangles")
+    mx0, my0, mx1, my1, _ = boxes["main"]
+    places = {}
+    for name in ("sidebar", "panel", "rail"):
+        x0, y0, x1, y1, _ = boxes[name]
+        sides = [side for side, ok in (("left", x1 < mx0), ("right", x0 > mx1), ("top", y1 < my0), ("bottom", y0 > my1)) if ok]
+        if len(sides) != 1:
+            raise ValueError("Each area must lie on exactly one side of main")
+        places[name] = sides[0]
+    return places
+
+
+class Style(ManifestModel):
+    radius: float = Field(default=1, ge=0, le=2)
+    pills: bool = True
+    shadows: Literal["default", "flat"] = "default"
+    density: Literal["compact", "default", "comfortable"] = "default"
+
+
+class Font(ManifestModel):
+    file: str = Field(default="", max_length=200)
+    family: list[Annotated[str, Field(pattern=FONT_FAMILY)]] = Field(default_factory=list, max_length=6)
+    weight: str = Field(default="400", pattern=r"^[1-9]00(?: [1-9]00)?$")
+
+    @model_validator(mode="after")
+    def source(self):
+        if not self.file and not self.family:
+            raise ValueError("Font needs a file or a family")
+        _check_repo_path(self.file, ".woff2")
+        return self
+
+
+class Fonts(ManifestModel):
+    sans: Font | None = None
+    mono: Font | None = None
+    brand: Font | None = None
+
+
+class Layout(ManifestModel):
+    areas: list[Annotated[str, Field(pattern=AREA_ROW)]] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def valid(self):
+        layout_places(self.areas)
+        return self
+
+
+class ThemeV2(Manifest):
+    """Тема с файлами ставится с конкретного коммита, как аддон v2."""
+    schema_version: Literal[2]
+    type: Literal["theme"]
+    base: Literal["light", "dark"]
+    colors: Palette | None = None
+    style: Style | None = None
+    fonts: Fonts | None = None
+    layout: Layout | None = None
+    icons: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def complete(self):
+        if not (self.colors or self.style or self.fonts or self.layout or self.icons):
+            raise ValueError("Theme changes nothing")
+        _check_repo_path(self.icons, ".svg")
+        return self
 
 
 class Action(ManifestModel):
@@ -87,7 +193,6 @@ class Addon(Manifest):
 SETTING_KEY = r"^[a-z][a-z0-9_]{0,31}$"
 HTTPS_URL = r"^https://[^\s{}]{1,2040}$"
 ORIGIN = r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$"
-REPO_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}){0,7}")
 HEADER_NAME = r"^[A-Za-z0-9-]{1,64}$"
 TEMPLATE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
 
@@ -144,10 +249,8 @@ class Panel(ManifestModel):
 
     @model_validator(mode="after")
     def paths(self):
-        # Путь внутри репозитория: без «..», начальных точек и обратных слешей.
         for path in (self.entry, self.icon):
-            if path and (not REPO_PATH.fullmatch(path) or any(part.strip(".") == "" for part in path.split("/"))):
-                raise ValueError("Invalid repository path")
+            _check_repo_path(path)
         return self
 
 
@@ -179,11 +282,11 @@ class AddonV2(ManifestModel):
 
 
 MANIFEST = TypeAdapter(Annotated[Theme | Addon, Field(discriminator="type")])
-MANIFEST_V2 = TypeAdapter(AddonV2)
+MANIFEST_V2 = TypeAdapter(Annotated[ThemeV2 | AddonV2, Field(discriminator="type")])
 
 
 def parse_manifest(raw: bytes):
-    """v1 — тема или шаблоны; v2 — аддон с панелью, сетью и MCP."""
+    """v1 — палитра или шаблоны; v2 — тема с файлами и раскладкой или аддон с панелью, сетью и MCP."""
     if json.loads(raw).get("schema_version") == 2:
         return MANIFEST_V2.validate_json(raw)
     return MANIFEST.validate_json(raw)
@@ -312,8 +415,28 @@ def package(owner: str, name: str, kind: Kind) -> dict:
         raise HTTPException(422, "Файл omnex.json не соответствует формату маркетплейса.")
     result = {"repo": repo, "revision": revision}
     if manifest.schema_version == 2:
-        # Аддон v2 ставится с конкретного коммита: пользователь видит ровно те разрешения, что будут установлены.
+        # Пакет v2 ставится с конкретного коммита: пользователь видит ровно те разрешения и файлы, что будут установлены.
         commit = head_commit(repo)
         revision, manifest = read_manifest(repo, commit)
+        if manifest.type != kind:
+            raise HTTPException(422, "Файл omnex.json не соответствует формату маркетплейса.")
         result.update(revision=revision, commit=commit)
+        if manifest.type == "theme":
+            result["assets"] = theme_assets.prepare(repo, commit, manifest)
     return {**result, "manifest": manifest.model_dump(by_alias=True, exclude_none=True)}
+
+
+class CommitIn(BaseModel):
+    commit: str = Field(pattern=SHA.pattern)
+
+
+@router.post("/theme-assets/{owner}/{name}")
+def restore_theme_assets(owner: str, name: str, body: CommitIn) -> dict:
+    """Заново скачать файлы установленной темы, если кеш на сервере очистили."""
+    repo = f"{owner}/{name}"
+    if not _valid_repo(repo):
+        raise HTTPException(400, "Неверное имя репозитория GitHub.")
+    _, manifest = read_manifest(repo, body.commit)
+    if manifest.type != "theme" or manifest.schema_version != 2:
+        raise HTTPException(422, "У этой темы нет файлов.")
+    return theme_assets.prepare(repo, body.commit, manifest)

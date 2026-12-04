@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '../lib/icons'
 import { useId, useState } from 'react'
 import { plural } from '../lib/format'
 import type { Item } from '../types'

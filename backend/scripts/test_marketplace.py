@@ -1,6 +1,8 @@
 import base64
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -8,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
 
-from app import marketplace
+from app import marketplace, theme_assets
 
 
 ADDON = {
@@ -94,6 +96,128 @@ class MarketplaceTests(unittest.TestCase):
                     marketplace.package("Author", "Sample", "addon")
                 self.assertEqual(result.exception.status_code, expected)
                 self.assertNotIn("Internal message", result.exception.detail)
+
+
+THEME_V2 = {
+    "schema_version": 2, "type": "theme", "name": "Терминал", "description": "Прямые углы", "version": "2.0.0",
+    "base": "dark", "style": {"radius": 0, "pills": False, "shadows": "flat", "density": "compact"},
+    "fonts": {"sans": {"file": "fonts/sans.woff2", "family": ["IBM Plex Sans"], "weight": "100 900"}, "mono": {"family": ["Consolas"]}},
+    "layout": {"areas": ["sidebar rail", "sidebar panel", "sidebar main"]},
+    "icons": "icons.svg",
+}
+SPRITE = b"""<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg"><defs>
+  <symbol id="send" viewBox="0 0 24 24"><!-- comment --><title>Send</title>
+    <g stroke="currentColor" transform="translate(1 1)" class="x" data-x="1">
+      <path d="M22 2 11 13" style="stroke-width:3; fill:none" onclick="alert(1)"/>
+      <circle cx="5" cy="5" r="2" transform="scale(2)"/>
+    </g>
+  </symbol>
+</defs></svg>"""
+COMMIT = "c" * 40
+
+
+class ThemeV2Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        theme_assets.configure(Path(self.tmp.name))
+
+    def raw(self, files):
+        def fetch(repo, path, ref, limit):
+            self.assertEqual((repo, ref), ("Author/Sample", COMMIT))
+            self.assertLessEqual(len(files[path]), limit)
+            return files[path]
+        return fetch
+
+    def test_package_pins_commit_and_prepares_checked_assets(self):
+        files = {"icons.svg": SPRITE, "fonts/sans.woff2": b"wOF2" + b"\0" * 32}
+        with patch.object(marketplace, "_github_json", return_value=github_file(THEME_V2)), \
+                patch.object(marketplace, "head_commit", return_value=COMMIT), \
+                patch.object(marketplace, "github_raw", side_effect=self.raw(files)) as raw:
+            result = marketplace.package("Author", "Sample", "theme")
+            self.assertEqual(marketplace.package("Author", "Sample", "theme"), result)
+        self.assertEqual(raw.call_count, 2, "повторный просмотр берёт файлы из кеша")
+        self.assertEqual((result["commit"], result["manifest"]["layout"]), (COMMIT, THEME_V2["layout"]))
+        self.assertEqual(result["assets"]["fonts"], ["sans"])
+        self.assertEqual(result["assets"]["icons"], {"send": {"width": 24.0, "height": 24.0, "node": [
+            ["path", {"stroke": "currentColor", "stroke-width": "3", "fill": "none", "d": "M22 2 11 13", "transform": "translate(1 1)"}],
+            ["circle", {"stroke": "currentColor", "cx": "5", "cy": "5", "r": "2", "transform": "translate(1 1) scale(2)"}],
+        ]}})
+        response = theme_assets.font("Author", "Sample", COMMIT, "sans.woff2")
+        self.assertEqual(response.media_type, "font/woff2")
+        self.assertIn("immutable", response.headers["cache-control"])
+        self.assertEqual(response.headers["content-security-policy"], "default-src 'none'")
+
+    def test_font_route_serves_only_prepared_slots(self):
+        for args in (("Author", "Sample", COMMIT, "sans.woff2"), ("Author", "Sample", COMMIT, "meta.json"),
+                     ("Author", "..", COMMIT, "sans.woff2"), ("Author", "Sample", "HEAD", "sans.woff2")):
+            with self.subTest(args=args), self.assertRaises(HTTPException) as error:
+                theme_assets.font(*args)
+            self.assertEqual(error.exception.status_code, 404)
+
+    def test_restore_downloads_assets_again_after_cache_loss(self):
+        files = {"icons.svg": SPRITE, "fonts/sans.woff2": b"wOF2"}
+        with patch.object(marketplace, "_github_json", return_value=github_file(THEME_V2)), \
+                patch.object(marketplace, "github_raw", side_effect=self.raw(files)):
+            restored = marketplace.restore_theme_assets("Author", "Sample", marketplace.CommitIn(commit=COMMIT))
+        self.assertEqual(restored["fonts"], ["sans"])
+        with patch.object(marketplace, "_github_json", return_value=github_file(THEME)), self.assertRaises(HTTPException) as error:
+            marketplace.restore_theme_assets("Author", "Sample", marketplace.CommitIn(commit=COMMIT))
+        self.assertEqual(error.exception.status_code, 422)
+
+    def test_bad_font_or_icon_files_are_rejected_before_install(self):
+        cases = [
+            ({"icons.svg": SPRITE, "fonts/sans.woff2": b"\0\1\0\0 truetype"}, "WOFF2"),
+            ({"icons.svg": b'<svg xmlns="http://www.w3.org/2000/svg"><symbol id="send"><image href="https://x"/></symbol></svg>'}, "image"),
+            ({"icons.svg": b'<!DOCTYPE svg [<!ENTITY x "y">]><svg><symbol id="send"><path d="M0 0"/></symbol></svg>'}, "DOCTYPE"),
+            ({"icons.svg": b'<svg><symbol id="send"><path d="M0 0" fill="url(#g)"/></symbol></svg>'}, "fill"),
+            ({"icons.svg": b'<svg xmlns:x="https://evil.test"><symbol id="send"><x:script/></symbol></svg>'}, "пространств"),
+            ({"icons.svg": b'<svg><symbol id="send"><path d="M0 0"></svg>'}, "Иконки темы"),
+        ]
+        for files, message in cases:
+            theme_assets.configure(Path(tempfile.mkdtemp(dir=self.tmp.name)))
+            with self.subTest(message=message), patch.object(marketplace, "_github_json", return_value=github_file(THEME_V2)), \
+                    patch.object(marketplace, "head_commit", return_value=COMMIT), \
+                    patch.object(marketplace, "github_raw", side_effect=self.raw(files)), self.assertRaises(HTTPException) as error:
+                marketplace.package("Author", "Sample", "theme")
+            self.assertEqual(error.exception.status_code, 422)
+            self.assertIn(message, error.exception.detail)
+
+    def test_invalid_v2_themes_are_rejected(self):
+        invalid = [
+            {k: v for k, v in THEME_V2.items() if k not in ("style", "fonts", "layout", "icons")},
+            {**THEME_V2, "script": "theme.js"},
+            {**THEME_V2, "css": "body { display: none }"},
+            {**THEME_V2, "style": {"radius": 3}},
+            {**THEME_V2, "style": {"density": "huge"}},
+            {**THEME_V2, "fonts": {"sans": {"file": "fonts/sans.ttf"}}},
+            {**THEME_V2, "fonts": {"sans": {"family": ["Inter'; } body { x: url(y)"]}}},
+            {**THEME_V2, "fonts": {"sans": {}}},
+            {**THEME_V2, "icons": "../icons.svg"},
+            {**THEME_V2, "icons": "icons.png"},
+            {**THEME_V2, "layout": {"areas": ["sidebar main panel"]}},
+            {**THEME_V2, "layout": {"areas": ["sidebar main panel rail chat"]}},
+            {**THEME_V2, "layout": {"areas": ["sidebar main rail", "panel panel"]}},
+            {**THEME_V2, "layout": {"areas": ["panel sidebar", "sidebar main", "rail rail"]}},
+            {**THEME_V2, "layout": {"areas": ["panel .", ". main", "sidebar rail"]}},
+        ]
+        for manifest in invalid:
+            with self.subTest(manifest=manifest), patch.object(marketplace, "_github_json", return_value=github_file(manifest)):
+                with self.assertRaises(HTTPException) as error:
+                    marketplace.package("Author", "Sample", "theme")
+                self.assertEqual(error.exception.status_code, 422)
+
+    def test_layout_places_follow_main(self):
+        self.assertEqual(marketplace.layout_places(["sidebar main panel rail"]), {"sidebar": "left", "panel": "right", "rail": "right"})
+        self.assertEqual(marketplace.layout_places(["sidebar rail", "sidebar panel", "sidebar main"]), {"sidebar": "left", "panel": "top", "rail": "top"})
+        self.assertEqual(marketplace.layout_places(["rail rail", "main sidebar", "panel panel"]), {"sidebar": "right", "panel": "bottom", "rail": "top"})
+
+    def test_example_themes_are_valid(self):
+        examples = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "marketplace-examples"
+        for name in ("theme.json", "theme-v2.json"):
+            with self.subTest(name=name):
+                marketplace.parse_manifest((examples / name).read_bytes())
 
 
 if __name__ == "__main__":

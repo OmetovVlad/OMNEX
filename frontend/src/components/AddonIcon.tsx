@@ -1,4 +1,4 @@
-import { Package } from 'lucide-react'
+import { Package } from '../lib/icons'
 import type { ServerAddon } from '../lib/addons'
 
 /** SVG аддона рисуется маской — цветом текущей темы, как иконки lucide. Скрипты в маске не выполняются. */

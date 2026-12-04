@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config
-from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons
+from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets
 from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
@@ -44,6 +44,7 @@ cfg = load_config()
 mgr = Manager(cfg, ENV_PATH)
 hidden_projects = HiddenProjects(cfg.data_dir)
 addons.configure(cfg.data_dir)
+theme_assets.configure(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
 browser = Browser(cfg)
 mgr.browser = browser
@@ -150,7 +151,8 @@ async def guard(request: Request, call_next):
     if request.method not in SAFE_METHODS and not origin_ok(request.headers.get("origin")):
         return JSONResponse({"detail": "Недопустимый Origin"}, status_code=403)
     response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
+    # Неизменяемые файлы (шрифты тем по коммиту) сами задают долгий кеш; всё остальное — no-store.
+    response.headers.setdefault("Cache-Control", "no-store")
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -170,6 +172,8 @@ def require_auth(request: Request) -> None:
 app.include_router(mcp.router, dependencies=[Depends(require_auth)])
 app.include_router(marketplace.router, dependencies=[Depends(require_auth)])
 app.include_router(addons.router, dependencies=[Depends(require_auth)])
+# Без входа: только уже скачанные шрифты тем, см. theme_assets.py.
+app.include_router(theme_assets.router)
 
 # --- вход ---
 class LoginIn(BaseModel):

@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { Terminal as TerminalIcon, X } from 'lucide-react'
+import { Terminal as TerminalIcon, X } from '../lib/icons'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { usePcName } from '../lib/pc'

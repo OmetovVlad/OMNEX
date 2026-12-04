@@ -1,4 +1,4 @@
-import { AlarmClock, ChevronDown, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
+import { AlarmClock, ChevronDown, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupChatItems } from '../lib/chat-items'
 import { cliEngine, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
@@ -82,7 +82,7 @@ function Header({ view }: { view: SessionView }) {
       <button aria-label="Меню" className="rounded-md p-1.5 text-muted hover:bg-surface2 md:hidden" onClick={() => toggleSidebar(true)}>
         <Menu size={19} />
       </button>
-      <span className="hidden md:block">{job ? <span className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] bg-surface2 text-accent"><AlarmClock size={15} /></span> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={26} />}</span>
+      <span className="hidden md:block">{job ? <span className="flex h-[26px] w-[26px] items-center justify-center rounded-[calc(7px*var(--radius-scale,1))] bg-surface2 text-accent"><AlarmClock size={15} /></span> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={26} />}</span>
       <div className="min-w-0 flex-1">
         {/* на мобиле сверху — только проект, чаты переключаются вкладками ниже */}
         <div className="flex min-w-0 items-center gap-1.5 md:hidden">

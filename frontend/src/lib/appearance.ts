@@ -1,4 +1,4 @@
-import { AlarmClock, Bot, Building2, Sparkles, Store } from 'lucide-react'
+import { AlarmClock, Bot, Building2, Sparkles, Store } from './icons'
 import { create } from 'zustand'
 
 /**

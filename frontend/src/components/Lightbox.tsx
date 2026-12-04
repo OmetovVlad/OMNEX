@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { X } from '../lib/icons'
 import { useEffect } from 'react'
 import { closeLightbox, useStore } from '../store'
 

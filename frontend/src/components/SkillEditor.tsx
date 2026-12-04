@@ -1,4 +1,4 @@
-import { FolderOpen, Trash2, User } from 'lucide-react'
+import { FolderOpen, Trash2, User } from '../lib/icons'
 import { Window } from './Window'
 import { useState } from 'react'
 import { Select } from './Dropdown'

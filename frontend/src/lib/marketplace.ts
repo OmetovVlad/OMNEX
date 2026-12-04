@@ -2,23 +2,60 @@ import { create } from 'zustand'
 import type { AddonV2Manifest } from './addons'
 
 export const PALETTE_KEYS = ['bg', 'side', 'surface', 'surface2', 'line', 'fg', 'muted', 'faint', 'accent', 'accent-hi', 'on-accent'] as const
+export type Palette = Record<typeof PALETTE_KEYS[number], string>
 export type PackageKind = 'theme' | 'addon'
 type Manifest = { schema_version?: 1; name: string; description: string; version: string }
-export type ThemeManifest = Manifest & { type: 'theme'; base: 'light' | 'dark'; colors: Record<typeof PALETTE_KEYS[number], string> }
+
+/** Палитры встроенных тем — те же значения, что в index.css. Тема без colors наследует палитру своей основы. */
+export const BASE_PALETTES: Record<'light' | 'dark', Palette> = {
+  dark: { bg: '#0e0f11', side: '#0a0b0d', surface: '#141518', surface2: '#1c1e22', line: '#23262b', fg: '#f3f3f4', muted: '#8a8e96',
+    faint: '#686c74', accent: '#f3f3f4', 'accent-hi': '#ffffff', 'on-accent': '#0e0f11' },
+  light: { bg: '#fafafa', side: '#f3f3f4', surface: '#ffffff', surface2: '#ececee', line: '#e3e5e9', fg: '#16171a', muted: '#555a63',
+    faint: '#7d828b', accent: '#1f2023', 'accent-hi': '#3a3c42', 'on-accent': '#ffffff' },
+}
+
+export type ThemeStyle = { radius: number; pills: boolean; shadows: 'default' | 'flat'; density: 'compact' | 'default' | 'comfortable' }
+export type FontSlot = 'sans' | 'mono' | 'brand'
+export type ThemeFont = { file: string; family: string[]; weight: string }
+export type ThemeLayoutSpec = { areas: string[] }
+type ThemeV1Manifest = Manifest & { type: 'theme'; base: 'light' | 'dark'; colors: Palette }
+/** Тема v2: ставится с коммита, может менять стиль, шрифты, раскладку и иконки. Всё, кроме base, необязательно. */
+export type ThemeV2Manifest = Omit<Manifest, 'schema_version'> & {
+  schema_version: 2
+  type: 'theme'
+  base: 'light' | 'dark'
+  colors?: Palette
+  style?: ThemeStyle
+  fonts?: Partial<Record<FontSlot, ThemeFont>>
+  layout?: ThemeLayoutSpec
+  icons?: string
+}
+export type ThemeManifest = ThemeV1Manifest | ThemeV2Manifest
+/** Иконка темы: фигуры с атрибутами из белого списка сервера (theme_assets.py). */
+export type ThemeIcon = { width: number; height: number; node: [string, Record<string, string>][] }
+export type ThemeAssets = { icons: Record<string, ThemeIcon>; fonts: FontSlot[] }
 type AddonManifest = Manifest & { type: 'addon'; actions: { label: string; text: string }[] }
-export type MarketPackage = { repo: string; revision: string; manifest: ThemeManifest | AddonManifest }
-/** Ответ каталога: аддон v2 приходит с коммитом, на котором его можно установить. */
-export type RemotePackage = { repo: string; revision: string; commit?: string; manifest: ThemeManifest | AddonManifest | AddonV2Manifest }
-export const isV2 = (manifest: RemotePackage['manifest']): manifest is AddonV2Manifest => manifest.schema_version === 2
+export type MarketPackage = { repo: string; revision: string; commit?: string; assets?: ThemeAssets; manifest: ThemeManifest | AddonManifest }
+/** Ответ каталога: пакеты v2 приходят с коммитом, на котором их можно установить. */
+export type RemotePackage = { repo: string; revision: string; commit?: string; assets?: ThemeAssets; manifest: ThemeManifest | AddonManifest | AddonV2Manifest }
+export const isV2 = (manifest: RemotePackage['manifest']): manifest is AddonV2Manifest => manifest.schema_version === 2 && manifest.type === 'addon'
+export const themeColors = (manifest: ThemeManifest): Palette => manifest.colors ?? BASE_PALETTES[manifest.base]
 
 const STORAGE = 'marketplace:v1'
+
+function validTheme(entry: any) {
+  const manifest = entry.manifest
+  if (!['light', 'dark'].includes(manifest.base)) return false
+  if (manifest.schema_version !== 2) return !!manifest.colors
+  return typeof entry.commit === 'string' && !!entry.assets && typeof entry.assets.icons === 'object' && Array.isArray(entry.assets.fonts)
+}
 
 function readInstalled(): MarketPackage[] {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE) || '[]')
     return Array.isArray(stored) ? stored.filter((entry) => (
       typeof entry?.repo === 'string' && typeof entry.revision === 'string' && typeof entry.manifest?.name === 'string'
-      && (entry.manifest.type === 'theme' ? entry.manifest.colors && ['light', 'dark'].includes(entry.manifest.base)
+      && (entry.manifest.type === 'theme' ? validTheme(entry)
         : entry.manifest.type === 'addon' && Array.isArray(entry.manifest.actions))
     )) : []
   } catch { return [] }

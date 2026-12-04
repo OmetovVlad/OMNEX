@@ -1,5 +1,8 @@
 export const PANEL_SPECS = {
   sidebar: { default: 290, min: 220, max: 480 },
+  // Высоты для раскладок тем, где меню или панель стоят над или под основной областью.
+  sidebarHeight: { default: 260, min: 140, max: 900 },
+  panelHeight: { default: 360, min: 200, max: 1400 },
   explorerNav: { default: 182, min: 140, max: 360 },
   filePreview: { default: 420, min: 260, max: 1600 },
   browser: { default: 640, min: 320, max: 1600 },

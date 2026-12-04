@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy } from '../lib/icons'
 import { memo, useState, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
@@ -21,7 +21,7 @@ export function CopyButton({ text, className = '' }: { text: string; className?:
     <button
       type="button"
       title="Скопировать"
-      className={`rounded p-1 text-faint hover:bg-surface2 hover:text-fg ${className}`}
+      className={`rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg ${className}`}
       onClick={() => {
         navigator.clipboard?.writeText(text)
         setDone(true)

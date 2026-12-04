@@ -1,4 +1,4 @@
-import { Check, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react'
+import { Check, Pencil, Plus, RotateCw, Trash2 } from '../lib/icons'
 import { useMemo, useState, type FormEvent } from 'react'
 import { api } from '../api'
 import { applyAccounts, setDefaultAccount, toast, useStore } from '../store'

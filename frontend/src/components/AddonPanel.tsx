@@ -1,4 +1,4 @@
-import { Loader2, RotateCw, Settings2, TriangleAlert, X } from 'lucide-react'
+import { Loader2, RotateCw, Settings2, TriangleAlert, X } from '../lib/icons'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
 import { addonUrl, openAddonSettings, type ServerAddon } from '../lib/addons'

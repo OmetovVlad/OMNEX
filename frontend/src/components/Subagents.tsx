@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, ChevronRight, Clock, Download, ListTree, Loader2, Square, Terminal, Timer, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Bot, ChevronRight, Clock, Download, ListTree, Loader2, Square, Terminal, Timer, X, type LucideIcon } from '../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { focusAgent, isActive, KIND_LABEL, loadAgentFeed, STATUS_LABEL, stopAgent, useAgentFeed, useAgents, useSessionAgents, useToolAgent } from '../agents'
 import { duration, plural, tokens, when } from '../lib/format'
@@ -46,8 +46,8 @@ function Facts({ node, now }: { node: AgentNode; now: number }) {
   const tools = node.usage?.tool_uses
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
-      {node.background && node.kind === 'agent' && <span className="rounded bg-surface2 px-1.5 text-muted">фон</span>}
-      {node.role && <span className="rounded bg-surface2 px-1.5 text-muted">{node.role}</span>}
+      {node.background && node.kind === 'agent' && <span className="rounded-sm bg-surface2 px-1.5 text-muted">фон</span>}
+      {node.role && <span className="rounded-sm bg-surface2 px-1.5 text-muted">{node.role}</span>}
       {node.account_name && <span>{node.account_name}</span>}
       {node.model && <span className="font-mono">{node.model}</span>}
       {!!total && <span title="Токены субагента">{tokens(total)} ток.</span>}
@@ -121,7 +121,7 @@ function Section({ title, children, defaultOpen = false, extra }: { title: strin
     <div>
       <div className="flex items-center gap-1">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-          className="flex min-h-7 items-center gap-1 rounded text-xs text-muted hover:text-fg">
+          className="flex min-h-7 items-center gap-1 rounded-sm text-xs text-muted hover:text-fg">
           <ChevronRight size={13} className={`transition-transform ${open ? 'rotate-90' : ''}`} />{title}
         </button>
         {extra}
@@ -182,7 +182,7 @@ export function SubagentCard({ item }: { item: Pick<Tool, 'id' | 'name' | 'input
         </button>
         {node && sid && <StopAgentButton node={node} sid={sid} small />}
         <button type="button" onClick={() => setOpen(!open)} title={open ? 'Свернуть' : 'Показать ленту субагента'}
-          className="shrink-0 rounded p-1 text-faint hover:bg-surface2 hover:text-fg">
+          className="shrink-0 rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg">
           <ChevronRight size={14} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
         </button>
       </div>
@@ -253,7 +253,7 @@ function Detail({ sid, node, cwd, onBack }: { sid: string; node: AgentNode; cwd:
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-start gap-2 border-b border-line px-3 py-2">
-        <button type="button" onClick={onBack} title="К списку" className="rounded p-1 text-muted hover:bg-surface2 hover:text-fg"><ArrowLeft size={15} /></button>
+        <button type="button" onClick={onBack} title="К списку" className="rounded-sm p-1 text-muted hover:bg-surface2 hover:text-fg"><ArrowLeft size={15} /></button>
         <StatusIcon node={node} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-1.5 text-sm">
@@ -311,7 +311,7 @@ export function AgentsPanel({ onClose }: { onClose: () => void }) {
           <div className="text-sm font-medium">Задачи сессии</div>
           <div className="text-[11px] text-faint">Субагенты, фоновые команды и пробуждения{active.length ? ` · работают ${active.length}` : ''}</div>
         </div>
-        <button type="button" onClick={onClose} title="Закрыть" className="rounded p-1 text-muted hover:bg-surface2 hover:text-fg"><X size={16} /></button>
+        <button type="button" onClick={onClose} title="Закрыть" className="rounded-sm p-1 text-muted hover:bg-surface2 hover:text-fg"><X size={16} /></button>
       </div>
       {!sid ? (
         <div className="p-4 text-sm text-faint">Откройте чат — здесь появится всё, что агент запустил для задачи.</div>
