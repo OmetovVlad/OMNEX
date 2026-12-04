@@ -43,11 +43,13 @@ class MarketplaceTests(unittest.TestCase):
             {"full_name": "Author/Hidden", "private": True},
             {"full_name": "Author/..", "private": False},
         ]}
-        with patch.object(marketplace.github, "open", return_value=BytesIO(json.dumps(data).encode())) as fetch:
-            expected = {"items": [{"repo": "Author/Night", "description": "Night theme"}], "more": True}
+        summary = {"revision": "b" * 40, "manifest": THEME}
+        with patch.object(marketplace.github, "open", return_value=BytesIO(json.dumps(data).encode())) as fetch,                 patch.object(marketplace, "_summary", return_value=summary) as read:
+            expected = {"items": [{"repo": "Author/Night", "description": "Night theme", **summary}], "more": True}
             self.assertEqual(marketplace._catalog("theme", 1, 0), expected)
             self.assertEqual(marketplace._catalog("theme", 1, 0), expected)
         fetch.assert_called_once()
+        read.assert_called_once_with("Author/Night", "theme")
         url = urlsplit(fetch.call_args.args[0].full_url)
         self.assertEqual((url.scheme, url.netloc, url.path), ("https", "api.github.com", "/search/repositories"))
         self.assertEqual(parse_qs(url.query)["q"], ["topic:omnex-theme is:public archived:false fork:false"])
@@ -238,6 +240,61 @@ class ThemeV2Tests(unittest.TestCase):
         for name in ("theme.json", "theme-v2.json"):
             with self.subTest(name=name):
                 marketplace.parse_manifest((examples / name).read_bytes())
+
+
+class CatalogCardTests(unittest.TestCase):
+    def test_summary_reads_raw_manifest_with_git_revision(self):
+        raw = json.dumps(THEME, ensure_ascii=False).encode()
+        with patch.object(marketplace.github, "open", return_value=BytesIO(raw)) as fetch:
+            summary = marketplace._summary("Author/Night", "theme")
+        self.assertEqual(summary["manifest"], THEME)
+        # Тот же хеш, что GitHub API отдаёт как sha файла: по нему список видит обновление.
+        self.assertEqual(summary["revision"], marketplace.blob_sha(raw))
+        self.assertEqual(fetch.call_args.args[0].full_url, "https://raw.githubusercontent.com/Author/Night/HEAD/omnex.json")
+        with patch.object(marketplace.github, "open", return_value=BytesIO(raw)):
+            self.assertEqual(marketplace._summary("Author/Night", "addon"), {})
+        with patch.object(marketplace.github, "open", return_value=BytesIO(b"{not json")):
+            self.assertEqual(marketplace._summary("Author/Night", "theme"), {})
+
+    def test_raw_file_rejects_bad_refs_before_network(self):
+        for repo, ref in (("Author/..", "HEAD"), ("Author/Night", "main"), ("Author/Night", "../x")):
+            with self.subTest(ref=ref), patch.object(marketplace.github, "open") as fetch, self.assertRaises(HTTPException):
+                marketplace.raw_file(repo, "omnex.json", ref, 100)
+            fetch.assert_not_called()
+
+    def test_preview_serves_only_small_images(self):
+        marketplace._previews.clear()
+        png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+        with patch.object(marketplace, "raw_file", return_value=png) as fetch:
+            response = marketplace.preview("Author", "Night", "shots/preview.png", COMMIT)
+            marketplace.preview("Author", "Night", "shots/preview.png", COMMIT)
+        fetch.assert_called_once_with("Author/Night", "shots/preview.png", COMMIT, marketplace.PREVIEW_SIZE)
+        self.assertEqual((response.media_type, response.body), ("image/png", png))
+        self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+        for path, body in (("preview.svg", png), ("../preview.png", png), ("preview.png", b"<svg onload=alert(1)>")):
+            with self.subTest(path=path), patch.object(marketplace, "raw_file", return_value=body), self.assertRaises(HTTPException):
+                marketplace.preview("Author", "Other", path, "HEAD")
+
+    def test_light_and_dark_variants(self):
+        light = {"bg": "#ffffff", "side": "#f4f4f5", "surface": "#ffffff", "surface2": "#ececee", "line": "#e2e3e6",
+                 "fg": "#141518", "muted": "#565a62", "faint": "#7a7e86", "accent": "#141518", "accent-hi": "#2b2d31",
+                 "on-accent": "#ffffff"}
+        manifest = {**THEME_V2, "colors": COLORS, "variants": {"light": {"colors": light, "glow": ["#8b5cf6"]}}, "preview": "preview.png"}
+        parsed = marketplace.parse_manifest(json.dumps(manifest).encode()).model_dump(by_alias=True, exclude_none=True)
+        self.assertEqual(parsed["variants"], {"light": {"colors": light, "glow": ["#8b5cf6"]}})
+        self.assertEqual(parsed["preview"], "preview.png")
+        invalid = [
+            {**manifest, "variants": {"dark": {"colors": COLORS}}},  # палитра base — в colors
+            {**manifest, "variants": {"light": {"colors": {**light, "muted": "#dddddd"}}}},  # нечитаемо
+            {**manifest, "variants": {"light": {"colors": light, "glow": ["#fff"]}}},
+            {**manifest, "variants": {"sepia": {"colors": light}}},
+            {**manifest, "preview": "preview.gif"},
+            {**manifest, "preview": "../preview.png"},
+            {**THEME, "preview": "https://example.test/x.png"},
+        ]
+        for bad in invalid:
+            with self.subTest(manifest=bad), self.assertRaises(ValueError):
+                marketplace.parse_manifest(json.dumps(bad).encode())
 
 
 if __name__ == "__main__":

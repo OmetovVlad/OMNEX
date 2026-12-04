@@ -1,11 +1,13 @@
 import { api } from '../api'
 import { tg } from './telegram'
-import { PALETTE_KEYS, useMarketplace, type FontSlot, type MarketPackage, type ThemeManifest, type ThemeStyle } from './marketplace'
+import { PALETTE_KEYS, themeGlow, themeMode, themePalette, useMarketplace, type FontSlot, type MarketPackage, type ThemeManifest, type ThemeStyle } from './marketplace'
 import { setThemeIcons } from './theme-icons'
 import { parseLayout, useThemeLayout } from './theme-layout'
 
-export type ThemePref = 'system' | 'light' | 'dark' | `marketplace:${string}`
+/** Режим — светлый, тёмный или как в системе; тема — OMNEX или установленная из Маркетплейса. Выбираются отдельно. */
+export type ThemeMode = 'system' | 'light' | 'dark'
 export type Theme = 'light' | 'dark'
+export type ThemeId = 'omnex' | `marketplace:${string}`
 
 const COLORS: Record<Theme, { bg: string; side: string }> = {
   dark: { bg: '#0e0f11', side: '#0a0b0d' },
@@ -14,24 +16,34 @@ const COLORS: Record<Theme, { bg: string; side: string }> = {
 
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 const PREF_EVENT = 'theme-pref'
+const THEME_KEY = 'theme'
+const MODE_KEY = 'theme-mode'
 
-function installedEntry(pref: string | null) {
-  if (!pref?.startsWith('marketplace:')) return undefined
-  const entry = useMarketplace.getState().installed.find((item) => themePreference(item.repo) === pref)
+// Раньше светлая и тёмная были темами в ключе theme — теперь это режим (index.html переносит так же, до отрисовки).
+const legacy = localStorage.getItem(THEME_KEY)
+if (legacy === 'light' || legacy === 'dark') {
+  localStorage.setItem(MODE_KEY, legacy)
+  localStorage.removeItem(THEME_KEY)
+}
+
+function installedEntry(id: string | null) {
+  if (!id?.startsWith('marketplace:')) return undefined
+  const entry = useMarketplace.getState().installed.find((item) => themePreference(item.repo) === id)
   return entry?.manifest.type === 'theme' ? entry as MarketPackage & { manifest: ThemeManifest } : undefined
 }
 
-function installedTheme(pref: string | null) {
-  return installedEntry(pref)?.manifest
-}
-
-export function themePreference(repo: string): ThemePref {
+export function themePreference(repo: string): ThemeId {
   return `marketplace:${repo.toLowerCase()}`
 }
 
-export function getPref(): ThemePref {
-  const v = localStorage.getItem('theme')
-  return v === 'light' || v === 'dark' || installedTheme(v) ? v as ThemePref : 'system'
+export function getThemeId(): ThemeId {
+  const id = localStorage.getItem(THEME_KEY)
+  return installedEntry(id) ? id as ThemeId : 'omnex'
+}
+
+export function getMode(): ThemeMode {
+  const mode = localStorage.getItem(MODE_KEY)
+  return mode === 'light' || mode === 'dark' ? mode : 'system'
 }
 
 export function subscribeTheme(listener: () => void) {
@@ -46,8 +58,15 @@ export function systemTheme(): Theme {
   return media.matches ? 'dark' : 'light'
 }
 
-export function effective(pref: ThemePref = getPref()): Theme {
-  return pref === 'light' || pref === 'dark' ? pref : installedTheme(pref)?.base ?? systemTheme()
+/** Режим, который выбрал пользователь, с «Системной», раскрытой в светлый или тёмный. */
+export function wantedTheme(mode: ThemeMode = getMode()): Theme {
+  return mode === 'system' ? systemTheme() : mode
+}
+
+/** Итоговый режим: если у темы нет палитры для выбранного, она остаётся в своей основе. */
+export function effective(id: ThemeId = getThemeId(), mode: ThemeMode = getMode()): Theme {
+  const manifest = installedEntry(id)?.manifest
+  return manifest ? themeMode(manifest, wantedTheme(mode)) : wantedTheme(mode)
 }
 
 // ---------- стиль темы v2: скругления, плотность, тени ----------
@@ -56,7 +75,7 @@ export function effective(pref: ThemePref = getPref()): Theme {
 const RADII = { xs: 0.125, sm: 0.25, md: 0.375, lg: 0.5, xl: 0.75, '2xl': 1, '3xl': 1.5, '4xl': 2 } as const
 const DENSITY = { compact: 0.22, default: 0.25, comfortable: 0.28 } as const
 
-function applyStyle(root: HTMLElement, manifest: ThemeManifest | undefined) {
+function applyStyle(root: HTMLElement, manifest: ThemeManifest | undefined, theme: Theme) {
   const style = manifest?.schema_version === 2 ? manifest.style : undefined
   const radius = typeof style?.radius === 'number' && style.radius >= 0 && style.radius <= 2 ? style.radius : 1
   for (const [key, rem] of Object.entries(RADII)) {
@@ -73,14 +92,14 @@ function applyStyle(root: HTMLElement, manifest: ThemeManifest | undefined) {
   else root.style.setProperty('--spacing', `${density}rem`)
   if (style?.shadows === 'flat') root.dataset.shadows = 'flat'
   else delete root.dataset.shadows
-  applyIslands(root, style)
+  applyIslands(root, style, manifest ? themeGlow(manifest, theme) : [])
 }
 
 const HEX = /^#[0-9a-f]{6}$/i
 const ISLAND_FLAGS = ['main', 'split', 'glass', 'outline'] as const
 
 /** Островки и свечение: значения проверены сервером, но тема могла лежать в localStorage со старых версий. */
-function applyIslands(root: HTMLElement, style: ThemeStyle | undefined) {
+function applyIslands(root: HTMLElement, style: ThemeStyle | undefined, colors: string[]) {
   const islands = style?.islands
   const gap = Number(islands?.gap)
   const radius = Number(islands?.radius)
@@ -98,7 +117,7 @@ function applyIslands(root: HTMLElement, style: ThemeStyle | undefined) {
     root.style.removeProperty('--island-gap')
     root.style.removeProperty('--island-radius')
   }
-  const glow = (Array.isArray(style?.glow) ? style.glow : []).filter((color) => typeof color === 'string' && HEX.test(color)).slice(0, 3)
+  const glow = (Array.isArray(colors) ? colors : []).filter((color) => typeof color === 'string' && HEX.test(color)).slice(0, 3)
   if (glow.length) {
     root.dataset.glow = ''
     // Меньше трёх цветов — повторяем последний: градиентам нужны все три переменные.
@@ -155,16 +174,16 @@ function restoreAssets(entry: MarketPackage) {
   restoring = key
   const path = entry.repo.split('/').map(encodeURIComponent).join('/')
   api(`/api/marketplace/theme-assets/${path}`, { method: 'POST', json: { commit: entry.commit } })
-    .then(() => { if (installedEntry(getPref()) === entry) applyTheme() })
+    .then(() => { if (installedEntry(getThemeId()) === entry) applyTheme() })
     .catch(() => { /* шрифт остаётся системным */ })
 }
 
 export function applyTheme(animate = false) {
-  const pref = getPref()
-  const theme = effective(pref)
-  const entry = installedEntry(pref)
+  const id = getThemeId()
+  const theme = effective(id)
+  const entry = installedEntry(id)
   const manifest = entry?.manifest
-  const palette = manifest?.colors
+  const palette = manifest ? themePalette(manifest, theme) : undefined
   const root = document.documentElement
   if (animate) {
     root.classList.add('theme-switching')
@@ -179,7 +198,7 @@ export function applyTheme(animate = false) {
   const canvas = palette?.canvas
   if (typeof canvas === 'string' && HEX.test(canvas)) root.style.setProperty('--color-canvas', canvas)
   else root.style.removeProperty('--color-canvas')
-  applyStyle(root, manifest)
+  applyStyle(root, manifest, theme)
   applyFonts(root, entry)
   const v2 = manifest?.schema_version === 2 ? manifest : undefined
   setThemeIcons(v2?.icons ? entry?.assets?.icons : undefined)
@@ -198,21 +217,37 @@ export function applyTheme(animate = false) {
   if (w?.isVersionAtLeast?.('7.10')) w.setBottomBarColor?.(bg)
 }
 
-export function setPref(pref: ThemePref) {
-  if (pref === 'system') localStorage.removeItem('theme')
-  else localStorage.setItem('theme', pref)
+function changed() {
   applyTheme(true)
   window.dispatchEvent(new Event(PREF_EVENT))
 }
 
+export function setThemeId(id: ThemeId) {
+  if (id === 'omnex') localStorage.removeItem(THEME_KEY)
+  else localStorage.setItem(THEME_KEY, id)
+  changed()
+}
+
+export function setMode(mode: ThemeMode) {
+  if (mode === 'system') localStorage.removeItem(MODE_KEY)
+  else localStorage.setItem(MODE_KEY, mode)
+  changed()
+}
+
+/** Установленную тему обновили: перерисовать, если она выбрана. */
+export function refreshTheme(repo: string) {
+  if (getThemeId() === themePreference(repo)) changed()
+}
+
 let watching = false
-/** Следим за сменой системной темы (и темы Telegram), пока выбрана «Системная». */
+/** Следим за сменой системной темы (и темы Telegram), пока выбран режим «Системная». */
 export function watchSystemTheme(onChange: () => void) {
   if (watching) return
   watching = true
   const update = () => {
-    if (getPref() === 'system') {
+    if (getMode() === 'system') {
       applyTheme(true)
+      window.dispatchEvent(new Event(PREF_EVENT))
       onChange()
     }
   }

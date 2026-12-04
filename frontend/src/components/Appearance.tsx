@@ -3,15 +3,12 @@ import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { arrange, moveItem, NAV_ITEMS, PERCENT, resetList, setResizer, setWidthMode, setWidthPercent, toggleHidden, useAppearance, type ListKey, type WidthMode } from '../lib/appearance'
 import { PANEL_SPECS } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
-import { themeColors, useMarketplace, type ThemeManifest } from '../lib/marketplace'
+import { BASE_PALETTES, supportsMode, useMarketplace, type ThemeManifest } from '../lib/marketplace'
 import { useRailTools } from '../lib/rail-tools'
-import { getPref, setPref, subscribeTheme, themePreference, type ThemePref } from '../lib/theme'
+import { getMode, getThemeId, setMode, setThemeId, subscribeTheme, systemTheme, themePreference, wantedTheme, type ThemeMode } from '../lib/theme'
 import { closeWindow, openWindow } from '../lib/windows'
+import { ManifestMini, ThemeMini } from './ThemeMini'
 import { Window, WindowBody } from './Window'
-
-const LIGHT = { bg: '#fafafa', side: '#f3f3f4', surface2: '#e9e9ec', fg: '#18181b', accent: '#d97757' }
-const DARK = { bg: '#0e0f11', side: '#0a0b0d', surface2: '#1f2126', fg: '#e6e9ef', accent: '#d97757' }
-type Swatch = typeof LIGHT
 
 function Section({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -30,40 +27,39 @@ const resetButton = (onClick: () => void) => (
   <button type="button" onClick={onClick} className="rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-surface2 hover:text-fg">Сбросить</button>
 )
 
-/** Миниатюра темы: боковая панель, сообщение и акцентная кнопка. */
-function Mini({ c }: { c: Swatch }) {
+function ThemeCard({ active, label, hint, title = label, preview, onSelect }: { active: boolean; label: string; hint?: string; title?: string; preview: ReactNode; onSelect: () => void }) {
   return (
-    <span className="flex h-full w-full" style={{ background: c.bg }}>
-      <span className="h-full w-[28%]" style={{ background: c.side }} />
-      <span className="flex flex-1 flex-col justify-end gap-1 p-1.5">
-        <span className="ml-auto h-1.5 w-3/5 rounded-full" style={{ background: c.surface2 }} />
-        <span className="h-1.5 w-4/5 rounded-full opacity-60" style={{ background: c.fg }} />
-        <span className="h-2 w-5 rounded-full" style={{ background: c.accent }} />
-      </span>
-    </span>
-  )
-}
-
-function ThemeCard({ pref, current, label, title = label, icon, preview }: { pref: ThemePref; current: ThemePref; label: string; title?: string; icon?: ReactNode; preview: ReactNode }) {
-  const active = pref === current
-  return (
-    <button type="button" role="radio" aria-checked={active} onClick={() => setPref(pref)} title={title}
+    <button type="button" role="radio" aria-checked={active} onClick={onSelect} title={title}
       className={`group min-w-0 rounded-xl border p-1.5 text-left transition-colors ${active ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-faint/70'}`}>
       <span className="relative block aspect-[16/10] overflow-hidden rounded-lg border border-line/60">
         {preview}
         {active && <span className="absolute top-1 right-1 flex size-4 items-center justify-center rounded-full bg-accent text-on-accent"><Check size={11} strokeWidth={3} /></span>}
       </span>
-      <span className="mt-1.5 flex items-center gap-1.5 px-0.5 text-[13px]">
-        {icon && <span className="shrink-0 text-muted">{icon}</span>}
-        <span className="truncate">{label}</span>
-      </span>
+      <span className="mt-1.5 block truncate px-0.5 text-[13px]">{label}</span>
+      {hint && <span className="block truncate px-0.5 text-[11px] text-faint">{hint}</span>}
     </button>
   )
 }
 
+const MODES: [ThemeMode, string, typeof Sun][] = [['system', 'Системная', Monitor], ['light', 'Светлая', Sun], ['dark', 'Тёмная', Moon]]
+
+/** Строка состояния для useSyncExternalStore: тема, режим и (для «Системной») текущая тема системы. */
+const themeState = () => `${getThemeId()}|${getMode()}|${systemTheme()}`
+
+/** Только один режим у темы: подпись под карточкой. */
+function onlyMode(manifest: ThemeManifest) {
+  const other = manifest.base === 'light' ? 'dark' : 'light'
+  if (supportsMode(manifest, other)) return undefined
+  return manifest.base === 'light' ? 'только светлая' : 'только тёмная'
+}
+
 function ThemePicker() {
-  const pref = useSyncExternalStore(subscribeTheme, getPref)
+  useSyncExternalStore(subscribeTheme, themeState)
+  const id = getThemeId()
+  const mode = getMode()
+  const wanted = wantedTheme(mode)
   const themes = useMarketplace((s) => s.installed).filter((p): p is typeof p & { manifest: ThemeManifest } => p.manifest.type === 'theme')
+  const current = themes.find(({ repo }) => themePreference(repo) === id)?.manifest
   return (
     <Section title="Тема" action={
       <button type="button" onClick={() => openWindow('marketplace')} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-surface2 hover:text-fg">
@@ -71,16 +67,25 @@ function ThemePicker() {
       </button>
     }>
       <div role="radiogroup" aria-label="Тема" className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-        <ThemeCard pref="system" current={pref} label="Системная" title="Как в системе: светлая или тёмная вслед за устройством" icon={<Monitor size={13} />}
-          preview={<span className="relative block h-full w-full"><Mini c={LIGHT} /><span className="absolute inset-0 [clip-path:polygon(100%_0,100%_100%,0_100%)]"><Mini c={DARK} /></span></span>} />
-        <ThemeCard pref="light" current={pref} label="Светлая" icon={<Sun size={13} />} preview={<Mini c={LIGHT} />} />
-        <ThemeCard pref="dark" current={pref} label="Тёмная" icon={<Moon size={13} />} preview={<Mini c={DARK} />} />
-        {themes.map(({ repo, manifest }) => {
-          const c = themeColors(manifest)
-          return <ThemeCard key={repo} pref={themePreference(repo)} current={pref} label={manifest.name}
-            preview={<Mini c={{ bg: c.bg, side: c.side, surface2: c.surface2, fg: c.fg, accent: c.accent }} />} />
-        })}
+        <ThemeCard active={id === 'omnex'} label="OMNEX" title="Стандартная тема OMNEX" onSelect={() => setThemeId('omnex')}
+          preview={<ThemeMini palette={BASE_PALETTES[wanted]} />} />
+        {themes.map(({ repo, manifest }) => (
+          <ThemeCard key={repo} active={themePreference(repo) === id} label={manifest.name} hint={onlyMode(manifest)}
+            onSelect={() => setThemeId(themePreference(repo))} preview={<ManifestMini manifest={manifest} mode={wanted} />} />
+        ))}
       </div>
+      <div role="radiogroup" aria-label="Режим" className="flex gap-0.5 rounded-[calc(10px*var(--radius-scale,1))] border border-line/70 bg-bg p-[3px]">
+        {MODES.map(([value, label, Icon]) => (
+          <button key={value} type="button" role="radio" aria-checked={mode === value} onClick={() => setMode(value)}
+            title={value === 'system' ? 'Светлая или тёмная вслед за устройством' : undefined}
+            className={`flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[calc(7px*var(--radius-scale,1))] px-1 text-xs transition-colors sm:px-2 sm:text-[13px] ${mode === value ? 'bg-surface2 text-fg ring-1 ring-line' : 'text-muted hover:text-fg'}`}>
+            <Icon size={14} className="shrink-0" /><span className="truncate">{label}</span>
+          </button>
+        ))}
+      </div>
+      {current && !supportsMode(current, wanted) && <p className="px-1 text-xs text-faint">
+        У темы «{current.name}» нет {wanted === 'light' ? 'светлого' : 'тёмного'} варианта — она остаётся {current.base === 'light' ? 'светлой' : 'тёмной'}.
+      </p>}
     </Section>
   )
 }

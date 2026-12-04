@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from . import theme_assets
@@ -68,11 +72,14 @@ class Palette(ManifestModel):
 REPO_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}){0,7}")
 
 
-def _check_repo_path(path: str, suffix: str = "") -> None:
+def _check_repo_path(path: str, suffix: str | tuple[str, ...] = "") -> None:
     """Путь внутри репозитория: без «..», начальных точек и обратных слешей."""
     if path and (not REPO_PATH.fullmatch(path) or any(part.strip(".") == "" for part in path.split("/"))
                  or not path.lower().endswith(suffix)):
         raise ValueError("Invalid repository path")
+
+
+PREVIEW_TYPES = (".png", ".jpg", ".jpeg", ".webp")
 
 
 class Manifest(ManifestModel):
@@ -86,6 +93,13 @@ class Theme(Manifest):
     type: Literal["theme"]
     base: Literal["light", "dark"]
     colors: Palette
+    # Миниатюра для каталога: PNG, JPEG или WebP в репозитории.
+    preview: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def preview_path(self):
+        _check_repo_path(self.preview, PREVIEW_TYPES)
+        return self
 
 
 # ---------- Тема v2: стиль, шрифты, раскладка и иконки ----------
@@ -147,6 +161,17 @@ class Style(ManifestModel):
     glow: list[Color] = Field(default_factory=list, max_length=3)
 
 
+class Variant(ManifestModel):
+    """Палитра (и, если нужно, своё свечение) для режима, который не совпадает с base."""
+    colors: Palette
+    glow: list[Color] | None = Field(default=None, max_length=3)
+
+
+class Variants(ManifestModel):
+    light: Variant | None = None
+    dark: Variant | None = None
+
+
 class Font(ManifestModel):
     file: str = Field(default="", max_length=200)
     family: list[Annotated[str, Field(pattern=FONT_FAMILY)]] = Field(default_factory=list, max_length=6)
@@ -181,16 +206,22 @@ class ThemeV2(Manifest):
     type: Literal["theme"]
     base: Literal["light", "dark"]
     colors: Palette | None = None
+    # Палитры для другого режима: тема может быть и светлой, и тёмной. Режим base задают colors.
+    variants: Variants | None = None
     style: Style | None = None
     fonts: Fonts | None = None
     layout: Layout | None = None
     icons: str = Field(default="", max_length=200)
+    preview: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def complete(self):
-        if not (self.colors or self.style or self.fonts or self.layout or self.icons):
+        if not (self.colors or self.variants or self.style or self.fonts or self.layout or self.icons):
             raise ValueError("Theme changes nothing")
+        if self.variants and getattr(self.variants, self.base) is not None:
+            raise ValueError("Palette of the base mode belongs in colors")
         _check_repo_path(self.icons, ".svg")
+        _check_repo_path(self.preview, PREVIEW_TYPES)
         return self
 
 
@@ -344,6 +375,50 @@ def _valid_repo(repo: str) -> bool:
     return bool(REPO.fullmatch(repo)) and repo.split("/")[1] not in (".", "..")
 
 
+RAW = "https://raw.githubusercontent.com"
+PREVIEW_SIZE = 512 * 1024
+REF = re.compile(r"HEAD|[0-9a-f]{40}")
+
+
+def raw_file(repo: str, path: str, ref: str, limit: int) -> bytes:
+    """Файл с raw.githubusercontent.com: не тратит лимит GitHub API (60 запросов в час без токена)."""
+    if not _valid_repo(repo) or not REF.fullmatch(ref):
+        raise HTTPException(400, "Неверный репозиторий или коммит.")
+    request = Request(f"{RAW}/{quote(repo)}/{ref}/{quote(path)}", headers={"User-Agent": "Omnex-Marketplace"})
+    try:
+        with github.open(request, timeout=8) as response:
+            raw = response.read(limit + 1)
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(404, f"В репозитории нет файла {path}.") from exc
+        raise HTTPException(502, "GitHub не вернул файл.") from exc
+    except OSError as exc:
+        raise HTTPException(502, "Не удалось получить файл из GitHub.") from exc
+    if len(raw) > limit:
+        raise HTTPException(422, f"Файл {path} больше допустимого размера.")
+    return raw
+
+
+def blob_sha(raw: bytes) -> str:
+    """Git-хеш файла — то же, что sha файла в GitHub API (revision установленного пакета)."""
+    return hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+
+
+def _summary(repo: str, kind: Kind) -> dict:
+    """Манифест для карточки каталога: по revision список понимает, что у пакета есть обновление."""
+    try:
+        raw = raw_file(repo, "omnex.json", "HEAD", MANIFEST_SIZE)
+        manifest = parse_manifest(raw)
+    except (HTTPException, ValueError):
+        return {}
+    if manifest.type != kind:
+        return {}
+    return {"revision": blob_sha(raw), "manifest": manifest.model_dump(by_alias=True, exclude_none=True)}
+
+
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="marketplace")
+
+
 @lru_cache(maxsize=64)
 def _catalog(kind: Kind, page: int, _cache_window: int) -> dict:
     result = _github_json("/search/repositories", {
@@ -363,6 +438,9 @@ def _catalog(kind: Kind, page: int, _cache_window: int) -> dict:
             continue
         description = row.get("description")
         items.append({"repo": repo, "description": description[:320] if isinstance(description, str) else ""})
+    # Манифесты — параллельно и с raw.githubusercontent.com; не прочитался — карточка остаётся с «Подробнее».
+    for item, summary in zip(items, _pool.map(lambda item: _summary(item["repo"], kind), items)):
+        item.update(summary)
     return {"items": items, "more": page < MAX_PAGE and page * PAGE_SIZE < min(total, 1000)}
 
 
@@ -454,3 +532,45 @@ def restore_theme_assets(owner: str, name: str, body: CommitIn) -> dict:
     if manifest.type != "theme" or manifest.schema_version != 2:
         raise HTTPException(422, "У этой темы нет файлов.")
     return theme_assets.prepare(repo, body.commit, manifest)
+
+
+PREVIEW_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}
+_previews: OrderedDict[tuple, tuple[bytes, str]] = OrderedDict()
+_previews_lock = threading.Lock()
+
+
+def _image_type(raw: bytes) -> str | None:
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return next((kind for magic, kind in PREVIEW_MAGIC.items() if raw.startswith(magic)), None)
+
+
+@router.get("/preview/{owner}/{name}")
+def preview(owner: str, name: str, path: str = Query(min_length=1, max_length=200), ref: str = "HEAD") -> Response:
+    """Миниатюра темы: только PNG, JPEG и WebP до 512 КиБ, через сервер Omnex — браузер не ходит на GitHub."""
+    repo = f"{owner}/{name}"
+    try:
+        _check_repo_path(path, PREVIEW_TYPES)
+    except ValueError:
+        raise HTTPException(400, "Неверный путь к миниатюре.") from None
+    # HEAD меняется — держим 5 минут, как каталог; коммит неизменен.
+    key = (repo.lower(), path, ref, int(time.monotonic() // 300) if ref == "HEAD" else 0)
+    with _previews_lock:
+        cached = _previews.get(key)
+        if cached:
+            _previews.move_to_end(key)
+    if not cached:
+        raw = raw_file(repo, path, ref, PREVIEW_SIZE)
+        kind = _image_type(raw)
+        if not kind:
+            raise HTTPException(422, "Миниатюра должна быть картинкой PNG, JPEG или WebP.")
+        cached = (raw, kind)
+        with _previews_lock:
+            _previews[key] = cached
+            while len(_previews) > 48:
+                _previews.popitem(last=False)
+    return Response(cached[0], media_type=cached[1], headers={
+        "Cache-Control": f"private, max-age={300 if ref == 'HEAD' else 86400}",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+    })

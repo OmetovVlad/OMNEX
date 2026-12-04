@@ -26,13 +26,19 @@ export type ThemeStyle = {
 export type FontSlot = 'sans' | 'mono' | 'brand'
 export type ThemeFont = { file: string; family: string[]; weight: string }
 export type ThemeLayoutSpec = { areas: string[] }
-type ThemeV1Manifest = Manifest & { type: 'theme'; base: 'light' | 'dark'; colors: Palette }
+export type ThemeMode = 'light' | 'dark'
+/** Палитра темы для режима, который не совпадает с base: так тема бывает и светлой, и тёмной. */
+export type ThemeVariant = { colors: Palette; glow?: string[] }
+/** preview — путь к миниатюре в репозитории (PNG, JPEG или WebP), её показывает каталог. */
+type ThemeV1Manifest = Manifest & { type: 'theme'; base: ThemeMode; colors: Palette; preview?: string }
 /** Тема v2: ставится с коммита, может менять стиль, шрифты, раскладку и иконки. Всё, кроме base, необязательно. */
 export type ThemeV2Manifest = Omit<Manifest, 'schema_version'> & {
   schema_version: 2
   type: 'theme'
-  base: 'light' | 'dark'
+  base: ThemeMode
   colors?: Palette
+  variants?: Partial<Record<ThemeMode, ThemeVariant>>
+  preview?: string
   style?: ThemeStyle
   fonts?: Partial<Record<FontSlot, ThemeFont>>
   layout?: ThemeLayoutSpec
@@ -47,7 +53,34 @@ export type MarketPackage = { repo: string; revision: string; commit?: string; a
 /** Ответ каталога: пакеты v2 приходят с коммитом, на котором их можно установить. */
 export type RemotePackage = { repo: string; revision: string; commit?: string; assets?: ThemeAssets; manifest: ThemeManifest | AddonManifest | AddonV2Manifest }
 export const isV2 = (manifest: RemotePackage['manifest']): manifest is AddonV2Manifest => manifest.schema_version === 2 && manifest.type === 'addon'
-export const themeColors = (manifest: ThemeManifest): Palette => manifest.colors ?? BASE_PALETTES[manifest.base]
+
+/** Есть ли у темы режим: base — всегда; другой — если есть variants для него или тема вообще без палитры
+ *  (тогда она меняет только стиль и берёт палитры OMNEX). */
+export function supportsMode(manifest: ThemeManifest, mode: ThemeMode) {
+  return mode === manifest.base || (manifest.schema_version === 2 && (!!manifest.variants?.[mode] || (!manifest.colors && !manifest.variants)))
+}
+
+/** Режим, в котором тема покажется: выбранный, а если у темы его нет — её основа. */
+export const themeMode = (manifest: ThemeManifest, wanted: ThemeMode): ThemeMode => supportsMode(manifest, wanted) ? wanted : manifest.base
+
+/** Своя палитра темы для режима; undefined — палитра OMNEX. */
+export function themePalette(manifest: ThemeManifest, mode: ThemeMode): Palette | undefined {
+  if (mode === manifest.base) return manifest.colors
+  return manifest.schema_version === 2 ? manifest.variants?.[mode]?.colors : undefined
+}
+
+export const themeColors = (manifest: ThemeManifest, mode: ThemeMode = manifest.base): Palette =>
+  themePalette(manifest, themeMode(manifest, mode)) ?? BASE_PALETTES[themeMode(manifest, mode)]
+
+export function themeGlow(manifest: ThemeManifest, mode: ThemeMode): string[] {
+  if (manifest.schema_version !== 2) return []
+  return (mode !== manifest.base ? manifest.variants?.[mode]?.glow : undefined) ?? manifest.style?.glow ?? []
+}
+
+/** Миниатюра идёт через сервер OMNEX: браузер не ходит на GitHub, сервер пропускает только картинки. */
+export function previewUrl(repo: string, path: string, ref = 'HEAD') {
+  return `/api/marketplace/preview/${repo.split('/').map(encodeURIComponent).join('/')}?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(ref)}`
+}
 
 const STORAGE = 'marketplace:v1'
 

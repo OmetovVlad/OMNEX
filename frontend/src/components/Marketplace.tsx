@@ -1,25 +1,43 @@
-import { ArrowDownToLine, ExternalLink, Package, Palette, Store } from '../lib/icons'
+import { ArrowDownToLine, Check, ExternalLink, Loader2, Package, Palette, RefreshCw, Store, Trash2 } from '../lib/icons'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { githubRepoUrl, installPackage, isV2, removePackage, useMarketplace, type MarketPackage, type PackageKind, type RemotePackage } from '../lib/marketplace'
 import { addonTool, installAddon, openAddonSettings, removeAddon, useAddons, type AddonV2Manifest, type ServerAddon } from '../lib/addons'
-import { getPref, setPref, subscribeTheme, themePreference } from '../lib/theme'
+import { getThemeId, refreshTheme, setThemeId, subscribeTheme, systemTheme, themePreference, wantedTheme } from '../lib/theme'
 import { closeWindow } from '../lib/windows'
 import { toast, toggleTool, useStore } from '../store'
 import { AddonIcon } from './AddonIcon'
 import { AddonPermissions } from './AddonSettings'
 import { MarketplaceGuide } from './MarketplaceGuide'
 import { ThemePreview } from './ThemePreview'
+import { ThemeShot, ThemeThumb } from './ThemeMini'
 import { Window, WindowBody } from './Window'
 
 type Repo = { repo: string; description: string }
-type CatalogPage = { items: Repo[]; more: boolean }
+/** Карточка каталога: сервер дочитывает omnex.json, revision — его git-хеш (по нему видно обновление). */
+type CatalogItem = Repo & { revision?: string; manifest?: RemotePackage['manifest'] }
+type CatalogPage = { items: CatalogItem[]; more: boolean }
 type Selection = { repo: string; kind: PackageKind; local?: boolean }
 type Tab = PackageKind | 'installed' | 'guide'
 
 const TABS: [Tab, string][] = [['theme', 'Темы'], ['addon', 'Аддоны'], ['installed', 'Установлено'], ['guide', 'Как опубликовать']]
 const BUTTON = 'rounded-lg border border-line px-3 py-1.5 text-sm text-fg hover:bg-surface2 disabled:opacity-50'
 const PRIMARY = 'inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-accent-hi'
+const SMALL = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[13px] text-fg hover:bg-surface2 disabled:opacity-50'
+const SMALL_PRIMARY = 'inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[13px] font-medium text-on-accent hover:bg-accent-hi disabled:opacity-60'
+
+const packagePath = (repo: string) => repo.split('/').map(encodeURIComponent).join('/')
+
+/** Тема или шаблоны v1 ставятся прямо из списка: те же проверки на сервере, что в «Подробнее». */
+async function installFromGitHub(repo: string, kind: PackageKind) {
+  const pkg = await api<RemotePackage>(`/api/marketplace/package/${packagePath(repo)}?kind=${kind}`)
+  if (isV2(pkg.manifest)) throw new Error('Аддон с панелью или сетью ставится из «Подробнее» — там видны его разрешения.')
+  installPackage(pkg as MarketPackage)
+  refreshTheme(pkg.repo)
+  return pkg as MarketPackage
+}
+
+const themeState = () => `${getThemeId()}|${wantedTheme()}|${systemTheme()}`
 
 function useRequest<T>(path: string) {
   const [attempt, setAttempt] = useState(0)
@@ -49,16 +67,81 @@ function RepoLink({ repo }: { repo: string }) {
   </a>
 }
 
-function Card({ repo, name, description, kind, onOpen }: Repo & { name: string; kind: PackageKind; onOpen: () => void }) {
-  const Icon = kind === 'theme' ? Palette : Package
-  return <article className="flex min-w-0 flex-col items-start gap-2 rounded-xl border border-line bg-bg p-3.5">
-    <div className="flex min-w-0 items-center gap-2">
-      <Icon size={16} className="shrink-0 text-muted" />
-      <h3 className="min-w-0 text-sm font-medium wrap-anywhere">{name}</h3>
+/** Карточка пакета: миниатюра темы, описание и действия — установить, обновить, применить, удалить. */
+function PackageCard({ repo, description, revision, manifest: remote, kind, onOpen }: CatalogItem & { kind: PackageKind; onOpen: () => void }) {
+  useSyncExternalStore(subscribeTheme, themeState)
+  const key = repo.toLowerCase()
+  const local = useMarketplace((state) => state.installed.find((entry) => entry.repo.toLowerCase() === key))
+  const server = useAddons((state) => state.list.find((entry) => entry.repo.toLowerCase() === key))
+  const [busy, setBusy] = useState(false)
+  const manifest = remote ?? local?.manifest ?? server?.manifest
+  const name = manifest?.name ?? repo.split('/')[1]
+  const withPermissions = !!server || (!!manifest && isV2(manifest))
+  const installed = withPermissions ? !!server : !!local
+  const update = withPermissions
+    ? !!(server && remote && remote.version !== server.manifest.version)
+    : !!(local && revision && local.revision !== revision)
+  const isTheme = kind === 'theme'
+  const active = isTheme && getThemeId() === themePreference(repo)
+  const tool = server ? addonTool(server.repo) : null
+
+  const install = async () => {
+    // Аддон с панелью, сетью или MCP — только после просмотра разрешений.
+    if (withPermissions) return onOpen()
+    setBusy(true)
+    try {
+      await installFromGitHub(repo, kind)
+      toast(update ? `${name}: обновлено` : isTheme ? `Тема «${name}» установлена` : `Аддон «${name}» установлен`)
+    } catch (e) { toast((e as Error).message) } finally { setBusy(false) }
+  }
+  const remove = async () => {
+    try {
+      if (server) {
+        if (!confirm(`Удалить аддон «${name}» и его ключи с этого ПК?`)) return
+        await removeAddon(server.repo)
+      } else {
+        if (active) setThemeId('omnex')
+        removePackage(repo)
+      }
+      toast(`«${name}» удалён`)
+    } catch (e) { toast((e as Error).message) }
+  }
+
+  return <article className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-bg">
+    {isTheme && <button type="button" onClick={onOpen} aria-label={`Подробнее: ${name}`}
+      className="relative block aspect-[16/10] overflow-hidden border-b border-line/60 bg-surface">
+      {manifest?.type === 'theme'
+        ? <ThemeThumb repo={repo} manifest={manifest} mode={wantedTheme()} commit={remote ? undefined : local?.commit} />
+        : <span className="flex h-full items-center justify-center text-faint"><Palette size={22} /></span>}
+      {active && <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-on-accent">
+        <Check size={11} strokeWidth={3} /> Применена
+      </span>}
+    </button>}
+    <div className="flex flex-1 flex-col items-start gap-1.5 p-3.5">
+      <div className="flex w-full min-w-0 items-center gap-2">
+        {!isTheme && (server ? <AddonIcon addon={server} size={16} /> : <Package size={16} className="shrink-0 text-muted" />)}
+        <h3 className="min-w-0 truncate text-sm font-medium">{name}</h3>
+        {manifest && <span className="meta shrink-0">v{manifest.version}</span>}
+        {installed && <button className="-my-1 -mr-1.5 ml-auto flex size-7 shrink-0 items-center justify-center rounded-md text-faint hover:bg-surface2 hover:text-bad"
+          onClick={() => void remove()} title="Удалить" aria-label={`Удалить: ${name}`}><Trash2 size={15} /></button>}
+      </div>
+      <RepoLink repo={repo} />
+      {(manifest?.description || description) && <p className="line-clamp-3 text-[13px] wrap-anywhere text-muted">{manifest?.description || description}</p>}
+      <div className="mt-auto flex w-full flex-wrap items-center gap-1.5 pt-2">
+        {manifest && (!installed || update) && <button className={SMALL_PRIMARY} disabled={busy} onClick={() => void install()}
+          title={withPermissions ? 'Сначала посмотрите, что получит аддон' : undefined}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : update ? <RefreshCw size={14} /> : <ArrowDownToLine size={14} />}
+          {update ? 'Обновить' : 'Установить'}{withPermissions ? '…' : ''}
+        </button>}
+        {isTheme && local && (active
+          ? <button className={SMALL} onClick={() => setThemeId('omnex')} title="Вернуть стандартную тему OMNEX">Отключить</button>
+          : <button className={update ? SMALL : SMALL_PRIMARY} onClick={() => setThemeId(themePreference(repo))}>Применить</button>)}
+        {!isTheme && installed && !update && (tool && server?.manifest.panel
+          ? <button className={SMALL} onClick={() => { if (useStore.getState().activeTool !== tool) toggleTool(tool); closeWindow('marketplace') }}>Открыть панель</button>
+          : <span className="inline-flex h-8 items-center gap-1 px-1 text-[13px] text-ok"><Check size={14} /> Установлен</span>)}
+        <button className={`${SMALL} border-transparent text-muted hover:text-fg`} onClick={onOpen}>Подробнее</button>
+      </div>
     </div>
-    <RepoLink repo={repo} />
-    {description && <p className="text-sm wrap-anywhere text-muted">{description}</p>}
-    <button onClick={onOpen} className={`${BUTTON} mt-auto`} aria-label={`Подробнее: ${name}`}>Подробнее</button>
   </article>
 }
 
@@ -70,7 +153,7 @@ function Catalog({ kind, page, setPage, onOpen, onPublish }: { kind: PackageKind
     <p className="mb-4 text-xs text-muted">Публикации сообщества на GitHub. Перед установкой проверьте автора и содержимое.</p>
     {result.data.items.length ? (
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3">
-        {result.data.items.map((row) => <Card key={row.repo} {...row} name={row.repo.split('/')[1]} kind={kind} onOpen={() => onOpen(row.repo)} />)}
+        {result.data.items.map((row) => <PackageCard key={row.repo} {...row} kind={kind} onOpen={() => onOpen(row.repo)} />)}
       </div>
     ) : <p className="rounded-xl border border-dashed border-line p-6 text-sm text-muted">
       Пока нет публикаций. <button type="button" onClick={onPublish} className="text-fg underline underline-offset-2">Как добавить {kind === 'theme' ? 'свою тему' : 'свой плагин'}</button>
@@ -84,22 +167,22 @@ function Catalog({ kind, page, setPage, onOpen, onPublish }: { kind: PackageKind
 }
 
 function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; installed?: MarketPackage; onCheck?: () => void; onRemoved: () => void }) {
-  const pref = useSyncExternalStore(subscribeTheme, getPref)
+  const themeId = useSyncExternalStore(subscribeTheme, getThemeId)
   const { manifest, repo } = pkg
   // Тема v2 привязана к коммиту: новые шрифты или иконки приходят с новым коммитом при том же omnex.json.
   const current = installed?.revision === pkg.revision && installed?.commit === pkg.commit
   const isTheme = manifest.type === 'theme'
-  const active = pref === themePreference(repo)
+  const active = themeId === themePreference(repo)
   const install = () => {
     try {
       installPackage(pkg)
-      if (active) setPref(isTheme ? themePreference(repo) : 'system')
+      refreshTheme(repo)
       toast(isTheme ? 'Тема установлена' : 'Аддон установлен')
     } catch { toast('Не удалось сохранить пакет в этом браузере') }
   }
   const remove = () => {
     try {
-      if (active) setPref('system')
+      if (active) setThemeId('omnex')
       removePackage(repo)
       onRemoved()
     } catch { toast('Не удалось удалить пакет из этого браузера') }
@@ -113,8 +196,10 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
       <RepoLink repo={repo} />
       <p className="mt-2 text-sm wrap-anywhere text-muted">{manifest.description}</p>
     </div>
-    {isTheme ? (
+    {isTheme ? (<>
+      {manifest.preview && <ThemeShot repo={repo} path={manifest.preview} commit={pkg.commit} />}
       <ThemePreview manifest={manifest} assets={pkg.assets} />
+    </>
     ) : (
       <div className="space-y-2">
         <p className="text-xs text-muted">Шаблон вставляется в черновик чата, но не отправляется автоматически. Проверьте текст перед отправкой.</p>
@@ -126,7 +211,7 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
     )}
     <div className="flex flex-wrap items-center gap-2">
       {!current && <button className={PRIMARY} onClick={install}><ArrowDownToLine size={14} /> {installed ? 'Обновить' : 'Установить'}</button>}
-      {current && isTheme && <button className={active ? BUTTON : PRIMARY} onClick={() => setPref(active ? 'system' : themePreference(repo))}>{active ? 'Вернуть системную тему' : 'Применить тему'}</button>}
+      {current && isTheme && <button className={active ? BUTTON : PRIMARY} onClick={() => setThemeId(active ? 'omnex' : themePreference(repo))}>{active ? 'Вернуть тему OMNEX' : 'Применить тему'}</button>}
       {current && !isTheme && <span className="text-sm text-ok">Установлено · доступно в поле ввода</span>}
       {onCheck && <button className={BUTTON} onClick={onCheck}>Проверить обновления</button>}
       {current && <button className={`${BUTTON} text-bad`} onClick={remove}>Удалить</button>}
@@ -189,8 +274,7 @@ function AddonDetails({ repo, commit, manifest, server, onRemoved }: { repo: str
 }
 
 function RemoteDetails({ selection, installed, onRemoved }: { selection: Selection; installed?: MarketPackage; onRemoved: () => void }) {
-  const path = selection.repo.split('/').map(encodeURIComponent).join('/')
-  const { result, retry } = useRequest<RemotePackage>(`/api/marketplace/package/${path}?kind=${selection.kind}`)
+  const { result, retry } = useRequest<RemotePackage>(`/api/marketplace/package/${packagePath(selection.repo)}?kind=${selection.kind}`)
   const server = useAddons((s) => s.list.find((a) => a.repo.toLowerCase() === selection.repo.toLowerCase()))
   if (!result) return <p role="status" className="text-sm text-muted">Читаем манифест GitHub…</p>
   if ('error' in result) return <Failed message={result.error} retry={retry} />
@@ -237,10 +321,12 @@ export function Marketplace() {
       ) : <RemoteDetails key={`${selected.kind}:${selected.repo}`} selection={selected} installed={current} onRemoved={back} />
         : tab === 'installed' ? installedCount ? (
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3">
-            {serverAddons.map((entry) => <Card key={entry.repo} repo={entry.repo} name={entry.manifest.name} description={entry.manifest.description}
+            {installed.filter((entry) => entry.manifest.type === 'theme').map((entry) => <PackageCard key={entry.repo} repo={entry.repo} description=""
+              kind="theme" onOpen={() => setSelected({ repo: entry.repo, kind: 'theme', local: true })} />)}
+            {serverAddons.map((entry) => <PackageCard key={entry.repo} repo={entry.repo} description=""
               kind="addon" onOpen={() => setSelected({ repo: entry.repo, kind: 'addon', local: true })} />)}
-            {installed.map((entry) => <Card key={entry.repo} repo={entry.repo} name={entry.manifest.name} description={entry.manifest.description}
-              kind={entry.manifest.type} onOpen={() => setSelected({ repo: entry.repo, kind: entry.manifest.type, local: true })} />)}
+            {installed.filter((entry) => entry.manifest.type === 'addon').map((entry) => <PackageCard key={entry.repo} repo={entry.repo} description=""
+              kind="addon" onOpen={() => setSelected({ repo: entry.repo, kind: 'addon', local: true })} />)}
           </div>
         ) : <p className="rounded-xl border border-dashed border-line p-6 text-sm text-muted">В этом браузере пока нет установленных тем и аддонов.</p>
         : tab === 'guide' ? <MarketplaceGuide initialKind={guideKind} />

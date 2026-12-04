@@ -14,14 +14,32 @@
     <!-- Мост Telegram Mini App; вне Telegram ничего не делает -->
     <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
     <script>
-      // тема до отрисовки — без вспышки тёмного/светлого при загрузке
+      // тема до отрисовки — без вспышки тёмного/светлого при загрузке (те же правила, что в lib/theme.ts)
       (function () {
-        var p = localStorage.getItem('theme')
+        var p = localStorage.getItem('theme'), m = localStorage.getItem('theme-mode')
+        if (p === 'light' || p === 'dark') {
+          // раньше светлая и тёмная были темами, теперь это режим
+          m = p; p = null
+          localStorage.setItem('theme-mode', m); localStorage.removeItem('theme')
+        }
         var tgs = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData ? Telegram.WebApp.colorScheme : null
         var sys = tgs || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-        var t = p === 'light' || p === 'dark' ? p : sys
+        var t = m === 'light' || m === 'dark' ? m : sys
+        var bg = null
+        try {
+          var list = p ? JSON.parse(localStorage.getItem('marketplace:v1') || '[]') : []
+          for (var i = 0; i < list.length; i++) {
+            var man = list[i] && list[i].manifest
+            if (!man || man.type !== 'theme' || 'marketplace:' + String(list[i].repo).toLowerCase() !== p) continue
+            var v = man.schema_version === 2 && man.variants || {}
+            // у темы нет палитры для выбранного режима — остаётся в своей основе
+            if (t !== man.base && !v[t] && !(man.schema_version === 2 && !man.colors && !man.variants)) t = man.base
+            var pal = t === man.base ? man.colors : v[t] && v[t].colors
+            if (pal && /^#[0-9a-f]{6}$/i.test(pal.bg)) bg = pal.bg
+          }
+        } catch (e) {}
         document.documentElement.dataset.theme = t
-        document.querySelector('meta[name="theme-color"]').setAttribute('content', t === 'light' ? '#fafafa' : '#0e0f11')
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', bg || (t === 'light' ? '#fafafa' : '#0e0f11'))
       })()
     </script>
   </head>
