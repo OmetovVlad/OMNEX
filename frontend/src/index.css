@@ -158,6 +158,9 @@ html[data-theme='light'] .app-window.is-active { box-shadow: 0 24px 60px -16px r
 /* Панель git: действия строк видны при наведении, на сенсорных экранах — всегда. */
 .git-panel button:not(:disabled) { cursor: pointer; }
 .git-panel button:disabled { cursor: default; opacity: .4; }
+/* Неактивная главная кнопка — нейтральная: полупрозрачный акцент давал белый текст на бледном фоне.
+   Вне слоя components: иначе прозрачность из правила выше перебивает её. */
+.explorer-primary:disabled, .git-panel .explorer-primary:disabled { opacity: 1; box-shadow: inset 0 0 0 1px var(--color-line); background: var(--color-surface2); color: var(--color-faint); }
 .git-panel button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .git-panel .git-row-actions, .git-panel .git-row-actions:disabled { opacity: 0; }
 .git-panel .git-row:hover .git-row-actions, .git-panel .git-row:focus-within .git-row-actions { opacity: 1; }
@@ -357,8 +360,11 @@ body {
   padding: 0.12em 0.35em;
   color: var(--color-inline-code);
 }
-.md table { border-collapse: collapse; display: block; overflow-x: auto; font-size: 0.92em; }
-.md th, .md td { border: 1px solid var(--color-line); padding: 0.35em 0.7em; text-align: left; }
+/* Таблица скруглена как блок кода (rounded-lg): рамка у обёртки, внутри — только разделители. */
+.md table { border-collapse: separate; border-spacing: 0; display: block; width: max-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--color-line); border-radius: var(--radius-lg); font-size: 0.92em; }
+.md th, .md td { border: 0 solid var(--color-line); border-width: 0 1px 1px 0; padding: 0.35em 0.7em; text-align: left; }
+.md tr > :last-child { border-right-width: 0; }
+.md tr:last-child > td { border-bottom-width: 0; }
 .md th { background: var(--color-surface); font-weight: 600; }
 
 /* ---------- highlight.js (тёплая тёмная тема) ---------- */
@@ -545,8 +551,20 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
 .office-event.is-start svg { color: var(--color-accent); }
 .office-spotlight { display: flex; align-items: center; gap: 10px; border: 1px solid color-mix(in srgb, var(--color-accent) 35%, var(--color-line)); border-radius: calc(10px * var(--radius-scale, 1)); padding: 8px 10px; background: var(--color-surface); }
 
-/* Поле ввода: на узкой форме подписи чипов прячутся, остаются значки. */
-.composer { container: composer / inline-size; }
+/* Поле ввода: на узкой форме подписи чипов прячутся, остаются значки.
+   Углы концентричны кнопке отправки (32 px): отступ = скругление − 16 px, но не меньше 8 px.
+   Скругление растёт с темой только до 24 px и не больше скругления островка: иначе поле становится
+   «таблеткой» круглее своего контейнера и прижимает кнопки к дугам. */
+.composer {
+  position: relative;
+  container: composer / inline-size;
+  --composer-r: min(calc(22px * var(--radius-scale, 1)), 24px, var(--island-radius, 24px));
+  --composer-pad: max(8px, calc(var(--composer-r) - 16px));
+}
+/* На телефоне скруглён только верх поля — тоже не больше 20 px. */
+@media (max-width: 767px) {
+  .composer { border-top-left-radius: min(calc(16px * var(--radius-scale, 1)), 20px); border-top-right-radius: min(calc(16px * var(--radius-scale, 1)), 20px); }
+}
 @container composer (max-width: 600px) { .cq-label { display: none !important; } }
 
 /* Главные кнопки — «таблетки», как у herdr.dev и DeepSeek Harness. Вне слоёв, чтобы перебить rounded-* из утилит. */
@@ -578,9 +596,9 @@ html[data-islands][data-shadows='flat'] { --island-shadow: none; }
 /* Свечение фона: три размытых пятна цветов темы. Без островков — за чатом, с островками — на фоне между панелями. */
 html[data-glow] body {
   background:
-    radial-gradient(55% 60% at 0% 0%, color-mix(in srgb, var(--glow-1) 42%, transparent), transparent 72%),
-    radial-gradient(40% 45% at 62% 0%, color-mix(in srgb, var(--glow-2) 20%, transparent), transparent 72%),
-    radial-gradient(55% 60% at 100% 100%, color-mix(in srgb, var(--glow-3) 34%, transparent), transparent 72%),
+    radial-gradient(55% 60% at 0% 0%, color-mix(in srgb, var(--glow-1) 28%, transparent), transparent 72%),
+    radial-gradient(40% 45% at 62% 0%, color-mix(in srgb, var(--glow-2) 14%, transparent), transparent 72%),
+    radial-gradient(55% 60% at 100% 100%, color-mix(in srgb, var(--glow-3) 20%, transparent), transparent 72%),
     var(--island-canvas, var(--color-bg));
   background-attachment: fixed;
 }
@@ -624,12 +642,33 @@ html[data-theme='light'][data-glow] body {
   html[data-islands] .app-tool-panel > .resize-top { top: 0; }
   html[data-islands] .app-tool-panel > .resize-bottom { bottom: 0; }
 
-  /* Поле ввода с цветами свечения: при фокусе — градиентная рамка. */
-  html[data-glow] .composer:focus-within {
-    border-color: transparent;
-    background: linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
-      linear-gradient(100deg, var(--glow-1), var(--glow-2), var(--glow-3)) border-box;
+  /* Поле ввода с цветами свечения: при фокусе — приглушённая градиентная рамка поверх обычной.
+     Рамка — маска на ::before, фон поля не трогаем, иначе стекло при фокусе становится непрозрачным. */
+  html[data-glow] .composer::before {
+    content: ''; position: absolute; inset: -1px; z-index: 1; pointer-events: none;
+    border: 1px solid transparent; border-radius: inherit;
+    background: linear-gradient(100deg, var(--glow-1), var(--glow-2), var(--glow-3)) border-box;
+    -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0);
+    opacity: 0; transition: opacity .2s;
   }
+  html[data-glow] .composer:focus-within::before { opacity: .75; }
+  /* Без свечения фокус — рамка и мягкое кольцо цвета акцента. */
+  html[data-islands]:not([data-glow]) .composer:focus-within {
+    border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-line));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 14%, transparent), 0 10px 40px -12px rgb(0 0 0 / .35);
+  }
+  /* Светлая тема: тень поля короткая и прозрачная, чтобы не упираться в край островка. */
+  html[data-theme='light'][data-islands] .composer { box-shadow: 0 1px 2px rgb(20 22 28 / .06), 0 8px 20px -12px rgb(20 22 28 / .16); }
+  html[data-theme='light'][data-islands]:not([data-glow]) .composer:focus-within {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 14%, transparent), 0 8px 20px -12px rgb(20 22 28 / .16);
+  }
+  /* Чат прямо на фоне (main: false): линия под шапкой висела бы в воздухе. */
+  html[data-islands]:not([data-island-main]) .app-main > div > header:first-child { border-bottom-color: transparent; }
+  /* Ручки размеров в островках: линия появляется при наведении, в покое — только приглушённая засечка. */
+  html[data-islands] .layout-resizer:not(:hover, :focus-visible, .is-dragging)::before { opacity: 0; }
+  html[data-islands] .layout-resizer:not(:hover, :focus-visible, .is-dragging)::after { opacity: .45; }
 
   /* Bento (split): меню делится на «навигацию» и «проекты», у чата отдельные шапка и лента. */
   html[data-island-split] .app-shell > .app-sidebar { border-color: transparent; background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -642,7 +681,7 @@ html[data-theme='light'][data-glow] body {
   html[data-island-split] .app-sidebar > .drawer-scroll > div:first-child { border-top: 0; border-radius: 0 0 var(--island-radius) var(--island-radius); padding-bottom: 10px; }
   html[data-island-split] .app-sidebar > .drawer-scroll > nav { border-bottom: 0; border-radius: var(--island-radius) var(--island-radius) 0 0; padding-top: 4px; }
   html[data-island-split] .app-sidebar > .drawer-scroll + div { border-top-color: color-mix(in srgb, var(--color-line) 60%, transparent); border-radius: 0 0 var(--island-radius) var(--island-radius); padding-bottom: 8px; }
-  html[data-island-split] .app-shell > .app-tool-rail { border-radius: 9999px; padding-top: 14px; padding-bottom: 14px; }
+  html[data-island-split] .app-shell > .app-tool-rail { border-radius: var(--island-radius); padding-top: 12px; padding-bottom: 12px; }
   html[data-island-split] .app-shell > .app-main:has(> div > .chat-scroll) { overflow: visible; border-color: transparent; background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   html[data-island-split] .app-main > div > :is(header:first-child, .chat-scroll) {
     border: 1px solid var(--island-line);
@@ -651,6 +690,13 @@ html[data-theme='light'][data-glow] body {
     box-shadow: var(--island-shadow);
   }
   html[data-island-split] .app-main > div > header:first-child { margin-bottom: var(--island-gap); }
+  html[data-island-split] .app-main > div > div.chat-scroll { border-bottom: 0; border-radius: var(--island-radius) var(--island-radius) 0 0; box-shadow: none; }
+  html[data-island-split] .app-main > div > .chat-scroll ~ * { border-inline: 1px solid var(--island-line); background: var(--island-main); }
+  html[data-island-split] .app-main > div > .chat-scroll ~ :last-child {
+    border-bottom: 1px solid var(--island-line);
+    border-radius: 0 0 var(--island-radius) var(--island-radius);
+    padding-bottom: calc(var(--island-radius) - 6px);
+  }
 }
 
 /* Узкое окно 768–1023 px: панель инструмента лежит поверх чата — тоже островком. */

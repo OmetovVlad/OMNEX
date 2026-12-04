@@ -276,7 +276,7 @@ export function Composer({ view }: { view: SessionView }) {
           </div>
         )}
         <div
-          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[calc(22px*var(--radius-scale,1))] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
+          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
@@ -291,7 +291,7 @@ export function Composer({ view }: { view: SessionView }) {
           }}
         >
           {(files.length > 0 || docs.length > 0) && (
-            <div className="flex gap-2 overflow-x-auto px-3 pt-3">
+            <div className="flex gap-2 overflow-x-auto px-3 pt-3 md:px-[var(--composer-pad)] md:pt-[var(--composer-pad)]">
               {docs.map((d) => (
                 <div key={d.id} className="relative flex h-16 w-44 shrink-0 items-center gap-2 rounded-lg border border-line bg-bg px-2.5">
                   {d.uploaded ? <FileText size={20} className="shrink-0 text-accent" /> : <Loader2 size={20} className="shrink-0 animate-spin text-faint" />}
@@ -361,11 +361,11 @@ export function Composer({ view }: { view: SessionView }) {
               }
             }}
             placeholder={running ? `${agentName} отвечает — сообщение встанет в очередь…` : `Напишите задачу для ${agentName}…`}
-            className="block max-h-[40vh] w-full resize-none bg-transparent px-5 pt-3 pb-0.5 md:px-4 text-[15px] leading-relaxed outline-none placeholder:text-faint"
+            className="block max-h-[40vh] w-full resize-none bg-transparent px-5 pt-3 pb-0.5 md:px-[calc(var(--composer-pad)+8px)] md:pt-[calc(var(--composer-pad)+4px)] text-[15px] leading-relaxed outline-none placeholder:text-faint"
           />
-          <div className="flex items-center gap-1 px-3.5 pb-1.5 md:flex-wrap md:px-2">
+          <div className="flex items-center gap-1 px-3.5 pb-1.5 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
             {/* на телефоне чипы — одна строка с прокруткой, отправка закреплена справа */}
-            <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] max-md:pr-6 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-28px),transparent)] md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+            <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] max-md:pr-10 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-44px),transparent_calc(100%-12px))] md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
             {view.loaded && view.items.length === 0 && <>
             <button ref={folderBtn} type="button" aria-label="Папка сессии" aria-haspopup="menu" aria-expanded={folderMenu}
               disabled={changingFolder || conn !== 'online'} title={folder || 'Выбрать папку для сессии'} onClick={() => setFolderMenu(!folderMenu)}
