@@ -38,7 +38,7 @@ export function ToolGroup({ items, cwd, waiting, running }: { items: Tool[]; cwd
         role="region"
         aria-label="Подробности действий"
         tabIndex={0}
-        className="mt-1 max-h-[min(36rem,65dvh)] space-y-3 overflow-auto overscroll-contain border-l border-line py-2 pr-2 pl-3 focus-visible:outline-2 focus-visible:outline-accent"
+        className="mt-1 max-h-[min(36rem,65dvh)] space-y-3 overflow-auto overscroll-x-contain border-l border-line py-2 pr-2 pl-3 focus-visible:outline-2 focus-visible:outline-accent"
       >
         {open && items.map(item => <ToolCard key={item.id} item={item} cwd={cwd} waiting={waiting.has(item.id)} />)}
       </div>

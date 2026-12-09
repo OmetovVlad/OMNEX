@@ -22,7 +22,6 @@ import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, listedSessions, projec
 import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
 
 const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-surface2 md:mx-1 md:w-[calc(100%-0.5rem)] md:rounded-md md:px-2.5 md:py-[7px]'
-const RECENT_CHATS_PER_PROJECT = 5
 
 /** Время для узкой колонки в списке чатов: «сейчас», «5 мин», «3 ч», «2 д», «12.11». */
 const NAV = 'flex w-full items-center gap-2.5 rounded-md px-2 py-[6px] max-md:py-2 text-[13px] hover:bg-surface hover:text-fg'
@@ -352,6 +351,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   useScrollLock(open && isMobile())
   const page = useStore((s) => s.page)
   const navPrefs = useAppearance((s) => s.nav)
+  const recentChats = useAppearance((s) => s.recentChats)
   const jobs = useStore((s) => s.jobs)
   const jobsRestarting = useStore((s) => s.jobsSync.state === 'restarting')
   const accounts = useStore((s) => s.accounts)
@@ -584,8 +584,8 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
             const busy = g.items.some((s) => running.has(s.id))
             const hasUnread = !isOpen && g.items.some((s) => unread.has(s.id) && !running.has(s.id))
             const historyOpen = expandedHistory.has(g.key)
-            const recent = query ? g.shown : g.items.slice(0, RECENT_CHATS_PER_PROJECT)
-            const older = isOpen && !query ? g.items.slice(RECENT_CHATS_PER_PROJECT) : []
+            const recent = query ? g.shown : g.items.slice(0, recentChats)
+            const older = isOpen && !query ? g.items.slice(recentChats) : []
             const selectedOlder = older.find((s) => s.id === current)
             const hiddenCount = older.length - (selectedOlder ? 1 : 0)
             const hiddenUnread = !historyOpen && older.some((s) => s.id !== current && unread.has(s.id) && !running.has(s.id))

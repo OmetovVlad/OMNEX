@@ -22,18 +22,21 @@ type Appearance = {
   width: WidthMode
   percent: number
   resizer: boolean
+  recentChats: number
   nav: ListPrefs
   tools: ListPrefs
 }
 
 export const PERCENT = { min: 40, max: 100, default: 80 } as const
+export const DEFAULT_RECENT_CHATS = 5
 const STORAGE_KEY = 'appearance:v1' // общая для всех устройств (lib/synced.ts)
 const EMPTY: ListPrefs = { order: [], hidden: [] }
-const DEFAULTS: Appearance = { width: 'fixed', percent: PERCENT.default, resizer: true, nav: EMPTY, tools: EMPTY }
+const DEFAULTS: Appearance = { width: 'fixed', percent: PERCENT.default, resizer: true, recentChats: DEFAULT_RECENT_CHATS, nav: EMPTY, tools: EMPTY }
 
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []
 const list = (value: any): ListPrefs => ({ order: strings(value?.order), hidden: strings(value?.hidden) })
 const clampPercent = (value: number) => Math.round(Math.max(PERCENT.min, Math.min(PERCENT.max, Number.isFinite(value) ? value : PERCENT.default)))
+const validChatCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 
 function saved(): Appearance {
   try {
@@ -43,6 +46,7 @@ function saved(): Appearance {
       width: raw.width === 'percent' || raw.width === 'full' ? raw.width : 'fixed',
       percent: clampPercent(raw.percent),
       resizer: raw.resizer !== false,
+      recentChats: validChatCount(raw.recentChats) ? raw.recentChats : DEFAULT_RECENT_CHATS,
       nav: list(raw.nav),
       tools: list(raw.tools),
     }
@@ -56,6 +60,10 @@ subscribeSynced([STORAGE_KEY], () => useAppearance.setState(saved()))
 export const setWidthMode = (width: WidthMode) => useAppearance.setState({ width })
 export const setWidthPercent = (percent: number) => useAppearance.setState({ percent: clampPercent(percent) })
 export const setResizer = (resizer: boolean) => useAppearance.setState({ resizer })
+export function setRecentChats(value: number) {
+  if (validChatCount(value)) useAppearance.setState({ recentChats: value })
+  return useAppearance.getState().recentChats
+}
 
 /** Значение для --content-width: пиксели, проценты области или вся ширина. */
 export function contentWidthCss(mode: WidthMode, px: number, percent: number) {

@@ -802,12 +802,13 @@ class Manager:
 
     # --- управление сессиями ---
     async def send(self, sid: str, text: str, cwd: str | None, images: list[dict] | None = None,
-                   files: list[dict] | None = None, *, engine: str | None = None, _native: bool = False) -> None:
+                   files: list[dict] | None = None, *, engine: str | None = None, _native: bool = False,
+                   skill_mentions: list[str] | None = None) -> None:
         chat = self.conversations.get(sid) if not _native else None
         if chat:
             if not self.cfg.path_allowed(chat.data["cwd"]):
                 raise ValueError("Папка проекта не разрешена")
-            chat.send(text, images or [], files or [], engine or chat.engine)
+            chat.send(text, images or [], files or [], engine or chat.engine, skill_mentions=skill_mentions)
             return
         if self.codex.exists(sid) and text.strip() == '/compact' and not images and not files:
             await self.compact(sid, _native=True)
@@ -855,7 +856,10 @@ class Manager:
             self.publish(sid, snap)
             if info is None:
                 self.publish_all({"type": "sessions_changed"})
-        worker.send(text, images or [])
+        if skill_mentions and isinstance(worker, CodexWorker):
+            worker.send(text, images or [], skill_mentions=skill_mentions)
+        else:
+            worker.send(text, images or [])
 
     async def stop(self, sid: str, *, _native: bool = False) -> bool:
         if sid in self.workers:

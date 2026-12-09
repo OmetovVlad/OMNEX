@@ -680,9 +680,12 @@ class CodexWorker:
         self.queue.put_nowait((None, []))
 
     # --- управление ---
-    def send(self, text: str, images: list[dict]) -> None:
+    def send(self, text: str, images: list[dict], *, skill_mentions: list[str] | None = None) -> None:
         media = [f"data:{im['media_type']};base64,{im['data']}" for im in images]
-        self._add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media})
+        item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media}
+        if skill_mentions:
+            item["skillMentions"] = skill_mentions
+        self._add(item)
         if not self.data.get("title"):
             self.data["title"] = text.strip().splitlines()[0][:120] if text.strip() else None
         self._save()

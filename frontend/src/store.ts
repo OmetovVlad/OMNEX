@@ -724,20 +724,21 @@ export async function setSessionFolder(sid: string, cwd: string | null) {
   set({ drafts: { ...get().drafts, [sid]: snapshot.cwd! } })
 }
 
-export function sendMessage(sid: string, text: string, images: Attachment[] = [], files: Uploaded[] = []): boolean {
+export function sendMessage(sid: string, text: string, images: Attachment[] = [], files: Uploaded[] = [], skillMentions: string[] = []): boolean {
   if (get().views[sid]?.engine === 'codex' && text.trim() === '/compact' && !images.length && !files.length) {
     compactSession(sid).catch((e) => toast(e.message))
     return true
   }
   const payload = images.map(({ media_type, data }) => ({ media_type, data }))
-  if (!send({ op: 'send', sid, text, cwd: get().drafts[sid], engine: get().views[sid]?.engine, images: payload, files })) {
+  const mentions = skillMentions.length ? { skillMentions } : {}
+  if (!send({ op: 'send', sid, text, cwd: get().drafts[sid], engine: get().views[sid]?.engine, images: payload, files, ...mentions })) {
     toast('Нет связи с ПК, сообщение не отправлено')
     return false
   }
   const shown = files.length
     ? (text ? text + '\n\n' : '') + ATTACH_MARK + '\n' + files.map((f) => `- ${f.name} — ${f.path} (${fileSize(f.size)})`).join('\n')
     : text
-  patchView(sid, (v) => ({ items: [...v.items, { kind: 'user', id: `pending:${Date.now()}`, text: shown, images: images.length, media: images.map((i) => i.url), pending: true }] }))
+  patchView(sid, (v) => ({ items: [...v.items, { kind: 'user', id: `pending:${Date.now()}`, text: shown, images: images.length, media: images.map((i) => i.url), pending: true, ...mentions }] }))
   if (!tg && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission()
   return true
 }

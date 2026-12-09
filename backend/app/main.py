@@ -1479,7 +1479,13 @@ async def handle(conn: Conn, data: dict[str, Any]) -> None:
         engine = data.get("engine")
         if engine is not None and engine not in ("claude", "codex", "api"):
             raise ValueError("Неизвестный агент")
-        await mgr.send(sid, text, data.get("cwd"), images, files, engine=engine)
+        raw_mentions = data.get("skillMentions")
+        skill_mentions = None
+        if isinstance(raw_mentions, list):
+            skill_mentions = list(dict.fromkeys(
+                name for name in raw_mentions if isinstance(name, str) and re.fullmatch(r"[\w-]+", name)
+            ))
+        await mgr.send(sid, text, data.get("cwd"), images, files, engine=engine, skill_mentions=skill_mentions)
     elif op == "stop":
         await mgr.stop(sid)
     elif op == "permission":

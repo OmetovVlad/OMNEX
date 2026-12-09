@@ -14,6 +14,7 @@ import { agentMention } from '../lib/agent-defs'
 import { usePcName } from '../lib/pc'
 import { openWindow } from '../lib/windows'
 import { onComposerInsert } from '../lib/composer-insert'
+import { skillParts, skillQueryAt } from '../lib/skill-mentions'
 
 type Doc = { id: string; name: string; size: number; uploaded: Uploaded | null }
 import { loadCaps, openLightbox, sendMessage, setPrefs, setSessionAccount, setSessionFolder, stop, switchAgent, toast, toggleAccounts, toggleProviders, useSessionAccountId, useStore } from '../store'
@@ -79,6 +80,14 @@ const CODEX_MODES: typeof MODES = {
 }
 
 const coarse = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+const INPUT_STYLE = 'w-full px-5 pt-3 pb-0.5 md:px-[calc(var(--composer-pad)+8px)] md:pt-[calc(var(--composer-pad)+4px)] [font-size:15px] [@media(pointer:coarse)]:[font-size:16px] leading-relaxed'
+
+function readDraftSkills(sid: string): string[] {
+  try {
+    const names: unknown = JSON.parse(sessionStorage.getItem(`draft-skills:${sid}`) || '[]')
+    return Array.isArray(names) ? names.filter((name) => typeof name === 'string') : []
+  } catch { return [] }
+}
 
 export function Composer({ view }: { view: SessionView }) {
   const meta = useStore((s) => s.meta)
@@ -86,6 +95,10 @@ export function Composer({ view }: { view: SessionView }) {
   const pc = usePcName()
   const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
   const ref = useRef<HTMLTextAreaElement>(null)
+  const mirror = useRef<HTMLDivElement>(null)
+  const [caret, setCaret] = useState<number | null>(null)
+  const [dismissed, setDismissed] = useState<{ text: string; caret: number | null } | null>(null)
+  const [skillNames, setSkillNames] = useState(() => readDraftSkills(view.sid))
   const fileRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<Attachment[]>([])
   const [docs, setDocs] = useState<Doc[]>(() => sessionFiles(view.sid).map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u })))
@@ -144,13 +157,16 @@ export function Composer({ view }: { view: SessionView }) {
   const [cmdIndex, setCmdIndex] = useState(0)
   const running = view.state.running
 
-  // «/» в начале — список скиллов и команд
-  const prefix = view.engine === 'codex' ? '$' : '/'
-  const slash = (view.engine === 'codex' ? /^\$(\S*)$/ : /^\/(\S*)$/).exec(text)
+  // Codex ищет $-скилл у курсора. Команды Claude по-прежнему начинаются с «/».
+  const codex = currentEngine === 'codex'
+  const prefix = codex ? '$' : '/'
+  const skill = codex && caret !== null ? skillQueryAt(text, caret) : null
+  const slash = codex ? null : /^\/(\S*)$/.exec(text)
   // «@» в начале — список агентов (субагенты Claude / роли Codex) в том же меню
   const at = isApi ? null : /^@(\S*)$/.exec(text)
-  const atMenu = !slash && !!at
-  const slashQuery = slash ? slash[1].toLowerCase() : at ? at[1].toLowerCase().replace(/^agent-/, '') : null
+  const atMenu = !skill && !slash && !!at
+  const slashQuery = dismissed?.text === text && dismissed.caret === caret ? null
+    : skill ? skill.query : slash ? slash[1].toLowerCase() : at ? at[1].toLowerCase().replace(/^agent-/, '') : null
   const commandQueryOpen = slashQuery !== null
   const [agentCmds, setAgentCmds] = useState<Command[]>([])
   useEffect(() => {
@@ -172,10 +188,31 @@ export function Composer({ view }: { view: SessionView }) {
     return list.sort((a, b) => Number(!a.name.toLowerCase().startsWith(slashQuery)) - Number(!b.name.toLowerCase().startsWith(slashQuery)) || Number(a.builtin) - Number(b.builtin)).slice(0, 50)
   }, [slashQuery, commands, atMenu, agentCmds])
   useEffect(() => setCmdIndex(0), [slashQuery])
-  const pickCommand = (c: Command) => {
-    setText(atMenu ? agentMention(view.engine === 'codex' ? 'codex' : 'claude', c.name) : `${prefix}${c.name} `)
-    ref.current?.focus()
+  const trackCaret = (el: HTMLTextAreaElement) => {
+    const position = el.selectionStart === el.selectionEnd ? el.selectionStart : null
+    setCaret(position)
+    if (dismissed && dismissed.caret !== position) setDismissed(null)
   }
+  const pickCommand = (c: Command) => {
+    const el = ref.current
+    if (skill && el) {
+      const after = text.slice(skill.end)
+      const replacement = `$${c.name}${after ? '' : ' '}`
+      el.focus()
+      el.setRangeText(replacement, skill.start, skill.end, 'end')
+      const nextCaret = el.selectionEnd + (/^[ \t]/.test(after) ? 1 : 0)
+      el.setSelectionRange(nextCaret, nextCaret)
+      setDismissed({ text: el.value, caret: nextCaret })
+      setCaret(nextCaret)
+      setText(el.value)
+      setSkillNames((names) => names.includes(c.name) ? names : [...names, c.name])
+      return
+    }
+    setText(atMenu ? agentMention(codex ? 'codex' : 'claude', c.name) : `${prefix}${c.name} `)
+    el?.focus()
+  }
+  const draftParts = useMemo(() => skillParts(text, codex ? skillNames : []), [text, codex, skillNames])
+  const hasSkill = draftParts.some((part) => part.skill)
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
 
@@ -226,14 +263,22 @@ export function Composer({ view }: { view: SessionView }) {
     if (el) {
       el.style.height = 'auto'
       el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + 'px'
+      if (mirror.current) mirror.current.scrollTop = el.scrollTop
     }
-  }, [text, view.sid])
+  }, [text, hasSkill, view.sid])
+
+  useEffect(() => {
+    if (skillNames.length) sessionStorage.setItem(`draft-skills:${view.sid}`, JSON.stringify(skillNames))
+    else sessionStorage.removeItem(`draft-skills:${view.sid}`)
+  }, [skillNames, view.sid])
 
   const submit = () => {
     const t = text.trim()
     if (changingFolder || uploading || (!t && !files.length && !docs.length)) return
-    if (sendMessage(view.sid, t, files, docs.map((d) => d.uploaded!))) {
+    const selected = [...new Set(draftParts.flatMap((part) => part.skill ? [part.text.slice(1)] : []))]
+    if (sendMessage(view.sid, t, files, docs.map((d) => d.uploaded!), selected)) {
       setText('')
+      setSkillNames([])
       setFiles([])
       setDocs([])
     }
@@ -322,47 +367,64 @@ export function Composer({ view }: { view: SessionView }) {
               ))}
             </div>
           )}
-          <textarea
-            onPaste={(e) => {
-              if (e.clipboardData.files.length) {
+          <div className="relative">
+            {hasSkill && <div ref={mirror} aria-hidden="true"
+              className={`${INPUT_STYLE} pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-transparent [scrollbar-gutter:stable]`}>
+              {draftParts.map((part, i) => part.skill ? <span key={i} className="rounded bg-accent/20 ring-1 ring-accent/25">{part.text}</span> : part.text)}{'\u200b'}
+            </div>}
+            <textarea
+              onPaste={(e) => {
+                const clipboard = e.clipboardData
+                const pastedFiles = clipboard.files.length ? clipboard.files : Array.from(clipboard.items)
+                  .filter((item) => item.kind === 'file')
+                  .map((item) => item.getAsFile())
+                  .filter((file) => file !== null)
+                if (!pastedFiles.length) return
                 e.preventDefault()
-                addFiles(e.clipboardData.files)
-              }
-            }}
-            ref={ref}
-            rows={1}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (matches.length > 0) {
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                void addFiles(pastedFiles)
+              }}
+              ref={ref}
+              rows={1}
+              value={text}
+              onChange={(e) => { setText(e.currentTarget.value); setDismissed(null); trackCaret(e.currentTarget) }}
+              onFocus={(e) => trackCaret(e.currentTarget)}
+              onSelect={(e) => trackCaret(e.currentTarget)}
+              onBlur={() => setCaret(null)}
+              onScroll={(e) => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Escape' && commandQueryOpen) {
                   e.preventDefault()
-                  setCmdIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
+                  e.stopPropagation()
+                  setDismissed({ text, caret })
                   return
                 }
-                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                if (matches.length > 0) {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setCmdIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
+                    return
+                  }
+                  if (!e.shiftKey && (e.key === 'Tab' || e.key === 'Enter')) {
+                    e.preventDefault()
+                    pickCommand(matches[cmdIndex] || matches[0])
+                    return
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey && !coarse) {
                   e.preventDefault()
-                  pickCommand(matches[cmdIndex])
-                  return
+                  submit()
+                } else if (e.key === 'Tab' && e.shiftKey) {
+                  e.preventDefault()
+                  cycleMode()
+                } else if (e.key === 'Escape' && running) {
+                  stop(view.sid)
                 }
-                if (e.key === 'Escape') {
-                  setText('')
-                  return
-                }
-              }
-              if (e.key === 'Enter' && !e.shiftKey && !coarse && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                submit()
-              } else if (e.key === 'Tab' && e.shiftKey) {
-                e.preventDefault()
-                cycleMode()
-              } else if (e.key === 'Escape' && running) {
-                stop(view.sid)
-              }
-            }}
-            placeholder={running ? `${agentName} отвечает — сообщение встанет в очередь…` : `Напишите задачу для ${agentName}…`}
-            className="block max-h-[40vh] w-full resize-none bg-transparent px-5 pt-3 pb-0.5 md:px-[calc(var(--composer-pad)+8px)] md:pt-[calc(var(--composer-pad)+4px)] text-[15px] leading-relaxed outline-none placeholder:text-faint"
-          />
+              }}
+              placeholder={running ? `${agentName} отвечает — сообщение встанет в очередь…` : `Напишите задачу для ${agentName}…`}
+              className={`${INPUT_STYLE} relative block max-h-[40vh] resize-none bg-transparent outline-none placeholder:text-faint ${hasSkill ? '[scrollbar-gutter:stable]' : ''}`}
+            />
+          </div>
           <div className="flex items-center gap-1 px-3.5 pb-1.5 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
             {/* на телефоне чипы — одна строка с прокруткой, отправка закреплена справа */}
             <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] max-md:pr-10 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-44px),transparent_calc(100%-12px))] md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">

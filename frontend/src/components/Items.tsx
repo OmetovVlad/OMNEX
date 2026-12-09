@@ -1,6 +1,7 @@
-import { AlertTriangle, ChevronRight, ImageIcon } from '../lib/icons'
+import { AlertTriangle, ChevronRight, ImageIcon, Sparkles } from '../lib/icons'
 import { memo, useState } from 'react'
 import { splitAttachments } from '../lib/files'
+import { skillParts } from '../lib/skill-mentions'
 import { duration, plural, tokens } from '../lib/format'
 import { FileChip } from './FileChip'
 import type { Item } from '../types'
@@ -32,7 +33,14 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
       )}
       {(text || media.length < item.images) && (
       <div className="max-w-[88%] rounded-2xl rounded-br-md bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed">
-        {text && <div className="whitespace-pre-wrap break-words">{text}</div>}
+        {text && <div className="whitespace-pre-wrap break-words">
+          {skillParts(text, item.skillMentions || []).map((part, i) => part.skill
+            ? <span key={i} title={part.text} className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/20 bg-accent/10 px-2 py-px align-baseline text-[0.85em] font-medium leading-4 text-accent">
+                <Sparkles size={12} aria-hidden="true" className="shrink-0" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{part.text.slice(1)}</span>
+              </span>
+            : part.text)}
+        </div>}
         {item.images > media.length && (
           <div className="mt-1 flex items-center gap-1 text-xs text-muted">
             <ImageIcon size={12} /> {item.images - media.length} {plural(item.images - media.length, 'изображение', 'изображения', 'изображений')}
@@ -40,6 +48,7 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
         )}
       </div>
       )}
+      {!item.pending && text.trim() && <CopyButton text={text} />}
     </div>
   )
 })

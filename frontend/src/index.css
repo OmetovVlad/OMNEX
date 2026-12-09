@@ -434,9 +434,6 @@ html[data-theme='light'] .hljs-meta, html[data-theme='light'] .hljs-deletion { c
 /* плавная смена темы */
 html.theme-switching * { transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease !important; }
 
-/* элементы вне экрана не отрисовываются — длинные сессии прокручиваются плавно */
-.cv-auto { content-visibility: auto; contain-intrinsic-size: auto 160px; }
-
 /* ---------- безопасные зоны iPhone ----------
    В браузере — env(safe-area-inset-*), в Telegram Mini App — переменные Telegram
    (--tg-safe-area-inset-* — вырез и полоска «домой», --tg-content-safe-area-inset-* — его собственный интерфейс).

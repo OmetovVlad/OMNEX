@@ -51,7 +51,7 @@ function Output({ result, preview = 6, collapse = false, label }: { result: Tool
             role="region"
             aria-label="Полный результат инструмента"
             tabIndex={0}
-            className="max-h-[min(24rem,45dvh)] overflow-auto overscroll-contain rounded-md border border-line/60 bg-code p-2 focus-visible:outline-2 focus-visible:outline-accent"
+            className="max-h-[min(24rem,45dvh)] overflow-auto overscroll-x-contain rounded-md border border-line/60 bg-code p-2 focus-visible:outline-2 focus-visible:outline-accent"
           >
             {open && <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.5]">{text}</pre>}
           </div>

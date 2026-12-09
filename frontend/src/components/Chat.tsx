@@ -268,6 +268,7 @@ function Empty({ cwd }: { cwd: string | null }) {
 export function Chat({ view }: { view: SessionView }) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const scrollEnd = useRef(0)
   const [showDown, setShowDown] = useState(false)
   const session = useStore((s) => s.sessions.find((x) => x.id === view.sid))
   const cwd = view.cwd || session?.cwd || null
@@ -296,21 +297,28 @@ export function Chat({ view }: { view: SessionView }) {
     const el = scroller.current
     const box = content.current
     if (!el || !box) return
-    const toBottom = () => {
-      if (stick.current) el.scrollTop = el.scrollHeight
+    const measureScroll = () => {
+      scrollEnd.current = Math.max(0, el.scrollHeight - el.clientHeight)
+      if (stick.current && el.scrollTop < scrollEnd.current - 2) {
+        el.scrollTop = scrollEnd.current
+      }
+      setShowDown(scrollEnd.current - el.scrollTop > 400)
     }
-    toBottom()
-    const ro = new ResizeObserver(toBottom)
+    measureScroll()
+    const ro = new ResizeObserver(measureScroll)
     ro.observe(box)
+    ro.observe(el)
     return () => ro.disconnect()
   }, [view.sid, view.loaded, visible.length === 0])
 
   const onScroll = () => {
     const el = scroller.current
     if (!el) return
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    stick.current = gap < 120
-    setShowDown(gap > 400)
+    const gap = scrollEnd.current - el.scrollTop
+    // scrollTop может быть дробным, тогда как размеры округляются до целых.
+    stick.current = gap <= 2
+    const nextShowDown = gap > 400
+    if (nextShowDown !== showDown) setShowDown(nextShowDown)
   }
 
   // подгрузка ранних элементов без прыжка позиции
@@ -340,9 +348,8 @@ export function Chat({ view }: { view: SessionView }) {
                 Показать ранние ({hidden})
               </button>
             )}
-            {visible.map((item, i) => (
-              // всё, кроме последних элементов, браузер не отрисовывает, пока оно вне экрана
-              <div key={`${view.sid}:${item.id}`} className={i < visible.length - 8 ? 'cv-auto' : undefined}>
+            {visible.map((item) => (
+              <div key={`${view.sid}:${item.id}`}>
                 {item.kind === 'text' && item.engine && (
                   <div className="meta mb-1.5 flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{item.engine === 'api' ? item.model || 'API-провайдер' : `${item.engine === 'codex' ? 'Codex' : 'Claude'}${item.model ? ` · ${item.model}` : ''}`}</div>
                 )}
@@ -361,10 +368,13 @@ export function Chat({ view }: { view: SessionView }) {
       {showDown && (
         <div className="pointer-events-none relative">
           <button
+            type="button"
+            aria-label="К концу чата"
             className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg"
             onClick={() => {
               stick.current = true
-              scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
+              const el = scroller.current
+              if (el) el.scrollTop = el.scrollHeight
             }}
           >
             <ChevronDown size={16} />

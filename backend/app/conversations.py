@@ -279,15 +279,18 @@ class Conversation:
         self.mgr._publish(self.sid, self.snapshot())
         self.mgr.publish_all({"type": "sessions_changed"})
 
-    def send(self, text, images, files, engine):
+    def send(self, text, images, files, engine, *, skill_mentions=None):
         child = self.ensure_agent(engine)
         media = [f"data:{i['media_type']};base64,{i['data']}" for i in images]
         if files:
             text += ("\n\n" if text else "") + "📎 Вложения (файлы на ПК):\n" + "\n".join(
                 f"- {f['name']} — {f['path']} ({f['size']} Б)" for f in files)
         index = len(self.items)
-        self.add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text,
-                  "images": len(images), "media": media, "engine": engine})
+        item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text,
+                "images": len(images), "media": media, "engine": engine}
+        if engine == "codex" and skill_mentions:
+            item["skillMentions"] = skill_mentions
+        self.add(item)
         if self.data["title"] == "Новый чат":
             self.data["title"] = text[:100] or "Вложения"
         self.queue.put_nowait((child, engine, text, images, index))
