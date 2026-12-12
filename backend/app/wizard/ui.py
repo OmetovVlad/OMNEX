@@ -8,9 +8,11 @@ import shlex
 import subprocess
 import sys
 
-if os.name == "nt":
+# Под pythonw (автозапуск супервизора) консоли нет и sys.stdout равен None: импорт не должен падать.
+_TTY = bool(sys.stdout is not None and sys.stdout.isatty())
+if os.name == "nt" and _TTY:
     os.system("")  # включает ANSI-цвета в консоли Windows
-_COLOR = sys.stdout.isatty() and not os.getenv("NO_COLOR")
+_COLOR = _TTY and not os.getenv("NO_COLOR")
 
 
 def _c(code: str, text: str) -> str:
