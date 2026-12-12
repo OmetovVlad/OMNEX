@@ -1,4 +1,4 @@
-"""Isolated UI fixture for scheduled jobs: temporary data, fake Desktop, no schedulers or model calls.
+"""Isolated UI fixture for scheduled jobs: temporary data, no schedulers or model calls.
 
     FRONTEND_DIST=<собранный фронт> .venv/Scripts/python.exe scripts/jobs_smoke_server.py
     node ../frontend/scripts/smoke-jobs.mjs
@@ -40,8 +40,8 @@ main.mgr.conversations.create("smoke-chat", TEMP.name, "claude", items=[
 ])
 
 # Задание Codex с двумя запусками: их чаты должны жить внутри задания
-job_id = main.codex_tasks.create({"name": "Codex контент", "cwd": TEMP.name, "prompt": "Подготовь контент",
-                                  "schedule": {"kind": "daily", "time": "09:00"}})
+job_id = main.jobs["codex"].create({"name": "Codex контент", "cwd": TEMP.name, "prompt": "Подготовь контент",
+                                     "schedule": {"kind": "daily", "time": "09:00"}})
 runs = []
 for n, sid in enumerate(("codex-run-1", "codex-run-2"), 1):
     data = main.mgr.codex.create(sid, TEMP.name)
@@ -53,16 +53,11 @@ for n, sid in enumerate(("codex-run-1", "codex-run-2"), 1):
     ])
     main.mgr.codex.save(data)
     runs.append({"at": now - 3600 * n, "sid": sid, "title": "Codex контент", "status": "started"})
-main.codex_tasks.get(job_id)["runs"] = runs
-main.codex_tasks._save()
+main.jobs["codex"].get(job_id)["runs"] = runs
+main.jobs["codex"]._save()
 
-main.desktop.list = lambda: {"tasks": [{
-    "id": "claude-digest", "name": "Claude сводка", "prompt": "Сводка по логам", "description": "Claude сводка",
-    "missing_file": False, "cwd": TEMP.name, "schedule": {"kind": "daily", "time": "08:00"},
-    "describe": "Каждый день в 08:00", "enabled": True, "model": None, "mode": "acceptEdits",
-    "next_run": now + 3600, "last_run": None, "created": 1, "runs": [],
-}], "status": {"state": "idle", "error": None, "at": None}, "found": True, "desktop_running": None}
-main.desktop.run_links = lambda: {}
+main.jobs["claude"].create({"name": "Claude сводка", "cwd": TEMP.name, "prompt": "Сводка по логам",
+                            "schedule": {"kind": "daily", "time": "08:00"}})
 
 
 @asynccontextmanager

@@ -31,6 +31,8 @@ import { useShellLayout } from './lib/theme-layout'
 
 // Git-клиент большой (граф, дифф, подсветка) — грузится только при открытии окна.
 const GitClient = lazy(() => import('./components/git/GitClient'))
+// Сценарии (список, прогон, редактор) — тоже отдельным чанком.
+const Scenarios = lazy(() => import('./components/scenarios/Scenarios'))
 
 function Welcome({ onNew }: { onNew: () => void }) {
   const sessions = useStore((s) => s.sessions)
@@ -110,7 +112,7 @@ export default function App() {
   const showResizer = useAppearance((s) => s.resizer)
   const shell = useShellLayout()
   // Стартовый экран не зависит от ширины области — разделитель там двигался бы вхолостую.
-  const welcome = !['jobs', 'office', 'skills', 'agents'].includes(page) && !(current && view)
+  const welcome = !['jobs', 'office', 'skills', 'agents', 'scenarios'].includes(page) && !(current && view)
 
   const sidebar = useStore((s) => s.sidebar)
   const accountsOpen = useStore((s) => s.accountsOpen)
@@ -168,7 +170,7 @@ export default function App() {
       {appearanceOpen && <Appearance />}
       {gitOpen && <Suspense fallback={null}><GitClient /></Suspense>}
       <main ref={main} className="app-main flex min-w-0 flex-1">
-        {page === 'jobs' ? <Jobs /> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}
+        {page === 'jobs' ? <Jobs /> : page === 'scenarios' ? <Suspense fallback={null}><Scenarios /></Suspense> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}
         {mainSize.width >= 600 && page !== 'office' && !welcome && showResizer && widthMode !== 'full' && (widthMode === 'percent'
           ? <ResizeHandle label="Ширина области содержимого" value={Math.round(mainSize.width * widthPercent / 100)} min={Math.round(mainSize.width * PERCENT.min / 100)} max={mainSize.width} scale={2} onChange={(width) => setWidthPercent(width / mainSize.width * 100)} onReset={() => setWidthPercent(PERCENT.default)} className="content-width-resizer" />
           : <ResizeHandle label="Ширина области содержимого" value={Math.min(contentWidth, mainSize.width)} min={Math.min(480, mainSize.width)} max={mainSize.width} scale={2} onChange={(width) => setPanelSize('content', width)} onReset={() => resetPanelSize('content')} className="content-width-resizer" />)}

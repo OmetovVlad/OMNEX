@@ -1,4 +1,4 @@
-import { AlarmClock, AlertTriangle, ChevronRight, FolderOpen, Menu, Monitor, Pencil, Play, Plus, RefreshCw, Trash2 } from '../lib/icons'
+import { AlarmClock, ChevronRight, FolderOpen, Menu, Monitor, Pencil, Play, Plus, Trash2 } from '../lib/icons'
 import { Window } from './Window'
 import { useState } from 'react'
 import { Select } from './Dropdown'
@@ -15,18 +15,6 @@ type Filter = 'all' | Engine
 
 function LastRun({ at }: { at: number | null }) {
   return at ? <span className="text-xs text-faint">последний запуск: {when(at)}</span> : <span className="text-xs text-faint">ещё не запускалось</span>
-}
-
-function SyncBanner() {
-  const sync = useStore((s) => s.jobsSync)
-  if (sync.state === 'idle') return null
-  const map = {
-    waiting: ['border-warn/30 bg-warn/5 text-warn', <RefreshCw key="i" size={14} />, 'Изменения сохранены — через пару секунд Claude Desktop перезапустится, чтобы их подхватить.'],
-    restarting: ['border-accent/30 bg-accent/5 text-accent', <span key="i" className="spin-star">✻</span>, 'Перезапускаю Claude Desktop и применяю изменения…'],
-    error: ['border-bad/30 bg-bad/5 text-bad', <AlertTriangle key="i" size={14} />, `Не удалось применить изменения в Desktop: ${sync.error}`],
-  } as const
-  const [cls, icon, text] = map[sync.state]
-  return <div className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm ${cls}`}><span className="mt-0.5">{icon}</span><span>{text}</span></div>
 }
 
 function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
@@ -150,10 +138,8 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
   const save = async () => {
     setBusy(true)
     try {
-      if (codex) {
-        const server = await api<{ engine?: string }>('/api/jobs?engine=codex')
-        if (server.engine !== 'codex') throw new Error('Сервер WebApp обновляется. Дождитесь перезапуска и повторите сохранение.')
-      }
+      const server = await api<{ engine?: string }>(`/api/jobs?engine=${engine}`)
+      if (server.engine !== engine) throw new Error('Сервер WebApp обновляется. Дождитесь перезапуска и повторите сохранение.')
       const { id, name, prompt, cwd, schedule, enabled, mode, model, account } = d
       const body = { name, prompt, cwd, schedule, enabled, mode, model, account: accounts.some((a) => a.id === account) ? account : null }
       if (id) await api(`/api/jobs/${id}?engine=${engine}`, { method: 'PATCH', json: body })
@@ -182,7 +168,7 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
                     onClick={() => switchEngine(e)}
                     className={`rounded-full border px-3 py-1 text-xs ${engine === e ? 'border-accent bg-accent/15 text-fg' : 'border-line text-muted hover:border-faint'}`}
                   >
-                    {e === 'claude' ? 'Claude · Desktop' : 'Codex · WebApp'}
+                    {AGENT[e]}
                   </button>
                 ))}
               </div>
@@ -216,10 +202,10 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
           <div>
             <label className={label}>Расписание</label>
             <ScheduleEditor value={d.schedule} onChange={(schedule) => up({ schedule })} />
-            {codex && <div className="mt-2 text-[11px] text-faint">Время в часовом поясе ПК, на котором работает WebApp.</div>}
+            <div className="mt-2 text-[11px] text-faint">Время в часовом поясе ПК, на котором работает WebApp.</div>
           </div>
           <div>
-            <label className={label}>Аккаунт{!codex && ' для запуска из WebApp'}</label>
+            <label className={label}>Аккаунт</label>
             <Select className={input} title="Аккаунт задания"
               value={accounts.some((a) => a.id === d.account) ? d.account! : 'default'}
               onChange={(id) => up({ account: id === 'default' ? null : id })}
@@ -261,9 +247,7 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
           )}
           <div className="flex items-start gap-2 rounded-lg bg-surface2/60 px-3 py-2 text-xs text-muted">
             <Monitor size={14} className="mt-0.5 shrink-0" />
-            {codex
-              ? 'Задание выполняется через Codex CLI. ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу. С заданиями приложения Codex не синхронизируется.'
-              : 'Задание сохраняется в Claude Desktop и выполняется им. Смена расписания, создание и включение применяются перезапуском Desktop (займёт ~20 с); правка только текста — сразу.'}
+            {`Задание выполняется через ${codex ? 'Codex CLI' : 'Claude Code CLI'}. ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу. С заданиями приложения ${codex ? 'Codex' : 'Claude Desktop'} не синхронизируется.`}
           </div>
         </div>
         <div className="safe-bottom flex shrink-0 justify-end gap-2 border-t border-line/60 px-5 py-3">
@@ -300,7 +284,6 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
             <span className="truncate font-medium">{job.name}</span>
             <span className="shrink-0 rounded-full border border-line px-1.5 py-px text-[10px] text-muted">{AGENT[engine]}</span>
             {busy && <span className="spin-star shrink-0 text-xs text-accent" title="Выполняется">✻</span>}
-            {job.missing_file && <span title="Desktop не находит файл с промптом" className="text-xs text-bad">нет файла</span>}
           </div>
           <div className="mt-0.5 text-sm text-muted">{job.describe}</div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
@@ -351,12 +334,11 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
             >
               <div className="flex items-center gap-2 text-xs">
                 <span className={r.sid && unread.has(r.sid) ? 'font-semibold text-fg' : 'text-faint'}>{when(r.at)}</span>
-                {job.engine === 'codex' && <span className={r.status === 'error' ? 'text-bad' : 'text-muted'}>{({ running: 'Выполняется', ok: 'Процесс завершён', error: 'Ошибка процесса', interrupted: 'Прервано', started: 'Запускается' } as Record<string, string>)[r.status] || r.status}</span>}
-                {job.engine !== 'codex' && r.sid && running.has(r.sid) && <span className="text-muted">Выполняется</span>}
+                <span className={r.status === 'error' ? 'text-bad' : 'text-muted'}>{({ running: 'Выполняется', ok: 'Процесс завершён', error: 'Ошибка процесса', interrupted: 'Прервано', started: 'Запускается' } as Record<string, string>)[r.status] || r.status}</span>
                 {r.sid && running.has(r.sid) && <span className="spin-star text-accent">✻</span>}
                 {r.sid && !running.has(r.sid) && unread.has(r.sid) && <UnreadBadge />}
               </div>
-              {job.engine === 'codex' && <div className="mt-1 text-xs text-muted">Результат задания: {({ completed: 'Выполнено', partial: 'Частично выполнено', blocked: 'Заблокировано', error: 'Ошибка', unreported: 'Не подтверждён' } as Record<string, string>)[r.task_status || 'unreported']}{r.task_result?.summary && ` · ${r.task_result.summary}`}</div>}
+              <div className="mt-1 text-xs text-muted">Результат задания: {({ completed: 'Выполнено', partial: 'Частично выполнено', blocked: 'Заблокировано', error: 'Ошибка', unreported: 'Не подтверждён' } as Record<string, string>)[r.task_status || 'unreported']}{r.task_result?.summary && ` · ${r.task_result.summary}`}</div>
               {r.browser_wait && <div className="mt-1 text-xs text-accent">Ожидает браузер · место {r.browser_wait.position}{r.browser_wait.reason === 'manual' ? ' · управление пользователя' : r.browser_wait.reason === 'windows_full' ? ' · все окна браузера заняты' : ''}</div>}
               {!!r.retry_attempt && <div className="mt-1 text-xs text-muted">Повтор после временного сбоя · попытка {r.retry_attempt}</div>}
               {r.retry_state === 'pending' && <div className="mt-1 text-xs text-accent">Автоповтор: {when(r.retry_at || null)}</div>}
@@ -379,8 +361,6 @@ export function Jobs() {
   const [filter, setFilter] = useState<Filter>('all')
   const jobs = filter === 'all' ? all : all.filter((j) => (j.engine || 'claude') === filter)
   const count = (e: Engine) => all.filter((j) => (j.engine || 'claude') === e).length
-  const showClaude = filter !== 'codex'
-  const showCodex = filter === 'codex' || (filter === 'all' && count('codex') > 0)
   const [edit, setEdit] = useState<Draft | null>(null)
   const newEngine: Engine = filter === 'all' ? current : filter
   const blank: Draft = {
@@ -397,7 +377,7 @@ export function Jobs() {
         <AlarmClock size={16} className="text-accent" />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-medium">Задания по расписанию</div>
-          <div className="truncate text-[11px] text-faint">Claude — через Claude Desktop · Codex — сервером WebApp на ПК</div>
+          <div className="truncate text-[11px] text-faint">Задания Claude и Codex выполняет сервер WebApp на ПК</div>
         </div>
         <button onClick={() => setEdit(blank)} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-accent-hi">
           <Plus size={15} /> Новое
@@ -418,14 +398,13 @@ export function Jobs() {
               </button>
             ))}
           </div>
-          {showClaude && <SyncBanner />}
-          {showCodex && <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs text-muted">Задания Codex выполняет сервер WebApp: для запусков по расписанию оставьте ПК и сервер включёнными. Время — по часовому поясу ПК. После перерыва пропущенное задание запустится один раз.</div>}
+          <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs text-muted">Задания выполняет сервер WebApp: для запусков по расписанию оставьте ПК и сервер включёнными. Время — по часовому поясу ПК. После перерыва пропущенное задание запустится один раз.</div>
           {jobs.length === 0 ? (
             <div className="flex flex-col items-center py-16 text-center">
               <AlarmClock size={40} className="mb-3 text-accent" />
               <div className="text-lg font-medium">Пока нет заданий</div>
               <div className="mt-1 max-w-sm text-sm text-muted">
-                {filter === 'codex' ? 'Создайте задание для Codex: выберите проект, промпт и расписание. ' : filter === 'claude' ? 'Это задания Claude Desktop: всё, что создано здесь, появится в Desktop, и наоборот. ' : 'Здесь собраны задания Claude Desktop и Codex. '}
+                {filter === 'all' ? 'Здесь собраны задания Claude и Codex. ' : `Создайте задание для ${AGENT[filter]}: выберите проект, промпт и расписание. `}
                 Например: «каждое утро проверь логи сервера и пришли сводку».
               </div>
               <button onClick={() => setEdit(blank)} className="mt-5 flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 font-medium text-on-accent hover:bg-accent-hi">

@@ -293,6 +293,7 @@ class Worker:
             mcp_servers["webapp_browser"] = browser.mcp_config(self.sid)
         # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
         mcp_servers = {**addons.claude_mcp(), **mcp_servers}
+        override = getattr(self.mgr, "session_overrides", {}).get(self.sid) or {}
         options = sdk.ClaudeAgentOptions(
             cwd=self.cwd,
             cli_path=cli_binary("claude", cfg.cli_path),
@@ -308,7 +309,8 @@ class Worker:
             add_dirs=[str(cfg.data_dir / "uploads")],  # загруженные файлы читаются без запросов разрешения
             # Python в консоли Windows печатает в cp1251, а Claude Code читает вывод как UTF-8 —
             # кириллица превращалась в «������». Принудительно UTF-8 для всех команд сессии.
-            env=self.account.sdk_env(),
+            env={**self.account.sdk_env(), **override.get("env", {})},
+            **({"settings": override["settings"]} if override.get("settings") else {}),
             stderr=lambda _: None,
             # по умолчанию SDK принимает сообщения CLI до 1 МБ — картинка в высоком разрешении
             # (скриншот с телефона) в base64 больше, и сессия падала с CLIJSONDecodeError
@@ -601,6 +603,8 @@ class Manager:
         self.codex_limits = SubscriptionLimits()
         self.workers: dict[str, Worker] = {}
         self.hooks: Any = None  # планировщик заданий
+        # Сессии шагов сценариев: свои настройки Claude Code (запреты) и окружение (Git без push).
+        self.session_overrides: dict[str, dict] = {}
         self.limits_path = cfg.data_dir / "limits.json"
         try:
             data = json.loads(self.limits_path.read_text("utf-8"))

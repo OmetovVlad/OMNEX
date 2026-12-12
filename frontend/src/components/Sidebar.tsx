@@ -1,4 +1,4 @@
-import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, X } from '../lib/icons'
+import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, Workflow, X } from '../lib/icons'
 import { isMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 import type { AgentNode, SessionInfo } from '../types'
@@ -18,8 +18,9 @@ import { NAV_ITEMS, useAppearance, visibleItems } from '../lib/appearance'
 import { plural, timeAgo } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
 import { openUpdate, useUpdate } from '../update'
+import { useAnyRunning, useWaitingCount } from '../scenarios/store'
 import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, listedSessions, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
-import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
+import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
 
 const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-surface2 md:mx-1 md:w-[calc(100%-0.5rem)] md:rounded-md md:px-2.5 md:py-[7px]'
 const RECENT_CHATS_PER_PROJECT = 5
@@ -353,7 +354,6 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const page = useStore((s) => s.page)
   const navPrefs = useAppearance((s) => s.nav)
   const jobs = useStore((s) => s.jobs)
-  const jobsRestarting = useStore((s) => s.jobsSync.state === 'restarting')
   const accounts = useStore((s) => s.accounts)
   const chatFilter = useStore((s) => s.chatFilter)
   const engine = useStore((s) => s.engine)
@@ -403,9 +403,14 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
     const ids = new Set<string>()
     for (const j of jobs) for (const r of j.runs) if (r.sid) ids.add(r.sid)
     const shown = new Set(chats.map((s) => s.id))
-    for (const s of sessions) if (!shown.has(s.id)) ids.add(s.id)
+    for (const s of sessions) if (!shown.has(s.id) && !s.scenario) ids.add(s.id)
     return ids
   }, [jobs, sessions, chats])
+  // чаты шагов сценариев живут в разделе «Сценарии»
+  const scenarioSids = useMemo(() => new Set(sessions.filter((s) => s.scenario).map((s) => s.id)), [sessions])
+  const scenariosWaiting = useWaitingCount()
+  const scenariosBusy = useAnyRunning()
+  const inScenarios = page === 'scenarios' || (page === 'chat' && !!current && scenarioSids.has(current))
   const jobsBusy = [...jobSids].some((id) => running.has(id))
   const jobsUnread = [...jobSids].some((id) => unread.has(id) && !running.has(id))
   const inJobs = page === 'jobs' || (page === 'chat' && !!current && jobSids.has(current))
@@ -547,9 +552,20 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                 <AlarmClock size={16} /> Задания
                 <span className="ml-auto flex items-center gap-1.5">
                   {jobsUnread && !jobsBusy && <UnreadBadge label="Есть непрочитанные запуски заданий" />}
-                  {jobsRestarting || jobsBusy
-                    ? <span className="spin-star text-accent" title={jobsBusy ? 'Задание выполняется' : 'Перезапуск Claude Desktop'}>✻</span>
+                  {jobsBusy
+                    ? <span className="spin-star text-accent" title="Задание выполняется">✻</span>
                     : jobs.length > 0 && <span className="meta" title="Включено заданий">{jobs.filter((j) => j.enabled).length}</span>}
+                </span>
+              </button>
+            )
+            if (id === 'scenarios') return (
+              <button key={id} onClick={() => openScenarios()} className={`${NAV} ${inScenarios ? 'bg-surface2 text-fg' : 'text-muted'}`}>
+                <Workflow size={16} /> Сценарии
+                <span className="ml-auto flex items-center gap-1.5">
+                  {scenariosBusy && <span className="spin-star text-accent" title="Сценарий выполняется">✻</span>}
+                  {scenariosWaiting > 0 && (
+                    <span className="min-w-[18px] rounded-full bg-warn/20 px-1.5 text-center text-[11px] font-medium text-warn" title="Прогонов ждут вашего решения">{scenariosWaiting}</span>
+                  )}
                 </span>
               </button>
             )

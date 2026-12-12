@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
+import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Mic, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
 import { useTeamSize } from './DelegationTeam'
 import { ComposerAddons } from './ComposerAddons'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
@@ -14,6 +14,7 @@ import { agentMention } from '../lib/agent-defs'
 import { usePcName } from '../lib/pc'
 import { openWindow } from '../lib/windows'
 import { onComposerInsert } from '../lib/composer-insert'
+import { speechSupported, useDictation } from '../lib/speech'
 
 type Doc = { id: string; name: string; size: number; uploaded: Uploaded | null }
 import { loadCaps, openLightbox, sendMessage, setPrefs, setSessionAccount, setSessionFolder, stop, switchAgent, toast, toggleAccounts, toggleProviders, useSessionAccountId, useStore } from '../store'
@@ -176,6 +177,10 @@ export function Composer({ view }: { view: SessionView }) {
     setText(atMenu ? agentMention(view.engine === 'codex' ? 'codex' : 'claude', c.name) : `${prefix}${c.name} `)
     ref.current?.focus()
   }
+  const textRef = useRef(text)
+  useEffect(() => { textRef.current = text }, [text])
+  const dictation = useDictation(() => textRef.current, setText)
+  const cancelDictation = dictation.cancel
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
 
@@ -213,8 +218,9 @@ export function Composer({ view }: { view: SessionView }) {
     setFiles([])
     setDocs(sessionFiles(view.sid).map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u })))
     setFolderMenu(false)
+    cancelDictation()
     if (!coarse) ref.current?.focus()
-  }, [view.sid])
+  }, [view.sid, cancelDictation])
 
   useEffect(() => {
     saveSessionFiles(view.sid, docs.flatMap((d) => d.uploaded ? [d.uploaded] : []))
@@ -232,6 +238,7 @@ export function Composer({ view }: { view: SessionView }) {
   const submit = () => {
     const t = text.trim()
     if (changingFolder || uploading || (!t && !files.length && !docs.length)) return
+    dictation.cancel()
     if (sendMessage(view.sid, t, files, docs.map((d) => d.uploaded!))) {
       setText('')
       setFiles([])
@@ -332,7 +339,11 @@ export function Composer({ view }: { view: SessionView }) {
             ref={ref}
             rows={1}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              // правка руками во время диктовки — диктовку выключаем, чтобы она не затёрла текст
+              dictation.cancel()
+              setText(e.target.value)
+            }}
             onKeyDown={(e) => {
               if (matches.length > 0) {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -497,6 +508,21 @@ export function Composer({ view }: { view: SessionView }) {
             <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-1 md:gap-2">
               {view.state.queued > 0 && <span className="text-xs text-faint">в очереди: {view.state.queued}</span>}
               {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
+              {speechSupported && (
+                <button
+                  type="button"
+                  title={dictation.listening ? 'Остановить диктовку' : 'Голосовой ввод'}
+                  aria-label={dictation.listening ? 'Остановить диктовку' : 'Голосовой ввод'}
+                  aria-pressed={dictation.listening}
+                  onClick={() => {
+                    dictation.toggle()
+                    if (!coarse) ref.current?.focus()
+                  }}
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 transition-colors ${dictation.listening ? 'animate-pulse bg-bad text-white' : 'text-muted hover:bg-surface2 hover:text-fg'}`}
+                >
+                  <Mic size={17} />
+                </button>
+              )}
               {running && !hasContent ? (
                 <button
                   title="Остановить (Esc)"

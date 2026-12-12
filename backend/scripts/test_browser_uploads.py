@@ -241,14 +241,19 @@ class UploadMCPTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.browser.lanes['upload-fixture'].agent_sid)
 
     async def test_report_result_uses_structured_contract_without_browser_ownership(self):
-        worker = self.main.mgr.workers['upload-fixture']
-        worker.data = {'job_id': 'local-fixture'}
-        worker._save = Mock()
+        # A Claude job run: report_result is stored in the run record of the WebApp job.
+        jobs = self.main.jobs['claude']
+        task = {'id': 'local-fixture', 'name': 'Fixture', 'runs': [{'at': 0, 'sid': 'upload-fixture', 'status': 'started'}]}
+        jobs.tasks.append(task)
+        self.addCleanup(jobs.tasks.remove, task)
+        save = patch.object(jobs, '_save').start()
+        self.addCleanup(patch.stopall)
         attach(self.browser, 'human', 'upload-fixture')
         await self.browser.control('human', True)
         result = await self.call('report_result', outcome='blocked', summary='Manual login required')
         self.assertEqual(result['task_result']['outcome'], 'blocked')
-        worker._save.assert_called_once()
+        self.assertEqual(task['runs'][0]['task_result']['summary'], 'Manual login required')
+        save.assert_called_once()
         self.assertIsNone(self.browser.lanes['upload-fixture'].agent_sid)
         invalid = await self.call('report_result', outcome='completed')
         self.assertEqual(invalid['code'], 'invalid_result')
@@ -259,7 +264,7 @@ class UploadMCPTests(unittest.IsolatedAsyncioTestCase):
         invalid = await self.call('report_result', outcome='completed', summary='Done',
                                   retryable=True, retry_reason='browser_busy')
         self.assertEqual(invalid['code'], 'invalid_result')
-        worker.data.pop('job_id')
+        task['runs'][0]['sid'] = 'another-run'
         invalid = await self.call('report_result', outcome='completed', summary='claim')
         self.assertEqual(invalid['code'], 'not_a_job')
         await self.browser.control('human', False)

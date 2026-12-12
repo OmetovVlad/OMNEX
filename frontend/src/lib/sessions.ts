@@ -45,10 +45,11 @@ export const jobKey = (job: Pick<Job, 'id' | 'engine'> | JobLink) => `${job.engi
 /**
  * Чаты запусков живут внутри своего задания. Пока задания не загружены, они тоже скрыты,
  * а если задание удалено — возвращаются в общий список, чтобы не потеряться.
+ * Чаты шагов сценариев открываются из экрана прогона и в общем списке не показываются.
  */
 export function chatSessions(sessions: SessionInfo[], jobs: Job[], jobsLoaded: boolean) {
   const ids = new Set(jobs.map(jobKey))
-  return sessions.filter((session) => !session.job || (jobsLoaded && !ids.has(jobKey(session.job))))
+  return sessions.filter((session) => !session.scenario && (!session.job || (jobsLoaded && !ids.has(jobKey(session.job)))))
 }
 
 /** The selected account only limits history when its filter is enabled. */

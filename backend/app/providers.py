@@ -115,13 +115,20 @@ def _context(m: dict) -> int | None:
 
 def fetch_models(base_url: str, token: str) -> list[dict]:
     """Проверяет ключ и возвращает модели провайдера (GET …/v1/models)."""
-    req = urllib.request.Request(api_root(base_url) + "/models", headers=_headers(token))
-    try:
-        with urllib.request.urlopen(req, timeout=20) as response:
-            data = json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise ApiError(exc.code, exc.read(4000).decode("utf-8", "replace")) from None
-    rows = data.get("data") if isinstance(data, dict) else data
+    def get(headers: dict[str, str]):
+        req = urllib.request.Request(api_root(base_url) + "/models", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as exc:
+            raise ApiError(exc.code, exc.read(4000).decode("utf-8", "replace")) from None
+        return data.get("data") if isinstance(data, dict) else data
+
+    rows = get(_headers(token))
+    if not rows:
+        # Некоторые провайдеры (NVIDIA) на заголовок anthropic-version отдают пустой
+        # список в формате Anthropic; без него — обычный OpenAI-список.
+        rows = get({"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT})
     models, seen = [], set()
     for m in rows or []:
         if not isinstance(m, dict) or not m.get("id") or m["id"] in seen:
@@ -426,11 +433,17 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
     return {"text": "".join(text), "reasoning": "".join(reasoning), "tool_calls": calls_out, "usage": usage}
 
 
-def system_prompt(cwd: str, tools: list[dict] | None) -> str:
+def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider: str = "") -> str:
     names = ", ".join(t["name"] for t in tools or [])
     shell = ("Windows; команды — через Bash (Git Bash) или PowerShell" if os.name == "nt" else "Unix; команды — через Bash")
     base = (f"Ты — ИИ-агент в веб-приложении для работы с проектами. Рабочая папка проекта: {cwd}\n"
             f"Система: {shell}. Сегодня {time.strftime('%Y-%m-%d')}.\n")
+    if model:
+        # Без этого модели, обученные на чужих диалогах, по набору инструментов «узнают» себя
+        # как Claude и называют чужое имя.
+        via = f" через API-провайдера «{provider}»" if provider else ""
+        base += (f"Ты работаешь на модели {model}{via}. Если спрашивают, что ты за модель, называй именно её "
+                 "и не выдавай себя за другую модель или другую компанию.\n")
     if not tools:
         return base + "Инструменты недоступны: отвечай по тексту разговора. Отвечай на языке пользователя."
     return base + (
@@ -602,7 +615,7 @@ class ApiWorker:
 
         async def request(proto: str, imgs: list[dict], tl) -> dict:
             return await asyncio.to_thread(stream_step, proto, account.base_url or "", account.token or "", model,
-                                           system_prompt(cwd, tl), history + turn, imgs, turn_start, tl,
+                                           system_prompt(cwd, tl, model, account.name), history + turn, imgs, turn_start, tl,
                                            self.cancel, emit, self.calls)
 
         def close_streams() -> None:

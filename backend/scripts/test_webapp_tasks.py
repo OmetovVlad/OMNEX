@@ -13,7 +13,7 @@ import os
 # `from app import main` below must never touch the production data folder.
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="webapp-test-data-"))
 
-from app.codex_tasks import CodexTasks
+from app.webapp_tasks import WebAppTasks
 from app.codex import Store
 
 
@@ -26,7 +26,7 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         self.mgr = SimpleNamespace(workers={}, codex=Mock(), prefs=Mock(), send=AsyncMock(), publish_all=Mock(),
                                    bind_default=Mock())
         self.mgr.codex.get.return_value = {"items": []}
-        self.jobs = CodexTasks(self.cfg, self.mgr)
+        self.jobs = WebAppTasks(self.cfg, self.mgr, 'codex')
 
     def create(self, **patch):
         return self.jobs.create({"name": "Review", "cwd": str(self.root), "prompt": "Review the project",
@@ -41,14 +41,14 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         sid = self.mgr.send.call_args.args[0]
         self.mgr.codex.create.assert_called_once_with(sid, str(self.root))
         self.mgr.prefs.set.assert_called_once_with(sid, mode="acceptEdits", model="default")
-        restored = CodexTasks(self.cfg, self.mgr).get(tid)
+        restored = WebAppTasks(self.cfg, self.mgr, 'codex').get(tid)
         self.assertEqual(restored["runs"][0]["sid"], sid)
         self.assertGreater(restored["next_run"], time.time())
 
     async def test_one_off_disables_and_can_be_edited_after_run(self):
         at = (datetime.now() + timedelta(minutes=3)).isoformat(timespec="minutes")
         tid = self.create(schedule={"kind": "once", "at": at})
-        with patch("app.codex_tasks.time.time", return_value=datetime.fromisoformat(at).timestamp() + 60):
+        with patch("app.webapp_tasks.time.time", return_value=datetime.fromisoformat(at).timestamp() + 60):
             await self.jobs.tick()
             self.jobs.update(tid, {"name": "Finished task", "schedule": {"kind": "once", "at": at}})
             with self.assertRaises(ValueError):
@@ -87,7 +87,7 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         tid = self.create()
         self.jobs.get(tid)["next_run"] = time.time() - 1
         self.cfg.path_allowed = lambda p: False
-        with self.assertLogs("app.codex_tasks", level="ERROR"):
+        with self.assertLogs("app.webapp_tasks", level="ERROR"):
             await self.jobs.tick()
         self.mgr.send.assert_not_awaited()
         task = self.jobs.get(tid)
@@ -99,7 +99,7 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         tid = self.create()
         self.jobs.get(tid)["next_run"] = time.time() - 1
         self.mgr.send.side_effect = ValueError("CLI unavailable")
-        with self.assertLogs("app.codex_tasks", level="ERROR"):
+        with self.assertLogs("app.webapp_tasks", level="ERROR"):
             await self.jobs.tick()
         await self.jobs.tick()
         self.assertEqual(len(self.jobs.get(tid)["runs"]), 1)
@@ -115,13 +115,13 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
             self.create(schedule={"kind": "cron", "expr": "invalid"})
         tid = self.create()
         self.jobs.update(tid, {"model": "custom-codex", "enabled": False})
-        restored = CodexTasks(self.cfg, self.mgr)
+        restored = WebAppTasks(self.cfg, self.mgr, 'codex')
         self.assertEqual(restored.get(tid)["model"], "custom-codex")
         self.assertIsNone(restored.get(tid)["next_run"])
         self.jobs.update(tid, {"enabled": True})
         self.assertGreater(self.jobs.get(tid)["next_run"], time.time())
         self.jobs.delete(tid)
-        self.assertEqual(CodexTasks(self.cfg, self.mgr).list()["tasks"], [])
+        self.assertEqual(WebAppTasks(self.cfg, self.mgr, 'codex').list()["tasks"], [])
 
     async def test_run_sessions_link_to_their_job_until_it_is_deleted(self):
         tid = self.create()
@@ -161,14 +161,15 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         data = self.mgr.codex.get(sid)
         self.assertEqual(data['job_id'], tid)
         data['items'].append({'kind': 'result', 'is_error': False})
+        self.mgr.codex.save(data)  # the Codex worker persists its turn itself
         worker = SimpleNamespace(data=data, busy=False, queue=asyncio.Queue(), items=data['items'],
                                  _save=lambda: self.mgr.codex.save(data))
         self.mgr.workers[sid] = worker
         from app import main
-        with patch.object(main, 'mgr', self.mgr):
+        with patch.object(main, 'jobs', {'codex': self.jobs}):
             main.report_job_result(sid, {'outcome': 'blocked', 'summary': 'Required login unavailable'})
         self.mgr.workers.clear()
-        run = CodexTasks(self.cfg, self.mgr).list()['tasks'][0]['runs'][0]
+        run = WebAppTasks(self.cfg, self.mgr, 'codex').list()['tasks'][0]['runs'][0]
         self.assertEqual(run['process_status'], 'ok')
         self.assertEqual(run['task_status'], 'blocked')
         self.assertEqual(run['task_result']['summary'], 'Required login unavailable')
@@ -188,23 +189,23 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_delays_limits_persistence_and_original_scope(self):
         tid = self.retry_task()
         now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
-        with patch('app.codex_tasks.time.time', return_value=now):
+        with patch('app.webapp_tasks.time.time', return_value=now):
             sid = await self.jobs.run(tid)
         normal_next = self.jobs.get(tid)['next_run']
         for attempt, delay in enumerate([300, 900, 1800], 1):
             self.finish_run(sid, now)
-            with patch('app.codex_tasks.time.time', return_value=now):
+            with patch('app.webapp_tasks.time.time', return_value=now):
                 await self.jobs.tick()
             task = self.jobs.get(tid)
             self.assertEqual(task['retry']['at'], now + delay)
             self.assertEqual(task['retry']['attempt'], attempt)
             # Persisted retries survive a backend restart.
-            self.jobs = CodexTasks(self.cfg, self.mgr)
-            with patch('app.codex_tasks.time.time', return_value=now + delay - 1):
+            self.jobs = WebAppTasks(self.cfg, self.mgr, 'codex')
+            with patch('app.webapp_tasks.time.time', return_value=now + delay - 1):
                 await self.jobs.tick()
             self.assertEqual(self.mgr.send.await_count, attempt)
             now += delay
-            with patch('app.codex_tasks.time.time', return_value=now):
+            with patch('app.webapp_tasks.time.time', return_value=now):
                 await self.jobs.tick()
                 await self.jobs.tick()
             sid = self.jobs.get(tid)['runs'][0]['sid']
@@ -213,7 +214,7 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Scope: article', self.mgr.send.call_args.args[1])
             self.assertIn('including publications whose local commit failed', self.mgr.send.call_args.args[1])
         self.finish_run(sid, now)
-        with patch('app.codex_tasks.time.time', return_value=now + 4000):
+        with patch('app.webapp_tasks.time.time', return_value=now + 4000):
             await self.jobs.tick()
         self.assertNotIn('retry', self.jobs.get(tid))
         self.assertEqual(self.jobs.get(tid)['runs'][0]['retry_state'], 'exhausted')
@@ -234,25 +235,25 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         tid = self.retry_task()
         # 22:59 in Tomsk: the five-minute retry would cross the 23:00 cutoff.
         now = datetime(2026, 11, 17, 15, 59, tzinfo=timezone.utc).timestamp()
-        with patch('app.codex_tasks.time.time', return_value=now):
+        with patch('app.webapp_tasks.time.time', return_value=now):
             sid = await self.jobs.run(tid)
             self.finish_run(sid, now)
             await self.jobs.tick()
         self.assertNotIn('retry', self.jobs.get(tid))
         self.assertEqual(self.jobs.get(tid)['runs'][0]['retry_state'], 'expired')
         now -= 3600
-        with patch('app.codex_tasks.time.time', return_value=now):
+        with patch('app.webapp_tasks.time.time', return_value=now):
             sid = await self.jobs.run(tid)
             self.finish_run(sid, now)
             await self.jobs.tick()
         self.assertIn('retry', self.jobs.get(tid))
         self.jobs.update(tid, {'enabled': False})
-        self.assertNotIn('retry', CodexTasks(self.cfg, self.mgr).get(tid))
+        self.assertNotIn('retry', WebAppTasks(self.cfg, self.mgr, 'codex').get(tid))
 
     async def test_busy_task_waits_and_regular_run_supersedes_retry(self):
         tid = self.retry_task()
         now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
-        with patch('app.codex_tasks.time.time', return_value=now):
+        with patch('app.webapp_tasks.time.time', return_value=now):
             sid = await self.jobs.run(tid)
             self.finish_run(sid, now)
             self.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue())
@@ -261,7 +262,7 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
             self.mgr.workers.clear()
             await self.jobs.tick()
         self.jobs.get(tid)['next_run'] = now + 300
-        with patch('app.codex_tasks.time.time', return_value=now + 300):
+        with patch('app.webapp_tasks.time.time', return_value=now + 300):
             await self.jobs.tick()
             await self.jobs.tick()
         self.assertEqual(self.mgr.send.await_count, 2)
@@ -272,16 +273,16 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
     async def test_pending_retry_expires_after_offline_night_and_result_stays_frozen(self):
         tid = self.retry_task()
         now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
-        with patch('app.codex_tasks.time.time', return_value=now):
+        with patch('app.webapp_tasks.time.time', return_value=now):
             sid = await self.jobs.run(tid)
             self.finish_run(sid, now)
             await self.jobs.tick()
         self.finish_run(sid, now + 60, outcome='completed', summary='Later unrelated chat turn')
         # Subsequent chat messages cannot rewrite the task occurrence's recorded outcome.
         self.assertEqual(self.jobs.list()['tasks'][0]['runs'][0]['task_status'], 'blocked')
-        self.jobs = CodexTasks(self.cfg, self.mgr)
+        self.jobs = WebAppTasks(self.cfg, self.mgr, 'codex')
         self.jobs.get(tid)['next_run'] = now + 2 * 86400
-        with patch('app.codex_tasks.time.time', return_value=now + 86400):
+        with patch('app.webapp_tasks.time.time', return_value=now + 86400):
             await self.jobs.tick()
         self.assertNotIn('retry', self.jobs.get(tid))
         self.assertEqual(self.jobs.get(tid)['runs'][0]['retry_state'], 'expired')
@@ -292,6 +293,101 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
                        {'delays_seconds': [True]}, {'delays_seconds': [300], 'cutoff_hour': 25}):
             with self.assertRaises(ValueError):
                 self.create(retry_policy=policy)
+
+
+class ClaudeTasksTests(unittest.IsolatedAsyncioTestCase):
+    """Claude jobs: the same scheduler, but sessions live in Claude Code CLI transcripts."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.cfg = SimpleNamespace(data_dir=self.root, path_allowed=lambda p: p == str(self.root))
+        self.mgr = SimpleNamespace(workers={}, codex=Mock(), prefs=Mock(), send=AsyncMock(), publish_all=Mock(),
+                                   bind_default=Mock())
+        self.jobs = WebAppTasks(self.cfg, self.mgr, 'claude')
+
+    def create(self, **patch):
+        return self.jobs.create({'name': 'Digest', 'cwd': str(self.root), 'prompt': 'Summarize logs',
+                                 'schedule': {'kind': 'daily', 'time': '09:00'}, **patch})
+
+    def finish(self, sid, is_error=False):
+        self.mgr.workers[sid] = SimpleNamespace(busy=False, queue=asyncio.Queue(),
+                                                items=[{'kind': 'result', 'is_error': is_error}])
+
+    def report(self, sid, **command):
+        from app import main
+        with patch.object(main, 'jobs', {'claude': self.jobs}):
+            return main.report_job_result(sid, {'outcome': 'blocked', 'summary': 'Browser busy', **command})
+
+    async def test_due_run_starts_claude_session_with_contract(self):
+        tid = self.create(mode='default', model='opus')
+        self.jobs.get(tid)['next_run'] = time.time() - 30
+        await self.jobs.tick()
+        await self.jobs.tick()
+        self.mgr.send.assert_awaited_once()
+        sid, prompt, cwd = self.mgr.send.call_args.args
+        self.assertEqual(cwd, str(self.root))
+        self.assertIn('report_result', prompt)
+        self.mgr.codex.create.assert_not_called()
+        self.mgr.bind_default.assert_called_once_with(sid, 'claude', None)
+        self.mgr.prefs.set.assert_called_once_with(sid, mode='default', model='opus')
+        self.assertEqual((self.root / 'claude-jobs.json').exists(), True)
+        self.assertEqual(self.jobs.list()['engine'], 'claude')
+        self.assertEqual(self.jobs.run_links(), {sid: {'id': tid, 'engine': 'claude', 'name': 'Digest'}})
+
+    def test_claude_modes(self):
+        with self.assertRaises(ValueError):
+            self.create(mode='never')
+        self.assertTrue(self.create(mode='default'))
+
+    async def test_process_status_survives_worker_exit(self):
+        tid = self.create(enabled=False)
+        sid = await self.jobs.run(tid)
+        self.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue(), items=[])
+        await self.jobs.tick()
+        self.assertEqual(self.jobs.list()['tasks'][0]['runs'][0]['status'], 'running')
+        self.finish(sid, is_error=True)
+        await self.jobs.tick()  # disabled jobs are settled too
+        self.mgr.workers.clear()  # Claude worker closed after idle
+        run = WebAppTasks(self.cfg, self.mgr, 'claude').list()['tasks'][0]['runs'][0]
+        self.assertEqual(run['process_status'], 'error')
+
+    async def test_unsettled_run_without_worker_is_interrupted(self):
+        tid = self.create()
+        await self.jobs.run(tid)
+        run = self.jobs.list()['tasks'][0]['runs'][0]
+        self.assertEqual(run['process_status'], 'interrupted')
+        self.assertEqual(run['task_status'], 'unreported')
+
+    async def test_report_result_is_stored_in_run_and_drives_retry(self):
+        tid = self.create(retry_policy={'delays_seconds': [300], 'utc_offset_minutes': 0, 'cutoff_hour': 24})
+        now = datetime(2026, 11, 17, 3, tzinfo=timezone.utc).timestamp()
+        with patch('app.webapp_tasks.time.time', return_value=now):
+            sid = await self.jobs.run(tid)
+        with patch('app.webapp_tasks.time.time', return_value=now):  # same module as app.main.time
+            self.report(sid, retryable=True, retry_reason='browser_busy')
+        restored = WebAppTasks(self.cfg, self.mgr, 'claude')
+        self.assertEqual(restored.list()['tasks'][0]['runs'][0]['task_status'], 'blocked')
+        self.finish(sid)
+        with patch('app.webapp_tasks.time.time', return_value=now):
+            await self.jobs.tick()
+        self.assertEqual(self.jobs.get(tid)['retry']['attempt'], 1)
+        # The occurrence outcome is frozen once checked: later chat turns cannot rewrite it.
+        from app.browser import BrowserError
+        with self.assertRaises(BrowserError):
+            self.report(sid, outcome='completed', summary='Later chat')
+        self.mgr.workers.clear()
+        with patch('app.webapp_tasks.time.time', return_value=now + 300):
+            await self.jobs.tick()
+        self.assertEqual(self.mgr.send.await_count, 2)
+        self.assertIn('[Automatic recovery]', self.mgr.send.call_args.args[1])
+
+    def test_report_result_rejects_non_job_sessions(self):
+        from app.browser import BrowserError
+        self.create()
+        with self.assertRaises(BrowserError):
+            self.report('plain-chat')
 
 
 if __name__ == "__main__":

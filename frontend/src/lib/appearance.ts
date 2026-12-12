@@ -1,5 +1,5 @@
 import { readSynced, subscribeSynced, writeSynced } from './synced'
-import { AlarmClock, Bot, Building2, Sparkles, Store } from './icons'
+import { AlarmClock, Bot, Building2, Sparkles, Store, Workflow } from './icons'
 import { create } from 'zustand'
 
 /**
@@ -9,6 +9,7 @@ import { create } from 'zustand'
 /** Пункты бокового меню над списком проектов; порядок и видимость настраиваются в «Оформлении». */
 export const NAV_ITEMS = [
   { id: 'jobs', label: 'Задания', icon: AlarmClock },
+  { id: 'scenarios', label: 'Сценарии', icon: Workflow },
   { id: 'office', label: 'Офис агентов', icon: Building2 },
   { id: 'skills', label: 'Скиллы', icon: Sparkles },
   { id: 'agents', label: 'Агенты', icon: Bot },

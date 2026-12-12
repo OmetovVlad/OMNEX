@@ -50,7 +50,7 @@ Claude может закончить ответ, оставив фоновую �
 
 ## Задания
 
-Страница «Задания» показывает задания Claude Desktop и Codex вместе, с фильтром «Все / Claude / Codex».
+Страница «Задания» показывает задания Claude и Codex вместе, с фильтром «Все / Claude / Codex». Оба вида выполняет сервер WebApp (`app/webapp_tasks.py`).
 Агента выбирают при создании задания; у существующего задания агент не меняется.
 
 Чаты запусков не попадают в общий список: `GET /api/sessions` помечает их полем
@@ -69,7 +69,7 @@ Claude может закончить ответ, оставив фоновую �
 
 ```powershell
 cd backend
-.venv/Scripts/python.exe -m unittest scripts.test_conversations scripts.test_background_turns scripts.test_model_settings scripts.test_codex_tasks scripts.test_desktop_job_runs
+.venv/Scripts/python.exe -m unittest scripts.test_conversations scripts.test_background_turns scripts.test_model_settings scripts.test_webapp_tasks
 ```
 
 Проверка интерфейса на 1280 и 390 пикселях использует отдельный сервер с временными данными:

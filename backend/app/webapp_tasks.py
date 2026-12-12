@@ -1,4 +1,9 @@
-"""Persistent WebApp schedules executed through Codex CLI (independent of Desktop)."""
+"""Persistent WebApp schedules executed through Claude Code CLI or Codex CLI.
+
+Each engine has its own store (<data>/<engine>-jobs.json) and scheduler loop; the server runs
+due jobs itself, so the PC and the WebApp server must stay on. Agents report the job outcome
+through webapp_browser action=report_result; it is saved in the run record.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -13,17 +18,86 @@ from datetime import datetime, timedelta, timezone
 from croniter import croniter
 
 from .codex import CODEX_MODES
-from .desktop_tasks import describe, schedule_to_desktop
+from .config import PERMISSION_MODES
 
 log = logging.getLogger(__name__)
+ENGINES = {"claude": PERMISSION_MODES, "codex": CODEX_MODES}
 RETRY_REASONS = ("browser_busy", "temporary_network", "data_loading", "service_unavailable")
 RETRY_SCOPES = ("article", "reel", "carousel", "threads", "stock")
+DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 
 
-class CodexTasks:
-    def __init__(self, cfg, mgr):
-        self.cfg, self.mgr = cfg, mgr
-        self.path = cfg.data_dir / "codex-jobs.json"
+def schedule_cron(s: dict) -> str | None:
+    """Validate the schedule builder value: cron expression, or None for a one-off run."""
+    kind = s.get("kind")
+    if kind == "once":
+        try:
+            at = datetime.fromisoformat(str(s.get("at"))).timestamp()
+        except ValueError:
+            raise ValueError("Неверная дата запуска") from None
+        if at <= time.time():
+            raise ValueError("Время запуска уже прошло")
+        return None
+    if kind in ("daily", "weekly"):
+        h, m = (int(x) for x in str(s.get("time", "09:00")).split(":"))
+        if not (0 <= h < 24 and 0 <= m < 60):
+            raise ValueError("Неверное время")
+        if kind == "daily":
+            return f"{m} {h} * * *"
+        days = sorted({int(d) for d in s.get("days") or []})
+        if not days or any(d < 0 or d > 6 for d in days):
+            raise ValueError("Выберите дни недели")
+        return f"{m} {h} * * " + ",".join(str((d + 1) % 7) for d in days)
+    if kind == "hours":
+        n, m = int(s.get("every", 1)), int(s.get("minute", 0))
+        if not (1 <= n <= 23 and 0 <= m < 60):
+            raise ValueError("Интервал в часах: от 1 до 23")
+        return f"{m} */{n} * * *" if n > 1 else f"{m} * * * *"
+    if kind == "minutes":
+        n = int(s.get("every", 30))
+        if not 5 <= n <= 59:
+            raise ValueError("Интервал в минутах: от 5 до 59")
+        return f"*/{n} * * * *"
+    if kind == "cron":
+        expr = str(s.get("expr", "")).strip()
+        if not croniter.is_valid(expr) or len(expr.split()) != 5:
+            raise ValueError("Неверное cron-выражение (нужно 5 полей)")
+        return expr
+    raise ValueError("Неизвестный тип расписания")
+
+
+def describe(s: dict) -> str:
+    kind = s.get("kind")
+    if kind == "daily":
+        return f"Каждый день в {s['time']}"
+    if kind == "weekly":
+        days = s["days"]
+        label = "по будням" if days == [0, 1, 2, 3, 4] else "по выходным" if days == [5, 6] else ", ".join(DAYS[d] for d in days)
+        return f"{label.capitalize()} в {s['time']}"
+    if kind == "hours":
+        return "Каждый час" if s["every"] == 1 else f"Каждые {s['every']} ч"
+    if kind == "minutes":
+        return f"Каждые {s['every']} мин"
+    if kind == "once":
+        return "Однократно, " + datetime.fromisoformat(s["at"]).strftime("%d.%m.%Y %H:%M")
+    return f"cron: {s.get('expr')}"
+
+
+def process_status(items) -> str | None:
+    """Final process status of a run from its session items; None while there is no final item."""
+    if any(i.get("kind") == "error" or (i.get("kind") == "result" and i.get("is_error")) for i in items):
+        return "error"
+    if any(i.get("kind") == "result" for i in items):
+        return "ok"
+    return None
+
+
+class WebAppTasks:
+    def __init__(self, cfg, mgr, engine: str):
+        if engine not in ENGINES:
+            raise ValueError(f"Неизвестный агент заданий: {engine}")
+        self.cfg, self.mgr, self.engine = cfg, mgr, engine
+        self.path = cfg.data_dir / f"{engine}-jobs.json"
         self._task = None
         self.tasks = json.loads(self.path.read_text("utf-8")) if self.path.exists() else []
 
@@ -38,18 +112,30 @@ class CodexTasks:
         now = time.time() if now is None else now
         if schedule["kind"] == "once":
             return datetime.fromisoformat(schedule["at"]).timestamp()
-        expr = schedule_to_desktop(schedule)["cronExpression"]
-        return croniter(expr, datetime.fromtimestamp(now)).get_next(datetime).timestamp()
+        return croniter(schedule_cron(schedule), datetime.fromtimestamp(now)).get_next(datetime).timestamp()
 
     def get(self, task_id):
         return next((t for t in self.tasks if t["id"] == task_id), None)
 
+    def _owner(self, sid):
+        """Задание и запись запуска, которым принадлежит сессия."""
+        if not sid:
+            return None, None
+        for task in self.tasks:
+            for run in task["runs"]:
+                if run.get("sid") == sid:
+                    return task, run
+        return None, None
+
+    def owns(self, sid) -> bool:
+        return self._owner(sid)[1] is not None
+
     def run_links(self, sessions=()):
-        """Сессия запуска → задание: история запусков и метка job_id в данных старых сессий."""
+        """Сессия запуска → задание: история запусков и метка job_id в данных старых сессий Codex."""
         names = {t["id"]: t["name"] for t in self.tasks}
         links = {s["id"]: s["job_id"] for s in sessions if s.get("job_id") in names}
         links.update((r["sid"], t["id"]) for t in self.tasks for r in t["runs"] if r.get("sid"))
-        return {sid: {"id": tid, "engine": "codex", "name": names[tid]} for sid, tid in links.items()}
+        return {sid: {"id": tid, "engine": self.engine, "name": names[tid]} for sid, tid in links.items()}
 
     def _validated(self, data):
         task = copy.deepcopy(data)
@@ -60,8 +146,8 @@ class CodexTasks:
         if not self.cfg.path_allowed(task.get("cwd")) or not os.path.isdir(task["cwd"]):
             raise ValueError("Папка проекта не существует или не разрешена")
         task["mode"] = task.get("mode") or "acceptEdits"
-        if task["mode"] not in CODEX_MODES:
-            raise ValueError("Неизвестный режим разрешений Codex")
+        if task["mode"] not in ENGINES[self.engine]:
+            raise ValueError(f"Неизвестный режим разрешений {'Codex' if self.engine == 'codex' else 'Claude'}")
         task["model"] = task.get("model") or "default"
         policy = task.get("retry_policy")
         if policy:
@@ -77,8 +163,8 @@ class CodexTasks:
 
     def create(self, data):
         task = self._validated(data)
-        schedule_to_desktop(task.get("schedule") or {})
-        task.update(id=str(uuid.uuid4()), engine="codex", created=time.time(),
+        schedule_cron(task.get("schedule") or {})
+        task.update(id=str(uuid.uuid4()), engine=self.engine, created=time.time(),
                     enabled=task.get("enabled") is not False, last_run=None, runs=[])
         task["next_run"] = self._next(task["schedule"]) if task["enabled"] else None
         self.tasks.append(task)
@@ -95,10 +181,10 @@ class CodexTasks:
         task = self._validated({**cur, **patch})
         changed = task["schedule"] != cur["schedule"]
         if changed:
-            schedule_to_desktop(task["schedule"])
+            schedule_cron(task["schedule"])
         if task["enabled"] and (changed or not cur["enabled"]):
             if task["schedule"]["kind"] == "once":
-                schedule_to_desktop(task["schedule"])
+                schedule_cron(task["schedule"])
             task["next_run"] = self._next(task["schedule"])
         elif not task["enabled"]:
             task["next_run"] = None
@@ -115,16 +201,54 @@ class CodexTasks:
         self.tasks = [t for t in self.tasks if t["id"] != task_id]
         self._save()
 
-    def _active(self, task):
-        for run in task["runs"]:
-            worker = self.mgr.workers.get(run.get("sid"))
-            if worker and (worker.busy or not worker.queue.empty()):
-                return True
-        return False
+    def _worker(self, run):
+        return self.mgr.workers.get(run.get("sid")) if run.get("sid") else None
 
-    def _data(self, run):
-        worker = self.mgr.workers.get(run.get("sid"))
-        return getattr(worker, "data", None) or (self.mgr.codex.get(run["sid"]) if run.get("sid") else None) or {}
+    def _busy(self, run):
+        worker = self._worker(run)
+        return bool(worker and (worker.busy or not worker.queue.empty()))
+
+    def _active(self, task):
+        return any(self._busy(run) for run in task["runs"])
+
+    def _session(self, run):
+        """Сохранённые данные сессии Codex (у Claude история — в транскрипте CLI)."""
+        worker = self._worker(run)
+        data = getattr(worker, "data", None)
+        if data is None and self.engine == "codex" and run.get("sid"):
+            data = self.mgr.codex.get(run["sid"])
+        return data or {}
+
+    def _items(self, run):
+        worker = self._worker(run)
+        return worker.items if worker else self._session(run).get("items", [])
+
+    def _result(self, run):
+        # Older Codex runs kept the report in their session data.
+        return run.get("task_result") or self._session(run).get("task_result")
+
+    def record_result(self, sid, result) -> dict:
+        """Отчёт агента (report_result) для своего запуска; зафиксированный итог не переписывается."""
+        task, run = self._owner(sid)
+        if run is None:
+            raise KeyError(sid)
+        if run.get("retry_checked"):
+            raise ValueError("Итог этого запуска уже зафиксирован")
+        run["task_result"] = result
+        self._save()
+        return result
+
+    def _settle(self, task):
+        """Запомнить итог процесса завершённого запуска: воркер Claude закрывается после простоя."""
+        changed = False
+        for run in task["runs"]:
+            # Only live workers: reading stored sessions every tick would hit the disk for each old run.
+            worker = self._worker(run) if run["status"] == "started" else None
+            if worker and not self._busy(run):
+                status = process_status(worker.items)
+                if status:
+                    run["status"], changed = status, True
+        return changed
 
     @staticmethod
     def _cancel_retry(task, state):
@@ -141,10 +265,8 @@ class CodexTasks:
         run = task["runs"][0]
         if run.get("retry_checked"):
             return False
-        data = self._data(run)
-        result = data.get("task_result")
-        if not result and run["status"] != "error" and not any(
-                i.get("kind") in ("result", "error") for i in data.get("items", [])):
+        result = self._result(run)
+        if not result and run["status"] == "started" and not process_status(self._items(run)):
             return False
         run["retry_checked"] = True
         if result:
@@ -170,35 +292,25 @@ class CodexTasks:
                          "attempt": attempt + 1, "occurrence_at": origin,
                          "scope": result.get("retry_scope"), "summary": result["summary"]}
         run.update(retry_state="pending", retry_at=at)
-        log.info("Scheduled retry %s/%s for job %s", attempt + 1, len(policy["delays_seconds"]), task["id"])
+        log.info("Scheduled retry %s/%s for %s job %s", attempt + 1, len(policy["delays_seconds"]), self.engine, task["id"])
         return True
 
     def list(self):
+        browser = getattr(self.mgr, "browser", None)
+        waiting = browser.state()["waiting"] if browser else []
         tasks = copy.deepcopy(self.tasks)
         for task in tasks:
-            task.update(describe=describe(task["schedule"]), description=task["name"], missing_file=False)
+            task.update(describe=describe(task["schedule"]), description=task["name"])
             for run in task["runs"]:
-                worker = self.mgr.workers.get(run.get("sid"))
-                data = self.mgr.codex.get(run["sid"]) if run.get("sid") else None
-                result = run.get("task_result") or (getattr(worker, "data", None) or data or {}).get("task_result")
+                result = self._result(run)
                 run["task_status"] = result["outcome"] if result else "unreported"
                 run["task_result"] = result
-                browser = getattr(self.mgr, "browser", None)
-                run["browser_wait"] = next((w for w in browser.state()["waiting"] if w["sid"] == run.get("sid")), None) if browser else None
-                if run["status"] != "started":
-                    run["process_status"] = run["status"]
-                    continue
-                items = worker.items if worker else (data or {}).get("items", [])
-                if worker and (worker.busy or not worker.queue.empty()):
-                    run["status"] = "running"
-                elif any(i["kind"] == "error" or (i["kind"] == "result" and i.get("is_error")) for i in items):
-                    run["status"] = "error"
-                elif any(i["kind"] == "result" for i in items):
-                    run["status"] = "ok"
-                else:
-                    run["status"] = "interrupted"
+                run["browser_wait"] = next((w for w in waiting if w["sid"] == run.get("sid")), None)
+                if run["status"] == "started":
+                    run["status"] = ("running" if self._busy(run)
+                                     else process_status(self._items(run)) or "interrupted")
                 run["process_status"] = run["status"]
-        return {"engine": "codex", "tasks": tasks, "status": {"state": "idle", "error": None, "at": None}, "found": True}
+        return {"engine": self.engine, "tasks": tasks}
 
     async def run(self, task_id, *, scheduled=False, retry=None):
         task = self.get(task_id)
@@ -229,11 +341,12 @@ class CodexTasks:
         # Persist the claimed occurrence before starting a subprocess.
         self._save()
         try:
-            self.mgr.bind_default(sid, "codex", task.get("account"))
-            self.mgr.codex.create(sid, task["cwd"])
-            data = self.mgr.codex.get(sid)
-            data["job_id"] = task_id
-            self.mgr.codex.save(data)
+            self.mgr.bind_default(sid, self.engine, task.get("account"))
+            if self.engine == "codex":
+                self.mgr.codex.create(sid, task["cwd"])
+                data = self.mgr.codex.get(sid)
+                data["job_id"] = task_id
+                self.mgr.codex.save(data)
             self.mgr.prefs.set(sid, mode=task["mode"], model=task["model"])
             prompt = task["prompt"] + (
                 "\n\n[WebApp job result contract]\n"
@@ -273,11 +386,12 @@ class CodexTasks:
     async def tick(self):
         now = time.time()
         for task in list(self.tasks):
-            if not task["enabled"]:
+            changed = self._settle(task)
+            if not task["enabled"] or self._active(task):
+                if changed:
+                    self._save()
                 continue
-            if self._active(task):
-                continue
-            changed = self._sync_retry(task, now)
+            changed = self._sync_retry(task, now) or changed
             pending = task.get("retry")
             if pending and now >= pending["deadline"]:
                 self._cancel_retry(task, "expired")
@@ -292,7 +406,7 @@ class CodexTasks:
                 # A regular occurrence supersedes recovery; never run both in parallel.
                 await self.run(task["id"], scheduled=due, retry=None if due else retry)
             except Exception as exc:
-                log.exception("Codex schedule %s failed", task["id"])
+                log.exception("%s schedule %s failed", self.engine, task["id"])
                 # Invalid folders/settings must not cause an endless retry loop.
                 task.update(enabled=False, next_run=None)
                 if not task["runs"] or task["runs"][0]["at"] < now:
@@ -307,7 +421,7 @@ class CodexTasks:
             try:
                 await self.tick()
             except Exception:
-                log.exception("Codex scheduler failed")
+                log.exception("%s scheduler failed", self.engine)
             await asyncio.sleep(5)
 
     async def shutdown(self):

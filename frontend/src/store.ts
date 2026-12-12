@@ -8,8 +8,10 @@ import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus, openUpdate } from './update'
 import { chatSessions, folderLabel, jobKey, projectKey, removedChecker, sessionFolder } from './lib/sessions'
-import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView, SyncStatus } from './types'
+import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
 import { applyServerPrefs } from './lib/synced'
+import { handleScenariosMessage, loadScenarios, parseScenarioHash, routeHash, setScenarioRoute } from './scenarios/store'
+import type { ScenarioRoute } from './scenarios/types'
 
 type Conn = 'connecting' | 'online' | 'offline'
 export type Toast = { text: string; action?: { label: string; run: () => void } }
@@ -30,15 +32,13 @@ type Store = {
   drafts: Record<string, string> // sid → cwd ещё не отправленных новых сессий
   toast: Toast | null
   sidebar: boolean
-  page: 'chat' | 'jobs' | 'skills' | 'agents' | 'office'
+  page: 'chat' | 'jobs' | 'skills' | 'agents' | 'office' | 'scenarios'
   office: { agents: Record<string, OfficeAgent>; feed: OfficeEvent[]; loaded: boolean }
   activeTool: WorkspaceTool | null
   fileRequest: { path: string } | null
   browserRequest: { url: string; id: number } | null // открыть адрес во встроенном браузере
-  jobs: Job[] // задания Claude Desktop и Codex вместе
+  jobs: Job[] // задания Claude и Codex вместе
   jobsLoaded: boolean
-  jobsSync: SyncStatus // синхронизация с Claude Desktop
-  jobsFound: boolean
   lightbox: string | null
   limits: Record<string, unknown>
   codexLimitRevision: Record<string, number>
@@ -86,8 +86,6 @@ export const useStore = create<Store>(() => ({
   browserRequest: null,
   jobs: [],
   jobsLoaded: false,
-  jobsSync: { state: 'idle', error: null, at: null },
-  jobsFound: true,
   lightbox: null,
   limits: {},
   codexLimitRevision: {},
@@ -204,6 +202,7 @@ async function start() {
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   }
+  void loadScenarios()
   await Promise.all([refreshSessions(), loadJobs()])
   selectFromHash()
 }
@@ -336,6 +335,7 @@ function handle(m: any) {
       if (Array.isArray(m.hiddenProjects)) set({ hiddenProjects: m.hiddenProjects })
       if (m.uiPrefs && typeof m.uiPrefs === 'object') applyServerPrefs(m.uiPrefs, true)
       loadOffice()  // после переподключения могли пропустить события офиса
+      void loadScenarios()
       break
     }
     case 'update': {
@@ -426,6 +426,10 @@ function handle(m: any) {
     case 'jobs_changed':
       loadJobs()
       break
+    case 'scenarios_changed':
+    case 'scenario_run':
+      handleScenariosMessage(m)
+      break
     case 'activity':
       applyActivity(m.agent, m.events)
       break
@@ -482,6 +486,8 @@ export function selectFromHash() {
     history.replaceState(null, '', location.pathname + `#/s/${q}`)
     return select(q)
   }
+  const scenarioRoute = parseScenarioHash(location.hash)
+  if (scenarioRoute) return openScenarios(scenarioRoute)
   if (location.hash.startsWith('#/jobs')) return openJobs()
   if (location.hash.startsWith('#/skills')) return openSkills()
   if (location.hash.startsWith('#/agents')) return openAgents()
@@ -589,6 +595,16 @@ export function openOffice() {
   loadOffice()
 }
 
+/** Раздел «Сценарии»: список, прогон или редактор сценария. */
+export function openScenarios(route: ScenarioRoute = { view: 'list' }) {
+  const prev = get().current
+  if (prev) send({ op: 'unsubscribe', sid: prev })
+  set({ page: 'scenarios', current: null, sidebar: false })
+  const hash = routeHash(route)
+  if (location.hash !== hash) history.replaceState(null, '', hash)
+  setScenarioRoute(route)
+}
+
 export function openJobs() {
   const prev = get().current
   if (prev) send({ op: 'unsubscribe', sid: prev })
@@ -597,7 +613,7 @@ export function openJobs() {
   loadJobs()
 }
 
-type JobsResponse = { engine?: Engine; tasks: Job[]; status: SyncStatus; found: boolean }
+type JobsResponse = { engine?: Engine; tasks: Job[] }
 let jobsRequest = 0
 
 /** Задания обоих агентов. Если один источник недоступен, его задания остаются из прошлой загрузки. */
@@ -609,16 +625,12 @@ export async function loadJobs() {
   ])
   if (request !== jobsRequest) return
   const prev = get().jobs
-  const patch: Partial<Store> = { jobsLoaded: true }
   let claudeJobs = prev.filter((j) => j.engine !== 'codex')
   let codexJobs = prev.filter((j) => j.engine === 'codex')
-  if (claude.status === 'fulfilled') {
-    claudeJobs = claude.value.tasks.map((j) => ({ ...j, engine: 'claude' as const }))
-    Object.assign(patch, { jobsSync: claude.value.status, jobsFound: claude.value.found })
-  }
-  // старый сервер без заданий Codex отвечает списком Claude — такой ответ не годится
+  // во время обновления старый сервер мог ответить заданиями Desktop — такой ответ не годится
+  if (claude.status === 'fulfilled' && claude.value.engine === 'claude') claudeJobs = claude.value.tasks
   if (codex.status === 'fulfilled' && codex.value.engine === 'codex') codexJobs = codex.value.tasks
-  set({ ...patch, jobs: [...claudeJobs, ...codexJobs].sort((a, b) => (a.created || 0) - (b.created || 0)) })
+  set({ jobsLoaded: true, jobs: [...claudeJobs, ...codexJobs].sort((a, b) => (a.created || 0) - (b.created || 0)) })
 }
 
 /** Сессии запусков из истории заданий. */

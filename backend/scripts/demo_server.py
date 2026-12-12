@@ -1,6 +1,6 @@
 """Демо-режим для скриншотов README: выдуманные проекты и чаты, без реальных данных и вызовов моделей.
 
-Запускайте с отдельной домашней папкой — тогда история Claude/Codex, навыки, аккаунты и задания Desktop
+Запускайте с отдельной домашней папкой — тогда история Claude/Codex, навыки и аккаунты
 читаются из пустой папки, а не из вашего профиля:
 
     HOME=/home/demo FRONTEND_DIST=../frontend/dist .venv/bin/python scripts/demo_server.py
@@ -28,7 +28,6 @@ os.environ.update(
     DATA_DIR=TEMP.name, AUTH_USER="demo", AUTH_PASSWORD_HASH="unused", SECRET_KEY=secrets.token_hex(32),
     ALLOWED_ORIGINS=f"http://127.0.0.1:{PORT},http://localhost:{PORT}", PORT=str(PORT), COOKIE_SECURE="false",
     PROJECT_ROOTS=str(PROJECTS), TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="",
-    DESKTOP_USER_DATA=str(Path(TEMP.name) / "desktop"), DESKTOP_ACCOUNT_ID="demo", DESKTOP_ORG_ID="demo",
     CLAUDE_CONFIG_DIR=str(HOME / ".claude"), CODEX_HOME=str(HOME / ".codex"),
     PC_NAME="my-laptop")  # иначе в интерфейсе видно имя настоящего компьютера
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -201,7 +200,7 @@ for job in ({"name": "Утренний отчёт по ошибкам", "prompt"
             {"name": "Проверка зависимостей", "prompt": "Найди устаревшие и уязвимые пакеты.",
              "cwd": str(PROJECTS / "acme-shop"), "schedule": {"kind": "weekly", "days": [0], "time": "10:00"}}):
     try:
-        main.codex_tasks.create(job)
+        main.jobs["codex"].create(job)
     except Exception as exc:  # задания — только для красоты, без них демо работает
         print("demo job skipped:", exc)
 

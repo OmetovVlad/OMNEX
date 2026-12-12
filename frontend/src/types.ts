@@ -39,6 +39,8 @@ export type SessionInfo = {
   has_subagents?: boolean
   /** Чат запуска задания: показывается внутри задания, а не в общем списке. */
   job?: JobLink | null
+  /** Сессия шага сценария: показывается в разделе «Сценарии», а не в общем списке. */
+  scenario?: { run: string; name: string } | null
 }
 
 export type JobLink = { id: string; engine: Engine; name: string }
@@ -74,18 +76,16 @@ export type JobRun = { at: number; sid: string | null; title: string | null; sta
   browser_wait?: { position: number; reason: string } | null
   retry_attempt?: number; retry_state?: string; retry_at?: number }
 
-/** Задание Claude Desktop или локальное задание Codex CLI. */
+/** Задание по расписанию, которое выполняет сервер WebApp через Claude Code CLI или Codex CLI. */
 export type Job = {
   engine?: Engine
   id: string; name: string; prompt: string; description: string; cwd: string; schedule: Schedule; enabled: boolean
   mode: string; model: string | null; next_run: number | null; last_run: number | null; created: number
   account?: string | null
-  runs: JobRun[]; describe: string; missing_file: boolean
+  runs: JobRun[]; describe: string
   retry_policy?: { delays_seconds: number[]; utc_offset_minutes: number; cutoff_hour: number }
   retry?: { at: number; attempt: number } | null
 }
-
-export type SyncStatus = { state: 'idle' | 'waiting' | 'restarting' | 'error'; error: string | null; at: number | null; count?: number }
 
 export type Project = { path: string; name: string; root: boolean }
 /** Проект, убранный из левой панели: path null — группа «Без папки», at — момент удаления (мс). */

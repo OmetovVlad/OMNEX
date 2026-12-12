@@ -43,11 +43,20 @@ function Working({ started, compacting }: { started: number | null; compacting?:
   )
 }
 
+/** Ход остановлен пользователем или прерван — план, составленный до этого, больше не актуален. */
+function isStopMarker(it: Item) {
+  if (it.kind === 'result') return it.subtype === 'error_during_execution'
+  if (it.kind === 'note') return it.text === 'Прервано пользователем'
+  if (it.kind === 'error') return /^(Остановлено пользователем|Ход( Codex)? прерван)/.test(it.text)
+  return false
+}
+
 function TodoPanel({ items }: { items: Item[] }) {
   const [open, setOpen] = useState(true)
   const todos = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i]
+      if (isStopMarker(it)) return null
       if (it.kind === 'tool' && it.name === 'TodoWrite') return (it.input.todos || []) as any[]
     }
     return null

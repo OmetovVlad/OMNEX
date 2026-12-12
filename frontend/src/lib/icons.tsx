@@ -18,6 +18,7 @@ import {
   BookOpen as BookOpenBase,
   Bot as BotBase,
   Boxes as BoxesBase,
+  Braces as BracesBase,
   Brain as BrainBase,
   Building2 as Building2Base,
   Check as CheckBase,
@@ -83,6 +84,7 @@ import {
   Menu as MenuBase,
   MessageSquare as MessageSquareBase,
   MessageSquarePlus as MessageSquarePlusBase,
+  Mic as MicBase,
   Minimize2 as Minimize2Base,
   Minus as MinusBase,
   Monitor as MonitorBase,
@@ -103,6 +105,7 @@ import {
   RotateCcw as RotateCcwBase,
   RotateCw as RotateCwBase,
   Rows2 as Rows2Base,
+  Save as SaveBase,
   ScanText as ScanTextBase,
   Search as SearchBase,
   Send as SendBase,
@@ -112,6 +115,7 @@ import {
   ShieldCheck as ShieldCheckBase,
   ShieldX as ShieldXBase,
   Shrink as ShrinkBase,
+  SkipForward as SkipForwardBase,
   Smartphone as SmartphoneBase,
   Sparkles as SparklesBase,
   Square as SquareBase,
@@ -128,6 +132,7 @@ import {
   User as UserBase,
   Users as UsersBase,
   UsersRound as UsersRoundBase,
+  Workflow as WorkflowBase,
   WrapText as WrapTextBase,
   Wrench as WrenchBase,
   X as XBase,
@@ -163,6 +168,7 @@ export const ArrowUpCircle = themed('circle-arrow-up', ArrowUpCircleBase)
 export const BookOpen = themed('book-open', BookOpenBase)
 export const Bot = themed('bot', BotBase)
 export const Boxes = themed('boxes', BoxesBase)
+export const Braces = themed('braces', BracesBase)
 export const Brain = themed('brain', BrainBase)
 export const Building2 = themed('building-complex', Building2Base)
 export const Check = themed('check', CheckBase)
@@ -228,6 +234,7 @@ export const Maximize2 = themed('maximize-2', Maximize2Base)
 export const Menu = themed('menu', MenuBase)
 export const MessageSquare = themed('message-square', MessageSquareBase)
 export const MessageSquarePlus = themed('message-square-plus', MessageSquarePlusBase)
+export const Mic = themed('mic', MicBase)
 export const Minimize2 = themed('minimize-2', Minimize2Base)
 export const Minus = themed('minus', MinusBase)
 export const Monitor = themed('monitor', MonitorBase)
@@ -248,6 +255,7 @@ export const RefreshCw = themed('refresh-cw', RefreshCwBase)
 export const RotateCcw = themed('rotate-ccw', RotateCcwBase)
 export const RotateCw = themed('rotate-cw', RotateCwBase)
 export const Rows2 = themed('rows-2', Rows2Base)
+export const Save = themed('save', SaveBase)
 export const ScanText = themed('scan-text', ScanTextBase)
 export const Search = themed('search', SearchBase)
 export const Send = themed('send', SendBase)
@@ -257,6 +265,7 @@ export const ShieldAlert = themed('shield-exclamation-point', ShieldAlertBase)
 export const ShieldCheck = themed('shield-check', ShieldCheckBase)
 export const ShieldX = themed('shield-x', ShieldXBase)
 export const Shrink = themed('shrink', ShrinkBase)
+export const SkipForward = themed('skip-forward', SkipForwardBase)
 export const Smartphone = themed('smartphone', SmartphoneBase)
 export const Sparkles = themed('sparkles', SparklesBase)
 export const Square = themed('square', SquareBase)
@@ -273,10 +282,11 @@ export const Undo2 = themed('undo-2', Undo2Base)
 export const User = themed('user', UserBase)
 export const Users = themed('users', UsersBase)
 export const UsersRound = themed('users-round', UsersRoundBase)
+export const Workflow = themed('workflow', WorkflowBase)
 export const WrapText = themed('text-wrap', WrapTextBase)
 export const Wrench = themed('wrench', WrenchBase)
 export const X = themed('x', XBase)
 export const Zap = themed('zap', ZapBase)
 
 /** id всех иконок, которые может заменить тема. */
-export const THEME_ICON_IDS = ["alarm-clock","app-window","archive","archive-arrow-up","arrow-down","arrow-down-to-line","arrow-left","arrow-right","arrow-up","book-open","bot","boxes","brain","building-complex","check","chevron-down","chevron-left","chevron-right","chevron-up","chevrons-up-down","circle","circle-arrow-up","circle-check","circle-dot","clipboard","clock","cloud","cloud-download","code-xml","columns-2","container","copy","download","ellipsis","external-link","eye","eye-off","file","file-code-corner","file-image","file-pen","file-question-mark","file-text","folder","folder-git-2","folder-open","folder-plus","folder-tree","gauge","git-branch","git-branch-plus","git-commit-horizontal","git-compare","git-merge","globe","grip-vertical","hand","hard-drive","house","image","image-off","key-round","layers","layout-grid","list","list-checks","list-filter","list-ordered","list-todo","list-tree","loader-circle","lock","log-out","maximize-2","menu","message-square","message-square-plus","minimize-2","minus","monitor","moon","network","package","palette","panel-left","panel-right","paperclip","pencil","play","plug","plus","power","refresh-cw","rotate-ccw","rotate-ccw-clock","rotate-cw","rows-2","scan-text","search","send","server","settings-2","shield-check","shield-exclamation-point","shield-x","shrink","smartphone","sparkles","square","square-pen","star","store","sun","tag","terminal","text-wrap","timer","trash","triangle-exclamation-point","undo-2","user","users","users-round","wrench","x","zap"]
+export const THEME_ICON_IDS = ["alarm-clock","app-window","archive","archive-arrow-up","arrow-down","arrow-down-to-line","arrow-left","arrow-right","arrow-up","book-open","bot","boxes","braces","brain","building-complex","check","chevron-down","chevron-left","chevron-right","chevron-up","chevrons-up-down","circle","circle-arrow-up","circle-check","circle-dot","clipboard","clock","cloud","cloud-download","code-xml","columns-2","container","copy","download","ellipsis","external-link","eye","eye-off","file","file-code-corner","file-image","file-pen","file-question-mark","file-text","folder","folder-git-2","folder-open","folder-plus","folder-tree","gauge","git-branch","git-branch-plus","git-commit-horizontal","git-compare","git-merge","globe","grip-vertical","hand","hard-drive","house","image","image-off","key-round","layers","layout-grid","list","list-checks","list-filter","list-ordered","list-todo","list-tree","loader-circle","lock","log-out","maximize-2","menu","message-square","message-square-plus","minimize-2","minus","monitor","moon","network","package","palette","panel-left","panel-right","paperclip","pencil","play","plug","plus","power","refresh-cw","rotate-ccw","rotate-ccw-clock","rotate-cw","rows-2","save","scan-text","search","send","server","settings-2","shield-check","shield-exclamation-point","shield-x","shrink","skip-forward","smartphone","sparkles","square","square-pen","star","store","sun","tag","terminal","text-wrap","timer","trash","triangle-exclamation-point","undo-2","user","users","users-round","workflow","wrench","x","zap"]

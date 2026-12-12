@@ -29,12 +29,13 @@ from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketp
 from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
-from .codex_tasks import CodexTasks, RETRY_REASONS, RETRY_SCOPES
 from .browser import Browser, BrowserError
-from .desktop_tasks import DesktopTasks
 from .delegation import Call as DelegationCall, Team as DelegationTeam
 from .hidden_projects import HiddenProjects
+from .webapp_tasks import RETRY_REASONS, RETRY_SCOPES, WebAppTasks
 from .runner import Conn, Manager
+from .scenarios import api as scenarios_api
+from .scenarios.engine import Scenarios
 from .terminal import TerminalAccess
 from .updater import UpdateError, Updater, build_id
 
@@ -56,10 +57,9 @@ browser.lane_of = lambda sid: chat.sid if (chat := mgr.conversations.owners.get(
 
 
 def report_job_result(sid, command):
-    worker = mgr.workers.get(sid)
-    data = getattr(worker, "data", None)
-    if not isinstance(data, dict) or not data.get("job_id"):
-        raise BrowserError("not_a_job", "report_result доступен только заданиям Codex WebApp")
+    tasks = next((t for t in jobs.values() if t.owns(sid)), None)
+    if tasks is None:
+        raise BrowserError("not_a_job", "report_result доступен только запускам заданий WebApp")
     outcome, summary = command.get("outcome"), command.get("summary")
     if outcome not in ("completed", "partial", "blocked", "error") or not isinstance(summary, str) or not summary.strip():
         raise BrowserError("invalid_result", "Нужны outcome completed/partial/blocked/error и непустой summary")
@@ -71,17 +71,20 @@ def report_job_result(sid, command):
     result = {"outcome": outcome, "summary": summary[:4000], "at": time.time()}
     if "retryable" in command:
         result.update(retryable=retryable, retry_reason=reason if retryable else None, retry_scope=scope)
-    data["task_result"] = result
-    if worker._save() is False:
-        raise OSError("Не удалось сохранить структурированный результат задания")
-    mgr.publish_all({"type": "jobs_changed"})
-    return {"status": "result_recorded", "task_result": data["task_result"]}
+    try:
+        tasks.record_result(sid, result)
+    except ValueError as exc:
+        raise BrowserError("result_frozen", str(exc)) from None
+    return {"status": "result_recorded", "task_result": result}
 
 
 browser.report_result = report_job_result
 browser.on_wait_change = lambda: mgr.publish_all({"type": "jobs_changed"})
-desktop = DesktopTasks(cfg, mgr)
-codex_tasks = CodexTasks(cfg, mgr)
+# Задания по расписанию выполняет сам сервер WebApp: Claude — через Claude Code CLI, Codex — через Codex CLI.
+jobs = {engine: WebAppTasks(cfg, mgr, engine) for engine in ("claude", "codex")}
+# Сценарии: конвейеры агентов (Linear → ветка → review-loop → «ОК» → публикация), см. SCENARIOS.md.
+scenarios = Scenarios(cfg, mgr)
+scenarios_api.configure(scenarios)
 limiter = auth.LoginLimiter()
 totp = auth.TotpVerifier(cfg.totp_secret) if cfg.totp_secret else None
 terminal = TerminalAccess()
@@ -123,14 +126,16 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await mgr.start_accounts()
-    desktop.start()
-    codex_tasks.start()
+    for tasks in jobs.values():
+        tasks.start()
+    scenarios.start_loop()
     asyncio.create_task(refresh_models())
     update_checks = asyncio.create_task(updater.loop())
     yield
     update_checks.cancel()
-    await desktop.shutdown()
-    await codex_tasks.shutdown()
+    for tasks in jobs.values():
+        await tasks.shutdown()
+    await scenarios.shutdown()
     await mgr.shutdown()
     await browser.close()
 
@@ -174,6 +179,7 @@ app.include_router(mcp.router, dependencies=[Depends(require_auth)])
 app.include_router(marketplace.router, dependencies=[Depends(require_auth)])
 app.include_router(addons.router, dependencies=[Depends(require_auth)])
 app.include_router(ui_prefs.router, dependencies=[Depends(require_auth)])
+app.include_router(scenarios_api.router, dependencies=[Depends(require_auth)])
 # Без входа: только уже скачанные шрифты тем, см. theme_assets.py.
 app.include_router(theme_assets.router)
 
@@ -341,8 +347,10 @@ async def sessions(cwd: str | None = None, limit: int | None = None) -> list[dic
                and (cwd is None or os.path.normcase(os.path.normpath(s["cwd"])) == os.path.normcase(os.path.normpath(cwd))))
     # Чаты запусков показываются внутри своего задания, а не в общем списке
     links = await asyncio.to_thread(_job_links, codex_sessions)
+    scenario_links = scenarios.session_links()
     for s in out:
         s["job"] = links.get(s["id"])
+        s["scenario"] = scenario_links.get(s["id"])
     out.sort(key=lambda s: s["updated"] or 0, reverse=True)
     out = out[:limit]
     children = {s["id"]: mgr.agents.session_children(s["id"]) for s in out}
@@ -355,12 +363,7 @@ async def sessions(cwd: str | None = None, limit: int | None = None) -> list[dic
 
 
 def _job_links(codex_sessions: list[dict]) -> dict[str, dict]:
-    links = codex_tasks.run_links(codex_sessions)
-    try:
-        links.update(desktop.run_links())
-    except OSError:
-        log.exception("Не удалось прочитать запуски заданий Desktop")
-    return links
+    return {**jobs["claude"].run_links(), **jobs["codex"].run_links(codex_sessions)}
 
 class NewSession(BaseModel):
     cwd: str | None = None
@@ -1008,17 +1011,14 @@ class JobIn(BaseModel):
 
 @app.get("/api/jobs", dependencies=[Depends(require_auth)])
 async def jobs_list(engine: Literal["claude", "codex"] = "claude") -> dict:
-    try:
-        return await asyncio.to_thread((codex_tasks if engine == "codex" else desktop).list)
-    except RuntimeError as e:
-        raise HTTPException(500, str(e)) from None
+    return await asyncio.to_thread(jobs[engine].list)
 
 @app.post("/api/jobs", dependencies=[Depends(require_auth)])
 async def jobs_create(body: JobIn, engine: Literal["claude", "codex"] = "claude") -> dict:
     try:
         if body.account:
             mgr.accounts.require(body.account, engine)
-        return {"id": (codex_tasks if engine == "codex" else desktop).create(body.model_dump())}
+        return {"id": jobs[engine].create(body.model_dump())}
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e)) from None
 
@@ -1030,7 +1030,7 @@ async def jobs_update(job_id: str, body: JobIn, engine: Literal["claude", "codex
         data = body.model_dump()
         if "account" not in body.model_fields_set:
             data.pop("account")
-        (codex_tasks if engine == "codex" else desktop).update(job_id, data)
+        jobs[engine].update(job_id, data)
     except KeyError:
         raise HTTPException(404, "Задание не найдено") from None
     except (ValueError, RuntimeError) as e:
@@ -1040,7 +1040,7 @@ async def jobs_update(job_id: str, body: JobIn, engine: Literal["claude", "codex
 @app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
 async def jobs_delete(job_id: str, engine: Literal["claude", "codex"] = "claude") -> dict:
     try:
-        (codex_tasks if engine == "codex" else desktop).delete(job_id)
+        jobs[engine].delete(job_id)
     except KeyError:
         raise HTTPException(404, "Задание не найдено") from None
     except ValueError as e:
@@ -1049,29 +1049,13 @@ async def jobs_delete(job_id: str, engine: Literal["claude", "codex"] = "claude"
 
 @app.post("/api/jobs/{job_id}/run", dependencies=[Depends(require_auth)])
 async def jobs_run(job_id: str, engine: Literal["claude", "codex"] = "claude") -> dict:
-    """«Запустить сейчас»: Desktop не умеет запускать задание извне, поэтому выполняем его здесь,
-    тем же промптом, в той же папке и с теми же настройками. Сессия видна и в Desktop."""
-    if engine == "codex":
-        try:
-            return {"sid": await codex_tasks.run(job_id)}
-        except KeyError:
-            raise HTTPException(404, "Задание не найдено") from None
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from None
-    task = await asyncio.to_thread(desktop.get, job_id)
-    if not task:
-        raise HTTPException(404, "Задание не найдено")
-    if not task.get("cwd") or not cfg.path_allowed(task["cwd"]):
-        raise HTTPException(400, "Папка задания недоступна WebApp")
-    sid = str(uuid.uuid4())
+    """«Запустить сейчас»: тот же запуск, что по расписанию, без сдвига расписания."""
     try:
-        mgr.bind_default(sid, "claude", task.get("account"))
-        mgr.prefs.set(sid, mode=task.get("mode") or "default", model=task.get("model") or "default")
-        await asyncio.to_thread(desktop.record_run, job_id, sid)
-        await mgr.send(sid, task["prompt"], task["cwd"])
+        return {"sid": await jobs[engine].run(job_id)}
+    except KeyError:
+        raise HTTPException(404, "Задание не найдено") from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    return {"sid": sid}
 
 # --- проводник по ПК ---
 @app.get("/api/fs/roots", dependencies=[Depends(require_auth)])

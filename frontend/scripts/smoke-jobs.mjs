@@ -32,8 +32,8 @@ try {
 
     // новое задание: можно выбрать агента
     await page.getByRole('button', { name: 'Новое' }).click()
-    await page.getByRole('button', { name: 'Codex · WebApp' }).click()
-    await page.getByRole('button', { name: 'Claude · Desktop' }).waitFor()
+    await page.getByRole('button', { name: 'Codex', exact: true }).click()
+    await page.getByRole('button', { name: 'Claude', exact: true }).waitFor()
     if (shots) await page.screenshot({ path: `${shots}/editor-${viewport.width}.png` })
     await page.getByRole('button', { name: 'Отмена' }).click()
 
