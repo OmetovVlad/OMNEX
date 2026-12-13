@@ -5,7 +5,7 @@ import { duration, plural, tokens } from '../lib/format'
 import { FileChip } from './FileChip'
 import type { Item } from '../types'
 import { CopyButton, Markdown } from './Markdown'
-import { openLightbox } from '../store'
+import { openGallery } from '../store'
 import { PermissionCard } from './PermissionCard'
 import { ToolCard } from './ToolCard'
 
@@ -19,7 +19,7 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
       {media.length > 0 && (
         <div className="flex max-w-[88%] flex-wrap justify-end gap-1.5">
           {media.map((src, i) => (
-            <button key={i} onClick={() => openLightbox(src)} className="cursor-zoom-in overflow-hidden rounded-xl border border-line">
+            <button key={i} onClick={() => openGallery(media.map((m) => ({ src: m })), i)} className="cursor-zoom-in overflow-hidden rounded-xl border border-line">
               <img src={src} alt="" className={`${media.length === 1 ? 'max-h-72 max-w-full' : 'h-28 w-28 object-cover'}`} />
             </button>
           ))}

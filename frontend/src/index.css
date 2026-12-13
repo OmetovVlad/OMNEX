@@ -803,3 +803,13 @@ html[data-theme='light'][data-glow] body {
 .git-rebase-action.is-squash, .git-rebase-chip.is-squash, .git-rebase-action.is-fixup, .git-rebase-chip.is-fixup { color: var(--color-warn); border-color: color-mix(in srgb, var(--color-warn) 50%, transparent); }
 .git-rebase-action.is-drop, .git-rebase-chip.is-drop { color: var(--color-bad); border-color: color-mix(in srgb, var(--color-bad) 50%, transparent); }
 .git-rebase-chip { display: inline-block; min-width: 16px; border: 1px solid var(--color-line); border-radius: 4px; padding: 0 3px; text-align: center; font-family: var(--font-mono); font-size: 10px; }
+/* Просмотр картинок (Swiper Zoom). Рамка img совпадает с самой картинкой: у Swiper img — flex-элемент
+   с object-fit: contain и растягивается на всю ширину, тогда поля вокруг считаются картинкой
+   (тап по ним не закрывает просмотр), а увеличенную картинку можно увести в пустоту. */
+.lightbox-main .swiper-zoom-container { position: relative; }
+.lightbox-main .swiper-zoom-container > img { position: absolute; inset: 0; margin: auto; width: auto; height: auto; max-width: 100%; max-height: 100%; }
+/* Жесты в просмотре обрабатывает только Swiper: листание, щипок, перемещение увеличенной картинки.
+   Иначе браузер забирает вертикальное движение пальца (pointercancel), и щипок обрывается на полпути.
+   У корня слайдера overflow: hidden — дальше него браузер touch-action не смотрит, поэтому правило стоит
+   на самих .swiper и перебивает их touch-action: pan-y. */
+.lightbox, .lightbox .swiper { touch-action: none; overscroll-behavior: none; }

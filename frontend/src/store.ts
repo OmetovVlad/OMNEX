@@ -39,7 +39,7 @@ type Store = {
   browserRequest: { url: string; id: number } | null // открыть адрес во встроенном браузере
   jobs: Job[] // задания Claude и Codex вместе
   jobsLoaded: boolean
-  lightbox: string | null
+  lightbox: { images: LightboxImage[]; index: number } | null
   limits: Record<string, unknown>
   codexLimitRevision: Record<string, number>
   accounts: AccountInfo[]
@@ -828,7 +828,12 @@ export async function restoreProject(path: string | null) {
   toast(`«${folderLabel(path)}» снова в списке`)
 }
 
-export const openLightbox = (src: string) => set({ lightbox: src })
+/** Картинка в просмотрщике. local — путь на ПК (грузится через /api/file), path — что скачивать. */
+export type LightboxImage = { src: string; local?: boolean; name?: string; path?: string }
+export const openLightbox = (src: string) => set({ lightbox: { images: [{ src }], index: 0 } })
+/** Несколько картинок: листаются в просмотрщике, открывается index. */
+export const openGallery = (images: LightboxImage[], index = 0) =>
+  set({ lightbox: images.length ? { images, index: Math.min(Math.max(0, index), images.length - 1) } : null })
 export const closeLightbox = () => set({ lightbox: null })
 
 export const toggleSidebar = (v?: boolean) => set({ sidebar: v ?? !get().sidebar })
