@@ -19,6 +19,7 @@ from .accounts import SYSTEM_DIR
 CODEX_HOME = SYSTEM_DIR["codex"]
 router = APIRouter(prefix="/api/codex/mcp")
 _lock = threading.Lock()
+RESERVED = ("webapp_browser", "webapp_chat")  # встроенные серверы WebApp
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"
 sync_config = lambda: None
 
@@ -54,8 +55,8 @@ class ServerIn(BaseModel):
 
 
 def validate_name(name: str) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name == "webapp_browser":
-        raise HTTPException(400, "Имя: латинские буквы, цифры, _ и -. Имя webapp_browser зарезервировано.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in RESERVED:
+        raise HTTPException(400, "Имя: латинские буквы, цифры, _ и -. Имена webapp_browser и webapp_chat зарезервированы.")
 
 
 def server_config(body: ServerIn) -> dict:
@@ -120,7 +121,7 @@ def installed():
             _, _, doc = _read()
         return [{"name": name, "transport": "http" if "url" in conf else "stdio",
                  "enabled": conf.get("enabled", True)}
-                for name, conf in doc.get("mcp_servers", {}).items() if name != "webapp_browser"]
+                for name, conf in doc.get("mcp_servers", {}).items() if name not in RESERVED]
     except (OSError, ValueError, TypeError, AttributeError):
         raise HTTPException(500, "Не удалось прочитать конфигурацию Codex") from None
 

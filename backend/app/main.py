@@ -30,6 +30,7 @@ from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
 from .browser import Browser, BrowserError
+from .chat_files import IMAGE_TYPES, AUDIO_TYPES, VIDEO_TYPES
 from .delegation import Call as DelegationCall, Team as DelegationTeam
 from .hidden_projects import HiddenProjects
 from .webapp_tasks import RETRY_REASONS, RETRY_SCOPES, WebAppTasks
@@ -930,7 +931,7 @@ def _downloadable(p: Path) -> bool:
     resolved = p.resolve()
     rp = str(resolved)
     return p.is_file() and (cfg.path_allowed(rp) or rp.lower().startswith(str(UPLOADS.resolve()).lower())
-                            or mgr.delegation.is_artifact(resolved))
+                            or mgr.delegation.is_artifact(resolved) or mgr.chat_files.contains(resolved))
 
 @app.post("/api/upload", dependencies=[Depends(require_auth)])
 async def upload(request: Request, name: str):
@@ -984,16 +985,15 @@ async def download(token: str, filename: str):
         raise HTTPException(404, "Файл не найден")
     return FileResponse(p, filename=p.name, headers={"Content-Security-Policy": "default-src 'none'"})
 
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-               ".webp": "image/webp", ".bmp": "image/bmp"}
+FILE_TYPES = {**IMAGE_TYPES, **VIDEO_TYPES, **AUDIO_TYPES}  # что /api/file отдаёт для показа в чате
 
 @app.get("/api/file", dependencies=[Depends(require_auth)])
 async def file(path: str):
-    """Картинки из разрешённых папок — чтобы Claude мог показывать их в чате."""
+    """Картинки, видео и аудио из разрешённых папок и присланного агентом — чтобы показывать их в чате."""
     from fastapi.responses import FileResponse
     p = Path(path).expanduser()
-    ctype = IMAGE_TYPES.get(p.suffix.lower())
-    if not ctype or not cfg.path_allowed(str(p)) or not p.is_file():
+    ctype = FILE_TYPES.get(p.suffix.lower())
+    if not ctype or not p.is_file() or not (cfg.path_allowed(str(p)) or mgr.chat_files.contains(p.resolve())):
         raise HTTPException(404, "Файл не найден или недоступен")
     return FileResponse(p, media_type=ctype, headers={"Content-Security-Policy": "default-src 'none'"})
 
@@ -1248,6 +1248,21 @@ async def browser_stop():
         browser.stopped = True
         await browser.close()
     return {"ok": True}
+
+
+@app.post("/api/chat/agent")
+async def chat_files_agent(request: Request) -> dict:
+    """Инструмент send_files: агент присылает файлы пользователю в чат (мост chat_files_mcp.py)."""
+    body = await request.json()
+    sid = body.get("sid") if isinstance(body, dict) else None
+    if not isinstance(sid, str) or not mgr.chat_files.authorized(sid, request.headers.get("authorization", "")):
+        raise HTTPException(401, "Нет доступа к отправке файлов")
+    if sid not in mgr.workers:
+        raise HTTPException(403, "Нет активной сессии агента")
+    try:
+        return await asyncio.to_thread(mgr.chat_files.send, body.get("paths"), body.get("caption"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @app.post("/api/browser/agent")

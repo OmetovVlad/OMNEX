@@ -32,6 +32,7 @@ from .providers import ApiWorker
 from .codex import CodexWorker, Store as CodexStore, SubscriptionLimits, codex_models, capabilities as codex_capabilities, CODEX_MODES
 from .codex_app import codex_modes, make_codex_worker
 from .delegation import Delegation, SERVER as DELEGATION_SERVER
+from .chat_files import ChatFiles, SERVER as CHAT_SERVER, TOOL as CHAT_TOOL
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +292,8 @@ class Worker:
             mcp_servers[DELEGATION_SERVER] = delegation.mcp_config(self.sid)
         if browser := getattr(self.mgr, "browser", None):
             mcp_servers["webapp_browser"] = browser.mcp_config(self.sid)
+        if chat_files := getattr(self.mgr, "chat_files", None):
+            mcp_servers[CHAT_SERVER] = chat_files.mcp_config(self.sid)
         # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
         mcp_servers = {**addons.claude_mcp(), **mcp_servers}
         override = getattr(self.mgr, "session_overrides", {}).get(self.sid) or {}
@@ -544,7 +547,9 @@ class Worker:
 
     # --- разрешения ---
     async def _can_use_tool(self, tool_name: str, tool_input: dict, ctx: sdk.ToolPermissionContext):
-        if tool_name in (f"mcp__{DELEGATION_SERVER}__list_workers", f"mcp__{DELEGATION_SERVER}__delegate"):
+        # делегирование и отправка файлов пользователю в чат не требуют подтверждения
+        if tool_name in (f"mcp__{DELEGATION_SERVER}__list_workers", f"mcp__{DELEGATION_SERVER}__delegate",
+                         f"mcp__{CHAT_SERVER}__{CHAT_TOOL}"):
             return sdk.PermissionResultAllow()
         token = secrets.token_urlsafe(9)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -618,6 +623,7 @@ class Manager:
         self.agents = Registry(self, cfg.data_dir / "agents")
         self.agents.loaders = {"claude": ClaudeAgentsLoader(), "codex": CodexAgentsLoader(self.codex)}
         self.delegation = Delegation(self)
+        self.chat_files = ChatFiles(cfg)
 
     async def start_accounts(self) -> None:
         await asyncio.to_thread(self.accounts.repair)

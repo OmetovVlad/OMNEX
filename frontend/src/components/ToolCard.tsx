@@ -6,6 +6,8 @@ import { toolName, toolSummary } from '../lib/tools'
 import type { Item, ToolResult } from '../types'
 import { Diff } from './Diff'
 import { SubagentCard } from './Subagents'
+import { SEND_FILES } from '../lib/sent-files'
+import { SentFiles } from './SentFiles'
 import { CopyButton, Markdown } from './Markdown'
 
 type Tool = Extract<Item, { kind: 'tool' }>
@@ -157,6 +159,7 @@ export function ToolBody({ item, compact = false }: { item: Pick<Tool, 'name' | 
 
 export const ToolCard = memo(function ToolCard({ item, cwd, waiting }: { item: Tool; cwd: string | null; waiting: boolean }) {
   if (item.name === 'Agent' || item.name === 'Task') return <SubagentCard item={item} />
+  if (item.name === SEND_FILES) return <SentFiles item={item} />
   return <PlainToolCard item={item} cwd={cwd} waiting={waiting} />
 })
 
