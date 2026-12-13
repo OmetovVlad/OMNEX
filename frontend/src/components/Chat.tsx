@@ -16,6 +16,22 @@ import { AgentsStrip } from './Subagents'
 import { UnreadBadge } from './UnreadBadge'
 
 const PAGE = 60
+// ближе этого к низу — считаем, что чат у низа и снова следим за ответом
+const BOTTOM_GAP = 4
+// дальше этого от низа — показываем кнопку «вниз»
+const DOWN_GAP = 120
+const UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home'])
+
+const isEditable = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
+
+// жест вверх достанется вложенной прокрутке (вывод команды, код), а не ленте чата
+function innerScrollsUp(root: HTMLElement, target: EventTarget | null) {
+  for (let n = target instanceof Element ? target : null; n && n !== root; n = n.parentElement) {
+    if (n.scrollTop > 0 && n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return true
+  }
+  return false
+}
 
 const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
 
@@ -276,7 +292,10 @@ function Empty({ cwd }: { cwd: string | null }) {
 
 export function Chat({ view }: { view: SessionView }) {
   const scroller = useRef<HTMLDivElement>(null)
+  // true — держим ленту у низа, пока агент пишет. Любой жест вверх снимает это,
+  // и лента стоит там, где её оставили, пока сами не вернутся к низу
   const stick = useRef(true)
+  const lastTop = useRef(0)
   const [showDown, setShowDown] = useState(false)
   const session = useStore((s) => s.sessions.find((x) => x.id === view.sid))
   const cwd = view.cwd || session?.cwd || null
@@ -289,45 +308,130 @@ export function Chat({ view }: { view: SessionView }) {
     return s
   }, [view.items])
 
-  // показываем хвост длинной сессии, ранние элементы — по кнопке
-  const [limit, setLimit] = useState(PAGE)
+  // Показываем хвост длинной сессии, ранние элементы — по кнопке. Начало окна стоит на месте,
+  // пока идёт ответ: если бы новые элементы снизу выталкивали старые сверху, лента под
+  // читающим выше сдвигалась бы на каждом новом элементе
+  const [from, setFrom] = useState<number | null>(null)
   useLayoutEffect(() => {
     stick.current = true
-    setLimit(PAGE)
+    lastTop.current = 0
+    setShowDown(false)
+    setFrom(null)
   }, [view.sid])
   const entries = useMemo(() => groupChatItems(view.items), [view.items])
-  const hidden = Math.max(0, entries.length - limit)
+  const tail = Math.max(0, entries.length - PAGE)
+  const hidden = from === null ? tail : Math.min(from, tail)
   const visible = hidden ? entries.slice(hidden) : entries
+  useLayoutEffect(() => {
+    if (!view.loaded || !entries.length) return
+    // окно разрослось, а лента у низа: лишнее сверху срезаем пачкой — у низа этого не видно.
+    // from > tail — ленту перезагрузили короче, начинаем окно заново
+    if (from === null || from > tail || (stick.current && entries.length - from > PAGE * 2)) setFrom(tail)
+  }, [view.loaded, entries.length, from, tail])
 
-  // «прилипание» к низу: следим за ростом содержимого, а не крутим на каждой перерисовке
+  // «прилипание» к низу: следим за ростом содержимого и за размером самой ленты
+  // (растёт поле ввода, открывается клавиатура), а не крутим на каждой перерисовке
   const content = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = scroller.current
     const box = content.current
     if (!el || !box) return
-    const toBottom = () => {
-      if (stick.current) el.scrollTop = el.scrollHeight
+    const onResize = () => {
+      if (stick.current) {
+        el.scrollTop = el.scrollHeight
+        lastTop.current = el.scrollTop
+      }
+      setShowDown(!stick.current && el.scrollHeight - el.scrollTop - el.clientHeight > DOWN_GAP)
     }
-    toBottom()
-    const ro = new ResizeObserver(toBottom)
+    onResize()
+    const ro = new ResizeObserver(onResize)
     ro.observe(box)
+    ro.observe(el)
     return () => ro.disconnect()
   }, [view.sid, view.loaded, visible.length === 0])
 
+  // Жест вверх отпускает низ сразу, ещё до события scroll. Иначе новый текст агента
+  // успевает вернуть ленту вниз посреди прокрутки — она дёргается или не уходит вверх
+  const upAt = useRef(-Infinity)
+  const held = useRef(false)
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const release = (target: EventTarget | null) => {
+      upAt.current = performance.now()
+      if (el.scrollTop > 0 && !innerScrollsUp(el, target)) stick.current = false
+    }
+    let touchY = 0
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && e.deltaY < 0 && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) release(e.target)
+    }
+    const onTouchStart = (e: TouchEvent) => {
+      touchY = e.touches[0]?.clientY ?? 0
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return
+      const y = e.touches[0].clientY
+      if (y - touchY > 6) release(e.target) // палец идёт вниз — лента едет вверх
+      touchY = Math.min(touchY, y)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if ((UP_KEYS.has(e.key) || (e.key === ' ' && e.shiftKey)) && !isEditable(e.target)) release(null)
+    }
+    // кнопка мыши зажата в ленте: тянут ползунок или выделяют текст за край
+    const onDown = () => { held.current = true }
+    const onUp = () => { held.current = false }
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    el.addEventListener('keydown', onKey)
+    el.addEventListener('pointerdown', onDown)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('keydown', onKey)
+      el.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+  }, [])
+
+  // Дошли до самого низа — снова следим за ответом. Лента поехала вверх во время
+  // жеста пользователя (ползунок, жест, который не поймали выше) — отпускаем низ.
+  // Без жеста сдвиг вверх — это браузер подстроил позицию (scroll anchoring) под
+  // изменившиеся элементы выше экрана; низ из-за этого не отпускаем
   const onScroll = () => {
     const el = scroller.current
     if (!el) return
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    stick.current = gap < 120
-    setShowDown(gap > 400)
+    const top = el.scrollTop
+    const gap = el.scrollHeight - top - el.clientHeight
+    const byUser = held.current || performance.now() - upAt.current < 1000
+    if (gap < BOTTOM_GAP) stick.current = true
+    else if (byUser && top < lastTop.current - 1) stick.current = false
+    lastTop.current = top
+    setShowDown(!stick.current && gap > DOWN_GAP)
   }
+
+  // своё отправленное сообщение возвращает к низу, даже если до этого читали выше
+  const last = view.items[view.items.length - 1]
+  const sentId = last?.kind === 'user' && last.pending ? last.id : null
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!sentId || !el) return
+    stick.current = true
+    el.scrollTop = el.scrollHeight
+    lastTop.current = el.scrollTop
+    setShowDown(false)
+  }, [sentId])
 
   // подгрузка ранних элементов без прыжка позиции
   const showEarlier = () => {
     const el = scroller.current
     const before = el ? el.scrollHeight - el.scrollTop : 0
     stick.current = false
-    setLimit((l) => l + PAGE * 2)
+    setFrom(Math.max(0, hidden - PAGE * 2))
     requestAnimationFrame(() => {
       if (el) el.scrollTop = el.scrollHeight - before
     })
@@ -351,7 +455,7 @@ export function Chat({ view }: { view: SessionView }) {
             )}
             {visible.map((item, i) => (
               // всё, кроме последних элементов, браузер не отрисовывает, пока оно вне экрана
-              <div key={`${view.sid}:${item.id}`} className={i < visible.length - 8 ? 'cv-auto' : undefined}>
+              <div key={`${view.sid}:${item.id}`} className={i < visible.length - 8 ? 'chat-entry cv-auto' : 'chat-entry'}>
                 {item.kind === 'text' && item.engine && (
                   <div className="meta mb-1.5 flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{item.engine === 'api' ? item.model || 'API-провайдер' : `${item.engine === 'codex' ? 'Codex' : 'Claude'}${item.model ? ` · ${item.model}` : ''}`}</div>
                 )}
@@ -371,6 +475,8 @@ export function Chat({ view }: { view: SessionView }) {
         <div className="pointer-events-none relative">
           <button
             className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg"
+            aria-label="К последнему сообщению"
+            title="К последнему сообщению"
             onClick={() => {
               stick.current = true
               scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
