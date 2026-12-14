@@ -182,6 +182,17 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeWorker.max_running, 1)
         self.assertGreater(self.chat.data["updated"], 1_000_000_000_000)
 
+    async def test_codex_skill_mentions_survive_reload_as_display_metadata(self):
+        message = "Use $teamlead to check the plan."
+        await self.mgr.send("shared", message, None, engine="codex", skill_mentions=["teamlead"])
+        await self.finish()
+
+        restored = Conversations(self.mgr).get("shared")
+        item = next(i for i in restored.items if i["kind"] == "user")
+        self.assertEqual(item["text"], message)
+        self.assertEqual(item["skillMentions"], ["teamlead"])
+        self.assertEqual(FakeWorker.calls[-1][1], message)
+
     async def test_queued_target_and_context_are_fixed(self):
         FakeWorker.gate = asyncio.Event()
         await self.mgr.send("shared", "first", None, engine="claude")

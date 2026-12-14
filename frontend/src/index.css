@@ -434,15 +434,6 @@ html[data-theme='light'] .hljs-meta, html[data-theme='light'] .hljs-deletion { c
 /* плавная смена темы */
 html.theme-switching * { transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease !important; }
 
-/* элементы вне экрана не отрисовываются — длинные сессии прокручиваются плавно */
-.cv-auto { content-visibility: auto; contain-intrinsic-size: auto 160px; }
-/* Размер запоминается у каждого элемента ленты, пока тот ещё на экране. Иначе элемент,
-   ставший .cv-auto уже за экраном, схлопывается до 160px и лента у низа дёргается */
-.chat-entry { contain-intrinsic-size: auto 160px; }
-/* Без scroll anchoring браузер не держит позицию, когда элемент над экраном дорисовывается
-   с настоящей высотой вместо 160px, и лента прыгает при прокрутке вверх — там рисуем всё сразу */
-@supports not (overflow-anchor: auto) { .cv-auto { content-visibility: visible; contain-intrinsic-size: none; } }
-
 /* ---------- безопасные зоны iPhone ----------
    В браузере — env(safe-area-inset-*), в Telegram Mini App — переменные Telegram
    (--tg-safe-area-inset-* — вырез и полоска «домой», --tg-content-safe-area-inset-* — его собственный интерфейс).

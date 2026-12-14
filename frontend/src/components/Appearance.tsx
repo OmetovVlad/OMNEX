@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, GripVertical, Monitor, Moon, Palette, Store, Sun } from '../lib/icons'
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
-import { arrange, moveItem, NAV_ITEMS, PERCENT, resetList, setResizer, setWidthMode, setWidthPercent, toggleHidden, useAppearance, type ListKey, type WidthMode } from '../lib/appearance'
+import { arrange, DEFAULT_RECENT_CHATS, moveItem, NAV_ITEMS, PERCENT, resetList, setRecentChats, setResizer, setWidthMode, setWidthPercent, toggleHidden, useAppearance, type ListKey, type WidthMode } from '../lib/appearance'
 import { PANEL_SPECS } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
 import { BASE_PALETTES, supportsMode, useMarketplace, type ThemeManifest } from '../lib/marketplace'
@@ -195,15 +195,25 @@ function OrderList({ listKey, title, hint, items }: { listKey: ListKey; title: s
   )
 }
 
-/** Окно «Оформление»: тема, ширина контента и кнопки боковых панелей. Настройки общие для всех устройств (lib/synced.ts). */
+/** Окно «Оформление». Настройки общие для всех устройств (lib/synced.ts). */
 export function Appearance() {
   const tools = useRailTools()
+  const recentChats = useAppearance((s) => s.recentChats)
   const nav = NAV_ITEMS.map(({ id, label, icon: Icon }) => ({ id, label, icon: <Icon size={16} /> }))
   return (
     <Window id="appearance" title="Оформление" icon={<Palette size={16} />} onClose={() => closeWindow('appearance')} mobile="sheet" size={{ w: 560, h: 700 }} min={{ w: 380, h: 320 }}>
       <WindowBody className="space-y-6 pt-4">
         <ThemePicker />
         <WidthSettings />
+        <Section title="Список чатов" action={recentChats !== DEFAULT_RECENT_CHATS ? resetButton(() => setRecentChats(DEFAULT_RECENT_CHATS)) : undefined}>
+          <label className="flex items-center justify-between gap-3 px-1 text-[13px]">
+            Последних чатов в проекте
+            <input key={recentChats} type="number" min={1} step={1} inputMode="numeric" defaultValue={recentChats}
+              onBlur={(e) => { e.currentTarget.value = String(setRecentChats(e.currentTarget.valueAsNumber)) }}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+              className="w-20 rounded-lg border border-line bg-bg px-2 py-1.5 text-fg" />
+          </label>
+        </Section>
         <OrderList listKey="nav" title="Боковое меню" hint="пункты над списком проектов" items={nav} />
         <OrderList listKey="tools" title="Панель инструментов" hint="кнопки справа" items={tools} />
       </WindowBody>

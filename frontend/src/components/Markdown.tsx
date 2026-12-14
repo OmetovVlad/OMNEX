@@ -4,7 +4,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 import { markdownUrl } from '../lib/markdown-paths'
-import { openLightbox } from '../store'
+import { openLightbox, toast } from '../store'
 import { FileChip } from './FileChip'
 import { isLocalPath, LocalImage } from './LocalImage'
 
@@ -20,10 +20,16 @@ export function CopyButton({ text, className = '' }: { text: string; className?:
   return (
     <button
       type="button"
-      title="Скопировать"
+      title={done ? 'Скопировано' : 'Скопировать'}
+      aria-label={done ? 'Скопировано' : 'Скопировать'}
       className={`rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg ${className}`}
-      onClick={() => {
-        navigator.clipboard?.writeText(text)
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text)
+        } catch {
+          toast('Не удалось скопировать текст')
+          return
+        }
         setDone(true)
         setTimeout(() => setDone(false), 1200)
       }}

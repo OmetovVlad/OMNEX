@@ -296,6 +296,7 @@ export function Chat({ view }: { view: SessionView }) {
   // и лента стоит там, где её оставили, пока сами не вернутся к низу
   const stick = useRef(true)
   const lastTop = useRef(0)
+  const scrollEnd = useRef(0)
   const [showDown, setShowDown] = useState(false)
   const session = useStore((s) => s.sessions.find((x) => x.id === view.sid))
   const cwd = view.cwd || session?.cwd || null
@@ -315,6 +316,7 @@ export function Chat({ view }: { view: SessionView }) {
   useLayoutEffect(() => {
     stick.current = true
     lastTop.current = 0
+    scrollEnd.current = 0
     setShowDown(false)
     setFrom(null)
   }, [view.sid])
@@ -337,11 +339,12 @@ export function Chat({ view }: { view: SessionView }) {
     const box = content.current
     if (!el || !box) return
     const onResize = () => {
+      scrollEnd.current = Math.max(0, el.scrollHeight - el.clientHeight)
       if (stick.current) {
-        el.scrollTop = el.scrollHeight
+        if (el.scrollTop < scrollEnd.current - 2) el.scrollTop = scrollEnd.current
         lastTop.current = el.scrollTop
       }
-      setShowDown(!stick.current && el.scrollHeight - el.scrollTop - el.clientHeight > DOWN_GAP)
+      setShowDown(!stick.current && scrollEnd.current - el.scrollTop > DOWN_GAP)
     }
     onResize()
     const ro = new ResizeObserver(onResize)
@@ -406,7 +409,7 @@ export function Chat({ view }: { view: SessionView }) {
     const el = scroller.current
     if (!el) return
     const top = el.scrollTop
-    const gap = el.scrollHeight - top - el.clientHeight
+    const gap = scrollEnd.current - top
     const byUser = held.current || performance.now() - upAt.current < 1000
     if (gap < BOTTOM_GAP) stick.current = true
     else if (byUser && top < lastTop.current - 1) stick.current = false
@@ -453,9 +456,8 @@ export function Chat({ view }: { view: SessionView }) {
                 Показать ранние ({hidden})
               </button>
             )}
-            {visible.map((item, i) => (
-              // всё, кроме последних элементов, браузер не отрисовывает, пока оно вне экрана
-              <div key={`${view.sid}:${item.id}`} className={i < visible.length - 8 ? 'chat-entry cv-auto' : 'chat-entry'}>
+            {visible.map((item) => (
+              <div key={`${view.sid}:${item.id}`}>
                 {item.kind === 'text' && item.engine && (
                   <div className="meta mb-1.5 flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{item.engine === 'api' ? item.model || 'API-провайдер' : `${item.engine === 'codex' ? 'Codex' : 'Claude'}${item.model ? ` · ${item.model}` : ''}`}</div>
                 )}
@@ -474,12 +476,14 @@ export function Chat({ view }: { view: SessionView }) {
       {showDown && (
         <div className="pointer-events-none relative">
           <button
+            type="button"
             className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg"
             aria-label="К последнему сообщению"
             title="К последнему сообщению"
             onClick={() => {
               stick.current = true
-              scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
+              const el = scroller.current
+              if (el) el.scrollTop = el.scrollHeight
             }}
           >
             <ChevronDown size={16} />
