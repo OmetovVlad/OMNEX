@@ -1,4 +1,4 @@
-import { ArrowDownToLine, CircleCheck, ExternalLink, Gauge, Loader2, MessageSquarePlus, Monitor, Play, RefreshCw, TriangleAlert, X } from '../lib/icons'
+import { ArrowDownToLine, ChevronRight, CircleCheck, ExternalLink, Gauge, ListTree, Loader2, MessageSquarePlus, Monitor, Play, RefreshCw, TriangleAlert, X } from '../lib/icons'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   fetchArgusRelease, fetchArgusSnapshot, installArgus, launchArgus, loadArgus, newerVersion, saveArgus, useArgus,
@@ -8,6 +8,7 @@ import { setComposerDraft } from '../lib/composer-insert'
 import { usePcName } from '../lib/pc'
 import { newSession, toast, useChatFolder, useStore } from '../store'
 import { isMobile } from './Sheet'
+import { ArgusProcesses } from './ArgusProcesses'
 
 const POLL_MS = 2000
 const HISTORY = 60 // точек на мини-графике: 2 минуты при опросе раз в 2 с
@@ -127,7 +128,10 @@ function programText(p: ArgusProgram, sort: ArgusSort) {
   return sort === 'cpu' || sort === 'gpu' ? pct(v) : sort === 'memory' ? mem(v) : rate(v)
 }
 
-function Programs({ programs, sort, setSort, totalMiB, note }: { programs: ArgusProgram[]; sort: ArgusSort; setSort: (s: ArgusSort) => void; totalMiB?: number; note?: string }) {
+function Programs({ programs, sort, setSort, totalMiB, note, onProcesses }: {
+  programs: ArgusProgram[]; sort: ArgusSort; setSort: (s: ArgusSort) => void; totalMiB?: number; note?: string
+  onProcesses: (name: string) => void
+}) {
   const values = programs.map((p) => programValue(p, sort))
   // Проценты — от всей машины; память — от всей памяти; диск и сеть — от самой нагруженной программы.
   const scale = sort === 'cpu' || sort === 'gpu' ? 100 : sort === 'memory' ? (totalMiB || Math.max(...values, 1)) : Math.max(...values, 1e-9)
@@ -142,11 +146,13 @@ function Programs({ programs, sort, setSort, totalMiB, note }: { programs: Argus
     {sort === 'network' && note && <p className="text-xs text-muted">Трафик по программам Argus видит только с правами администратора или со своей привилегированной службой.</p>}
     <ol className="space-y-2">
       {programs.map((p, i) => <li key={p.name} className="min-w-0">
-        <div className="flex items-baseline gap-2 text-sm">
+        <button type="button" className="flex w-full items-center gap-2 rounded-md py-1 text-left text-sm hover:bg-surface2"
+          aria-label={`Процессы ${p.name}`} onClick={() => onProcesses(p.name)}>
           <span className="min-w-0 flex-1 truncate" title={p.name}>{program(p.name)}</span>
           {(p.processes ?? 0) > 1 && <span className="meta shrink-0">×{p.processes}</span>}
           <span className="shrink-0 tabular-nums">{programText(p, sort)}</span>
-        </div>
+          <ChevronRight size={14} className="shrink-0 text-muted" />
+        </button>
         <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface2" aria-hidden="true">
           <div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(100, values[i] / scale * 100)}%` }} />
         </div>
@@ -244,6 +250,7 @@ export function ArgusPanel({ onClose }: { onClose: () => void }) {
   const status = useArgus((s) => s.status)
   const [snap, setSnap] = useState<ArgusSnapshot | null>(null)
   const [sort, setSort] = useState<ArgusSort>('cpu')
+  const [processFilter, setProcessFilter] = useState<string | null>(null)
   const [history, setHistory] = useState<History>(emptyHistory)
   const [release, setRelease] = useState<string | null>(null)
   const chatFolder = useChatFolder()
@@ -262,7 +269,7 @@ export function ArgusPanel({ onClose }: { onClose: () => void }) {
   }, [job, installed])
 
   useEffect(() => {
-    if (!hasApp) return
+    if (!hasApp || processFilter !== null) return
     let stopped = false
     let controller: AbortController | null = null
     let timer = 0
@@ -291,7 +298,7 @@ export function ArgusPanel({ onClose }: { onClose: () => void }) {
     }
     void tick()
     return () => { stopped = true; controller?.abort(); clearTimeout(timer) }
-  }, [hasApp, sort])
+  }, [hasApp, sort, processFilter])
 
   useEffect(() => {
     if (status?.app?.kind !== 'portable') return
@@ -308,6 +315,10 @@ export function ArgusPanel({ onClose }: { onClose: () => void }) {
     try { await saveArgus(values) } catch (e) { toast((e as Error).message) }
   }
   const update = status?.app?.kind === 'portable' && newerVersion(release, status.app.version)
+
+  if (processFilter !== null) {
+    return <ArgusProcesses initialFilter={processFilter} onBack={() => setProcessFilter(null)} onClose={onClose} />
+  }
 
   let body: ReactNode
   if (!status) body = <div className="flex items-center justify-center gap-2 py-16 text-sm text-faint"><Loader2 size={18} className="animate-spin" /> Загрузка…</div>
@@ -344,7 +355,7 @@ export function ArgusPanel({ onClose }: { onClose: () => void }) {
         <TriangleAlert size={15} className="mt-0.5 shrink-0 text-warn" />
         <span>Похоже на утечку ресурсов: {o.suspectedLeaks.slice(0, 3).map((l) => program(l.name)).join(', ')}.</span>
       </p>}
-      <Programs programs={snap.top.programs ?? []} sort={sort} setSort={setSort} totalMiB={o.memory?.totalMiB} note={snap.top.note} />
+      <Programs programs={snap.top.programs ?? []} sort={sort} setSort={setSort} totalMiB={o.memory?.totalMiB} note={snap.top.note} onProcesses={setProcessFilter} />
       {status.mcp && <button className={BUTTON} onClick={() => void ask()}><MessageSquarePlus size={14} /> Спросить агента о нагрузке</button>}
     </div>
   }
@@ -353,6 +364,8 @@ export function ArgusPanel({ onClose }: { onClose: () => void }) {
     <header className="pt-safe flex min-h-12 shrink-0 items-center gap-2 border-b border-line px-2">
       <Gauge size={17} className="ml-1 shrink-0 text-accent" />
       <span className="flex-1 truncate text-sm font-medium">Argus</span>
+      {snap?.state === 'ok' && <button className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2 py-1.5 text-xs hover:bg-surface2"
+        onClick={() => setProcessFilter('')}><ListTree size={14} /> Процессы</button>}
       {status?.app && <button title="Открыть окно Argus" aria-label="Открыть окно Argus" onClick={() => void launchArgus(true).catch((e) => toast(e.message))} className={iconButton}><ExternalLink size={15} /></button>}
       <button title="Обновить" aria-label="Обновить" onClick={() => { setSnap(null); void loadArgus() }} className={iconButton}><RefreshCw size={15} /></button>
       <button title="Закрыть панель" aria-label="Закрыть панель" onClick={onClose} className={iconButton}><X size={19} /></button>

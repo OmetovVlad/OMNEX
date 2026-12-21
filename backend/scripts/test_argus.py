@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -14,7 +15,10 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-from app import addons, argus
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from app import addons, argus, argus_processes
 
 OVERVIEW = {"cpu": {"name": "Test CPU", "usagePercent": 12.5}, "memory": {"usedMiB": 4096, "totalMiB": 16384, "usedPercent": 25.0},
             "gpus": [], "disks": [], "networkAdapters": [], "processes": {"count": 100}}
@@ -152,6 +156,71 @@ class McpTests(Base):
             argus.put_settings(argus.SettingsIn(enabled=True))
         self.assertGreater(addons.generation, before)
         self.assertTrue(argus.settings()["enabled"])
+
+
+class ProcessApiTests(Base):
+    def setUp(self):
+        super().setUp()
+        app = FastAPI()
+        app.include_router(argus.router)
+        self.client = TestClient(app)
+        self.body = {"pid": 8532, "name": "sample.exe", "started": "134423466081894538", "confirmed": True}
+
+    def test_require_enabled_widget_and_live_access(self):
+        with patch.object(argus, "Processes") as processes, patch.object(argus, "unsupported", return_value=None):
+            self.assertEqual(self.client.get("/api/argus/processes").status_code, 403)
+            self.assertEqual(self.client.post("/api/argus/processes/stop", json=self.body).status_code, 403)
+            argus._save_settings({"enabled": True})
+            with patch.object(argus, "find_app", return_value={"path": self.exe}), \
+                    patch.object(argus, "ask", side_effect=argus.Unavailable("access_off", "")):
+                self.assertEqual(self.client.post("/api/argus/processes/stop", json=self.body).status_code, 409)
+            processes.assert_not_called()
+
+    def test_stop_only_confirmed_one(self):
+        url = "/api/argus/processes/stop"
+        with patch.object(argus, "_process_access") as access:
+            for change in ({"confirmed": False}, {"pid": 4}, {"pid": -1}, {"started": 123}, {"tree": True}):
+                self.assertIn(self.client.post(url, json={**self.body, **change}).status_code, (400, 422))
+            access.assert_not_called()
+            self.assertEqual(self.client.post(url, json=self.body).json(), {"stopped": 8532})
+            access.return_value.stop.assert_called_once_with(8532, "sample.exe", self.body["started"])
+
+
+@unittest.skipUnless(os.name == "nt", "Проверка процессов Windows")
+class WindowsProcessTests(unittest.TestCase):
+    def test_protection(self):
+        processes = argus_processes.Processes()
+        rows = processes.rows()
+        self.assertTrue(next(r for r in rows if r["pid"] == os.getpid())["blocked"])
+        for name, elevated in [(r"C:\Tools\argus.exe", False), (r"C:\Windows\explorer.exe", False),
+                               (r"C:\Tools\codex.exe", False), (r"C:\Tools\demo.exe", True)]:
+            self.assertTrue(argus_processes._reason(100, Path(name), elevated, set(), Path(r"C:\Windows")))
+
+    def test_stop_selected_process_only(self):
+        # Одинаковые программы. Для теста разрешаем только первый дочерний процесс.
+        cmd = [sys._base_executable, "-I", "-c", "import time; time.sleep(20)"]
+        with subprocess.Popen(cmd) as child, subprocess.Popen(cmd) as other:
+            try:
+                processes = argus_processes.Processes()
+                row = next(r for r in processes.rows() if r["pid"] == child.pid)
+                self.assertTrue(row["blocked"])
+                with self.assertRaises(HTTPException) as error:
+                    processes.stop(child.pid, row["name"], row["started"])
+                self.assertEqual(error.exception.status_code, 403)
+                processes.protected.remove(child.pid)
+                for name, started in [(row["name"], "0"), ("another.exe", row["started"])]:
+                    with self.assertRaises(HTTPException) as error:
+                        processes.stop(child.pid, name, started)
+                    self.assertEqual(error.exception.status_code, 409)
+                    self.assertIsNone(child.poll())
+                if next(r for r in processes.rows() if r["pid"] == child.pid)["blocked"]:
+                    self.skipTest("Тестовый Python запущен с повышенными правами или из папки Windows")
+                processes.stop(child.pid, row["name"], row["started"])
+                self.assertEqual(child.poll(), 1)
+                self.assertIsNone(other.poll())
+            finally:
+                child.kill()
+                other.kill()
 
 
 class Response(BytesIO):

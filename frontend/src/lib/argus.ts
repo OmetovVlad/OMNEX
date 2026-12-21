@@ -45,6 +45,16 @@ export type ArgusProgram = {
   name: string; processes?: number; cpuPercent?: number; memoryMiB?: number; gpuPercent?: number
   diskReadKiBps?: Num; diskWriteKiBps?: Num; networkKiBps?: Num
 }
+export type ArgusProcess = {
+  pid: number; name: string; started: string; memoryMiB: number; blocked: string | null
+}
+
+export const fetchArgusProcesses = (signal: AbortSignal) =>
+  api<ArgusProcess[]>('/api/argus/processes', { signal })
+
+export const stopArgusProcess = ({ pid, name, started }: ArgusProcess) =>
+  api<{ stopped: number }>('/api/argus/processes/stop', { method: 'POST', json: { pid, name, started, confirmed: true } })
+
 export type ArgusSnapshot =
   | { state: 'ok'; overview: ArgusOverview; top: { programs?: ArgusProgram[]; note?: string } }
   | { state: Exclude<ArgusState, 'ok'>; message: string }

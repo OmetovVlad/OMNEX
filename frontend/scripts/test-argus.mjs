@@ -20,6 +20,12 @@ let tick = 0
 const sorts = []
 const puts = []
 const installs = []
+const stops = []
+const processes = [
+  { pid: 5216, started: '134423466081894538', name: 'Code.exe', memoryMiB: 680, blocked: null },
+  { pid: 8124, started: '134423466081894539', name: 'Code.exe', memoryMiB: 320, blocked: null },
+  { pid: 7352, started: '134423466081894540', name: 'explorer.exe', memoryMiB: 70, blocked: 'Компонент Windows' },
+]
 
 function overview() {
   tick += 1
@@ -47,6 +53,14 @@ await page.route('https://telegram.org/**', (route) => route.abort())
 await page.route('**/api/**', async (route) => {
   const request = route.request()
   const url = new URL(request.url())
+  if (url.pathname === '/api/argus/processes') return route.fulfill({ json: processes })
+  if (url.pathname === '/api/argus/processes/stop') {
+    const body = request.postDataJSON()
+    stops.push(body)
+    if (body.pid !== 8124) return route.fulfill({ status: 409, json: { detail: 'Процесс сменился' } })
+    processes.splice(1, 1)
+    return route.fulfill({ json: { stopped: body.pid } })
+  }
   if (url.pathname === '/api/argus') {
     if (request.method() === 'PUT') {
       const body = request.postDataJSON()
@@ -151,6 +165,35 @@ try {
   await page.setViewportSize({ width: 820, height: 900 })
   await panel.getByText('Процессор').waitFor({ timeout: 5000 })
   if (shots) await page.screenshot({ path: `${shots}/5-light.png` })
+
+  // Два экземпляра одной программы. Отмена и завершение строго выбранного PID.
+  await page.setViewportSize({ width: 390, height: 800 })
+  await panel.getByRole('button', { name: 'Процессы Code.exe' }).click()
+  const list = page.getByRole('region', { name: 'Процессы Argus' })
+  const search = list.getByRole('textbox', { name: 'Имя или PID' })
+  await list.getByText('PID 5216', { exact: false }).waitFor()
+  assert.equal(await search.inputValue(), 'Code.exe')
+  assert.equal(await list.getByRole('listitem').count(), 2)
+  await list.getByRole('button', { name: /Завершить Code.exe, PID 5216/ }).click()
+  await list.getByRole('button', { name: 'Отмена' }).click()
+  assert.deepEqual(stops, [])
+  await list.getByRole('button', { name: /Завершить Code.exe, PID 8124/ }).click()
+  const dialog = list.getByRole('dialog', { name: /Code.exe .*8124/ })
+  await dialog.getByText(/Несохранённые данные/).waitFor()
+  if (shots) await page.screenshot({ path: `${shots}/6-confirm.png` })
+  await dialog.getByRole('button', { name: 'Завершить процесс' }).click()
+  await list.getByText(/PID 8124/).waitFor({ state: 'detached' })
+  assert.deepEqual(stops, [{ pid: 8124, name: 'Code.exe', started: '134423466081894539', confirmed: true }])
+  await list.getByRole('button', { name: 'Назад к нагрузке' }).click()
+  await panel.getByRole('button', { name: 'Процессы', exact: true }).click()
+  await list.getByText('Компонент Windows').waitFor()
+  assert.equal(await list.getByRole('button', { name: /Завершить/ }).count(), 1)
+  if (shots) await page.screenshot({ path: `${shots}/7-processes.png` })
+  await search.fill('5216')
+  assert.equal(await list.getByRole('listitem').count(), 1)
+  await list.getByRole('button', { name: /Завершить Code.exe, PID 5216/ }).click()
+  await list.getByRole('button', { name: 'Завершить процесс' }).click()
+  await list.getByRole('alert').filter({ hasText: 'Процесс сменился' }).waitFor()
 
   assert.deepEqual(errors, [])
   console.log('test-argus: ok')

@@ -46,8 +46,7 @@ export function ArgusCard() {
         {ARGUS_REPO} <ExternalLink size={12} className="shrink-0" />
       </a>
       <p className="text-[13px] text-muted">
-        Виджет: процессор, память, видеокарта, диски, сеть и самые нагруженные программы этого ПК. Данные даёт Argus —
-        открытый диспетчер задач для Windows; агенты получают к нему MCP только на чтение.
+        Следите за нагрузкой на процессор, память, видеокарту, диски и сеть. В панели можно найти и завершить отдельный процесс Windows.
       </p>
       <details className="w-full text-[13px]">
         <summary className="cursor-pointer text-muted hover:text-fg">Что получит интеграция</summary>
@@ -55,7 +54,7 @@ export function ArgusCard() {
           <li>Скачает Argus с GitHub, когда вы выберете способ: портативный в папку Omnex или установщик. Файл проверяется по SHA-256.</li>
           <li>Запускает Argus в трее этого ПК и читает его замеры через <code>argus.exe --mcp</code>.</li>
           <li>Подключает MCP-сервер <code>argus</code> к Claude и Codex: процессы, нагрузка, история, службы, автозагрузка. Только чтение; выключается в панели.</li>
-          <li>Не передаёт данные за пределы ПК, кроме ответов агентам.</li>
+          <li>Показывает в Omnex процессы текущего сеанса Windows. По вашему подтверждению Omnex принудительно завершает выбранный процесс. Несохранённые данные могут быть потеряны.</li>
         </ul>
       </details>
       <div className="mt-auto flex w-full flex-wrap items-center gap-1.5 pt-2">

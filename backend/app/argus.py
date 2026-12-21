@@ -24,9 +24,10 @@ from urllib.request import Request as UrlRequest, urlopen
 
 import psutil
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import addons, marketplace
+from .argus_processes import Processes
 
 router = APIRouter(prefix="/api/argus")
 REPO = "Ray-lea/Argus"
@@ -608,6 +609,43 @@ def snapshot(sort: Literal["cpu", "memory", "gpu", "disk", "network"] = "cpu") -
         result = {"state": exc.state, "message": exc.message}
     _cache[sort] = (time.monotonic(), result)
     return result
+
+
+def _process_access() -> Processes:
+    if reason := unsupported():
+        raise HTTPException(409, reason)
+    if not settings()["enabled"]:
+        raise HTTPException(403, "Виджет Argus выключен.")
+    app = find_app()
+    if not app:
+        raise HTTPException(409, "Argus не установлен.")
+    # Не использовать кеш снимков, если пользователь уже выключил доступ в Argus.
+    try:
+        ask(app["path"], "get_overview", {})
+    except Unavailable:
+        raise HTTPException(409, "Проверьте, что Argus запущен и доступ для ИИ включён.") from None
+    return Processes()
+
+
+@router.get("/processes")
+def processes() -> list[dict]:
+    return _process_access().rows()
+
+
+class StopProcessIn(BaseModel, extra="forbid", strict=True):
+    pid: int = Field(gt=4, le=0xFFFFFFFF)
+    name: str = Field(min_length=1, max_length=255)
+    started: str = Field(pattern=r"^[0-9]{1,20}$")
+    confirmed: bool
+
+
+@router.post("/processes/stop")
+def stop_process(body: StopProcessIn) -> dict:
+    if not body.confirmed:
+        raise HTTPException(400, "Подтвердите завершение процесса.")
+    _process_access().stop(body.pid, body.name, body.started)
+    _cache.clear()
+    return {"stopped": body.pid}
 
 
 def mcp_servers() -> list[dict]:
