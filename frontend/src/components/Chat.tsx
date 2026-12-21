@@ -1,4 +1,4 @@
-import { AlarmClock, ChevronDown, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
+import { AlarmClock, ChevronDown, Clock, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupChatItems } from '../lib/chat-items'
 import { cliEngine, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
@@ -10,6 +10,7 @@ import { Composer } from './Composer'
 import { ProjectAvatar } from './ProjectAvatar'
 import { ContextWarning } from './ContextWarning'
 import { ItemView } from './Items'
+import { ScheduledChecks } from './ScheduledChecks'
 import { Todos } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { AgentsStrip } from './Subagents'
@@ -320,7 +321,7 @@ export function Chat({ view }: { view: SessionView }) {
     setShowDown(false)
     setFrom(null)
   }, [view.sid])
-  const entries = useMemo(() => groupChatItems(view.items), [view.items])
+  const entries = useMemo(() => groupChatItems(view.items, view.engine), [view.items, view.engine])
   const tail = Math.max(0, entries.length - PAGE)
   const hidden = from === null ? tail : Math.min(from, tail)
   const visible = hidden ? entries.slice(hidden) : entries
@@ -458,13 +459,22 @@ export function Chat({ view }: { view: SessionView }) {
             )}
             {visible.map((item) => (
               <div key={`${view.sid}:${item.id}`}>
+                {(item.kind === 'text' || item.kind === 'user') && item.scheduled && (
+                  <div className={`mb-1 flex items-center gap-1.5 text-xs text-muted ${item.kind === 'user' ? 'justify-end' : ''}`}>
+                    <Clock size={13} aria-hidden="true" />
+                    {item.kind === 'user' ? 'Отправлено запланированной задачей' : 'Запланированная задача'}
+                    {item.kind === 'text' && item.timestamp && ` · ${when(item.timestamp / 1000)}`}
+                  </div>
+                )}
                 {item.kind === 'text' && item.engine && (
                   <div className="meta mb-1.5 flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{item.engine === 'api' ? item.model || 'API-провайдер' : `${item.engine === 'codex' ? 'Codex' : 'Claude'}${item.model ? ` · ${item.model}` : ''}`}</div>
                 )}
                 {item.kind === 'user' && item.engine && (
                   <div className="mb-1 text-right text-[11px] text-faint">Для {item.engine === 'codex' ? 'Codex' : item.engine === 'api' ? 'API-провайдера' : 'Claude'}{item.cancelled ? ' · отменено' : ''}</div>
                 )}
-                {item.kind === 'tools'
+                {item.kind === 'checks'
+                  ? <ScheduledChecks runs={item.runs} sid={view.sid} cwd={cwd} waiting={waiting} />
+                  : item.kind === 'tools'
                   ? <ToolGroup items={item.items} cwd={cwd} waiting={waiting} running={view.state.running} />
                   : <ItemView item={item} sid={view.sid} cwd={cwd} waiting={waiting} />}
               </div>

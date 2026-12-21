@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,8 @@ def _records(path: Path):
 
 
 def _time_ms(value) -> int | None:
+    if isinstance(value, int) and 0 < value < 10**11:
+        return value * 1000  # task_started.started_at — Unix-время в секундах
     if not isinstance(value, str):
         return None
     try:
@@ -40,11 +43,17 @@ def _user(content, *, skip_context: bool = False) -> dict | None:
     if not isinstance(content, list):
         return None
     texts, media, images = [], [], 0
-    for block in content:
+    for index, block in enumerate(content):
         if not isinstance(block, dict):
             continue
         kind, text = block.get("type"), block.get("text")
         if kind in ("text", "input_text") and isinstance(text, str) and text.strip():
+            # В сырой записи Codex обрамляет input_image двумя текстовыми блоками.
+            if skip_context and (text == "</image>" or (text.startswith("<image ") and text.endswith(">"))):
+                adjacent = index - 1 if text == "</image>" else index + 1
+                neighbor = content[adjacent] if 0 <= adjacent < len(content) else None
+                if isinstance(neighbor, dict) and neighbor.get("type") == "input_image":
+                    continue
             if not skip_context or not text.lstrip().startswith(
                 ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions")
             ):
@@ -60,6 +69,14 @@ def _user(content, *, skip_context: bool = False) -> dict | None:
     return {"kind": "user", "text": "\n\n".join(texts), "images": images, "media": media}
 
 
+def _assistant(content) -> dict | None:
+    if isinstance(content, list):
+        content = "".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+    if isinstance(content, str) and content.strip():
+        return {"kind": "text", "text": content}
+    return None
+
+
 def _message(record: dict) -> tuple[int, dict | None]:
     """Версии Codex сохраняют реплики в разных видах. Событие интерфейса приоритетнее сырых данных модели."""
     payload = record.get("payload")
@@ -68,8 +85,10 @@ def _message(record: dict) -> tuple[int, dict | None]:
     kind = payload.get("type")
     if record.get("type") == "event_msg":
         if kind == "item_completed" and isinstance(item := payload.get("item"), dict):
-            if item.get("type") == "UserMessage":
+            if item.get("type") in ("UserMessage", "userMessage"):
                 return 2, _user(item.get("content"))
+            if item.get("type") in ("AgentMessage", "agentMessage"):
+                return 2, _assistant(item.get("content") or item.get("text"))
             if item.get("type") == "SubAgentActivity":
                 return 2, None  # дерево субагентов подгружается отдельно
             try:
@@ -83,17 +102,48 @@ def _message(record: dict) -> tuple[int, dict | None]:
             if isinstance(images := payload.get("local_images"), list):
                 content.extend({"type": "local_image"} for _ in images)
             return 1, _user(content)
-        if kind == "agent_message" and isinstance(text := payload.get("message"), str) and text.strip():
-            return 1, {"kind": "text", "text": text}
+        if kind == "agent_message":
+            return 1, _assistant(payload.get("message"))
+        if kind == "task_complete":
+            return -1, _assistant(payload.get("last_agent_message"))
     elif record.get("type") == "response_item" and kind == "message":
         content = payload.get("content")
         if payload.get("role") == "user":
             return 0, _user(content, skip_context=True)
-        if payload.get("role") == "assistant" and isinstance(content, list):
-            text = "".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
-            if text.strip():
-                return 0, {"kind": "text", "text": text}
+        if payload.get("role") == "assistant":
+            return 0, _assistant(content)
     return 0, None
+
+
+def _turn_items(turn: list[tuple[int, str | None, dict]]):
+    # Когда есть общий id, это две версии одного ответа, даже если его текст
+    # изменился. Учитываем такие пары до сопоставления одинаковых фраз по порядку.
+    completed = {mid: item["text"].strip() for score, mid, item in turn if score == 2 and mid and item["kind"] == "text"}
+    counts = Counter()
+    raw_copies = set()
+    for score, mid, item in turn:
+        if score == 0 and mid in completed:
+            counts[0, ("text", completed[mid])] += 1
+            raw_copies.add(item["text"].strip())
+
+    # Остальные копии различаем по тексту и номеру повтора в каждом источнике.
+    best = {}
+    for score, mid, item in turn:
+        if item["kind"] not in ("user", "text"):
+            continue
+        if score == 0 and mid in completed:
+            continue
+        key = (item["kind"], item["text"].strip())
+        if score == -1 and key[1] in raw_copies:
+            continue  # last_agent_message может повторить уже заменённую сырую версию
+        counts[score, key] += 1
+        occurrence = (key, counts[score, key])
+        if occurrence not in best or score > best[occurrence][0]:
+            best[occurrence] = (score, item["id"])
+    selected = {iid for _, iid in best.values()}
+    for _, _, item in turn:
+        if item["kind"] not in ("user", "text") or item["id"] in selected:
+            yield item
 
 
 @dataclass(frozen=True)
@@ -112,16 +162,17 @@ class NativeCodexSession:
     def read(self) -> dict:
         items = []
         turn = []
+        turn_id = None
+        started = None
         remaining_media = MAX_MEDIA
 
         def finish_turn():
-            nonlocal remaining_media
-            # В одном ходе одна реплика может встречаться в сыром логе и событиях интерфейса.
-            rank = {kind: max((score for score, item in turn if item["kind"] == kind), default=0)
-                    for kind in ("user", "text")}
-            for score, item in turn:
-                if score < rank.get(item["kind"], 0):
-                    continue
+            nonlocal remaining_media, started, turn_id
+            for item in _turn_items(turn):
+                if turn_id:
+                    item["turnId"] = turn_id
+                if started and item["kind"] == "text":
+                    item["timestamp"] = started
                 if item["kind"] == "user":
                     media = []
                     for url in item["media"]:
@@ -131,19 +182,40 @@ class NativeCodexSession:
                     item["media"] = media
                 items.append(item)
             turn.clear()
+            started = turn_id = None
 
         try:
             for index, record in enumerate(_records(self.path)):
                 payload = record.get("payload")
-                if isinstance(payload, dict) and isinstance(thread := payload.get("thread_id"), str) and thread != self.id:
+                if not isinstance(payload, dict):
                     continue
-                if (record.get("type") == "event_msg" and isinstance(payload, dict)
-                        and payload.get("type") in ("task_complete", "turn_aborted")):
+                if isinstance(thread := payload.get("thread_id"), str) and thread != self.id:
+                    continue
+                event = payload.get("type") if record.get("type") == "event_msg" else None
+                tid = payload.get("turn_id")
+                if event == "task_started" or (turn_id and isinstance(tid, str) and tid != turn_id):
                     finish_turn()
-                    continue
+                if isinstance(tid, str):
+                    turn_id = tid
+                if event == "task_started":
+                    started = _time_ms(payload.get("started_at")) or _time_ms(record.get("timestamp"))
+                if event == "task_complete":
+                    started = started or _time_ms(payload.get("started_at"))
                 score, item = _message(record)
                 if item:
-                    turn.append((score, {**item, "id": f"native-{index}"}))
+                    mid = None
+                    if item["kind"] == "text":
+                        source = payload["item"] if event == "item_completed" else payload
+                        if isinstance(source.get("id"), str):
+                            mid = source["id"]
+                        at = payload.get("started_at_ms")
+                        if not isinstance(at, int) or not 0 < at < 10**14:
+                            at = _time_ms(record.get("timestamp"))
+                        if at:
+                            item["timestamp"] = at
+                    turn.append((score, mid, {**item, "id": f"native-{index}"}))
+                if event in ("task_complete", "turn_aborted"):
+                    finish_turn()
         except OSError:
             return {**self.summary(), "items": []}
         finish_turn()

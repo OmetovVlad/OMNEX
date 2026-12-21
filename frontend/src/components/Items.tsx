@@ -1,20 +1,52 @@
 import { AlertTriangle, ChevronRight, ImageIcon, Sparkles } from '../lib/icons'
-import { memo, useState } from 'react'
+import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitAttachments } from '../lib/files'
 import { skillParts } from '../lib/skill-mentions'
 import { duration, plural, tokens } from '../lib/format'
 import { FileChip } from './FileChip'
-import type { Item } from '../types'
+import type { ChatItem } from '../lib/chat-items'
 import { CopyButton, Markdown } from './Markdown'
 import { openGallery } from '../store'
 import { PermissionCard } from './PermissionCard'
 import { ToolCard } from './ToolCard'
 
-type Of<K extends Item['kind']> = Extract<Item, { kind: K }>
+type Of<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>
+
+function ScheduledPrompt({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const [clipped, setClipped] = useState(false)
+  const preview = useRef<HTMLDivElement>(null)
+  const id = useId()
+  useLayoutEffect(() => {
+    const el = preview.current
+    if (open || !el) return
+    const observer = new ResizeObserver(() => setClipped(el.scrollHeight > el.clientHeight + 1))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [open, children])
+  return (
+    <>
+      <div id={id} ref={preview} className={open ? '' : 'line-clamp-2'}>{children}</div>
+      {(open || clipped) && (
+        <button type="button" aria-controls={id} aria-expanded={open} onClick={() => setOpen(!open)}
+          className="mt-1 flex min-h-7 items-center gap-1 text-[13px] font-medium text-muted hover:text-fg">
+          {open ? 'Свернуть' : 'Показать ещё'}
+          <ChevronRight size={13} aria-hidden="true" className={open ? '-rotate-90' : 'rotate-90'} />
+        </button>
+      )}
+    </>
+  )
+}
 
 const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
   const media = item.media || []
   const { text, files } = splitAttachments(item.text)
+  const parts = skillParts(text, item.skillMentions || []).map((part, i) => part.skill
+    ? <span key={i} title={part.text} className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/20 bg-accent/10 px-2 py-px align-baseline text-[0.85em] font-medium leading-4 text-accent">
+        <Sparkles size={12} aria-hidden="true" className="shrink-0" />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{part.text.slice(1)}</span>
+      </span>
+    : part.text)
   return (
     <div className={`group flex flex-col items-end gap-1.5 ${item.pending ? 'opacity-60' : ''}`}>
       {media.length > 0 && (
@@ -34,12 +66,7 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
       {(text || media.length < item.images) && (
       <div className="max-w-[88%] rounded-2xl rounded-br-md bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed">
         {text && <div className="whitespace-pre-wrap break-words">
-          {skillParts(text, item.skillMentions || []).map((part, i) => part.skill
-            ? <span key={i} title={part.text} className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/20 bg-accent/10 px-2 py-px align-baseline text-[0.85em] font-medium leading-4 text-accent">
-                <Sparkles size={12} aria-hidden="true" className="shrink-0" />
-                <span className="min-w-0 [overflow-wrap:anywhere]">{part.text.slice(1)}</span>
-              </span>
-            : part.text)}
+          {item.scheduled ? <ScheduledPrompt>{parts}</ScheduledPrompt> : parts}
         </div>}
         {item.images > media.length && (
           <div className="mt-1 flex items-center gap-1 text-xs text-muted">
@@ -102,7 +129,7 @@ function Result({ item }: { item: Of<'result'> }) {
   )
 }
 
-export function ItemView({ item, sid, cwd, waiting }: { item: Item; sid: string; cwd: string | null; waiting: Set<string> }) {
+export function ItemView({ item, sid, cwd, waiting }: { item: ChatItem; sid: string; cwd: string | null; waiting: Set<string> }) {
   switch (item.kind) {
     case 'user':
       return <UserMsg item={item} />
