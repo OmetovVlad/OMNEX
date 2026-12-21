@@ -1,8 +1,9 @@
-import { Building2, GitBranch, Globe, ListTree, Monitor, Server, Terminal } from './icons'
+import { Building2, Gauge, GitBranch, Globe, ListTree, Monitor, Server, Terminal } from './icons'
 import { useMemo, type ReactNode } from 'react'
 import { AddonIcon } from '../components/AddonIcon'
 import { useStore } from '../store'
 import { addonTool, useAddons, type ServerAddon } from './addons'
+import { ARGUS_TOOL, useArgusWidget } from './argus'
 import { inTelegram } from './telegram'
 
 /** Встроенные инструменты правой панели в порядке по умолчанию. */
@@ -18,12 +19,17 @@ export const TOOLS = [
 
 export type RailTool = { id: string; label: string; icon: ReactNode; addon?: ServerAddon }
 
-/** Кнопки панели инструментов в порядке по умолчанию: встроенные, затем аддоны с панелью. */
+/** Виджет Argus — встроенная интеграция из маркетплейса; кнопка есть, только когда её включили. */
+export const ARGUS_RAIL = { id: ARGUS_TOOL, label: 'Argus', panel: 'Панель Argus', width: 'Ширина панели Argus' } as const
+
+/** Кнопки панели инструментов в порядке по умолчанию: встроенные, затем Argus и аддоны с панелью. */
 export function useRailTools(): RailTool[] {
   const terminal = useStore((s) => inTelegram ? s.meta?.terminal_telegram : s.meta?.terminal)
   const addons = useAddons((s) => s.list)
+  const argus = useArgusWidget()
   return useMemo(() => [
     ...TOOLS.filter((t) => terminal || t.id !== 'terminal').map(({ id, label, icon: Icon }) => ({ id, label, icon: <Icon size={19} strokeWidth={1.7} /> })),
+    ...(argus ? [{ id: ARGUS_RAIL.id, label: ARGUS_RAIL.label, icon: <Gauge size={19} strokeWidth={1.7} /> }] : []),
     ...addons.filter((a) => a.manifest.panel).map((a) => ({ id: addonTool(a.repo), label: a.manifest.panel!.title, icon: <AddonIcon addon={a} />, addon: a })),
-  ], [terminal, addons])
+  ], [terminal, addons, argus])
 }

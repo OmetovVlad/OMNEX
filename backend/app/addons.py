@@ -368,14 +368,41 @@ def mcp_servers() -> list[dict]:
     return out
 
 
+# Встроенные интеграции с локальным stdio MCP (например, Argus): функции → [{name, command, args}].
+local_providers: list = []
+
+
+def local_servers() -> list[dict]:
+    out, seen = [], set()
+    for provider in local_providers:
+        try:
+            servers = provider()
+        except Exception:  # noqa: BLE001 — сбой интеграции не должен мешать запуску агента
+            continue
+        for server in servers:
+            if server["name"] not in seen:
+                seen.add(server["name"])
+                out.append(server)
+    return out
+
+
 def claude_mcp() -> dict:
-    return {s["name"]: {"type": "http", "url": s["url"], "headers": s["headers"]} for s in mcp_servers()}
+    # Встроенные интеграции важнее аддонов с тем же именем сервера.
+    out = {s["name"]: {"type": "stdio", "command": s["command"], "args": s["args"]} for s in local_servers()}
+    for s in mcp_servers():
+        out.setdefault(s["name"], {"type": "http", "url": s["url"], "headers": s["headers"]})
+    return out
 
 
 def codex_mcp() -> tuple[list[str], dict[str, str]]:
     """Аргументы -c для Codex и переменные окружения с заголовками: ключи не попадают в командную строку."""
     args, env = [], {}
-    for i, server in enumerate(mcp_servers()):
+    local = local_servers()
+    for server in local:
+        prefix = f"mcp_servers.{server['name']}"
+        args += ["-c", f"{prefix}.command={json.dumps(server['command'])}", "-c", f"{prefix}.args={json.dumps(server['args'])}"]
+    taken = {server["name"] for server in local}
+    for i, server in enumerate(s for s in mcp_servers() if s["name"] not in taken):
         prefix = f"mcp_servers.{server['name']}"
         args += ["-c", f"{prefix}.url={json.dumps(server['url'])}"]
         if server["headers"]:

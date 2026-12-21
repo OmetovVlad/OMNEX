@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config
 from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets, ui_prefs
+from . import argus
 from .accounts import cli_binary
 from .codex import codex_models
 from .codex_app import codex_modes
@@ -47,6 +48,7 @@ mgr = Manager(cfg, ENV_PATH)
 hidden_projects = HiddenProjects(cfg.data_dir)
 ui_prefs.configure(cfg.data_dir, mgr.publish_all)
 addons.configure(cfg.data_dir)
+argus.configure(cfg.data_dir)
 theme_assets.configure(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
 browser = Browser(cfg)
@@ -132,6 +134,8 @@ async def lifespan(_: FastAPI):
     scenarios.start_loop()
     asyncio.create_task(refresh_models())
     update_checks = asyncio.create_task(updater.loop())
+    # Виджет Argus включён — поднять Argus в трее, если он ещё не запущен.
+    asyncio.create_task(asyncio.to_thread(argus.autostart))
     yield
     update_checks.cancel()
     for tasks in jobs.values():
@@ -179,6 +183,7 @@ def require_auth(request: Request) -> None:
 app.include_router(mcp.router, dependencies=[Depends(require_auth)])
 app.include_router(marketplace.router, dependencies=[Depends(require_auth)])
 app.include_router(addons.router, dependencies=[Depends(require_auth)])
+app.include_router(argus.router, dependencies=[Depends(require_auth)])
 app.include_router(ui_prefs.router, dependencies=[Depends(require_auth)])
 app.include_router(scenarios_api.router, dependencies=[Depends(require_auth)])
 # Без входа: только уже скачанные шрифты тем, см. theme_assets.py.
