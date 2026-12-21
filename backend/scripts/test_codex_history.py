@@ -16,6 +16,11 @@ def completed(kind, content):
     return event("event_msg", type="item_completed", item={"id": str(uuid.uuid4()), "type": kind, "content": content})
 
 
+def heartbeat(message, decision="DONT_NOTIFY"):
+    return (f"<heartbeat>\n<automation_id>check</automation_id>\n<decision>{decision}</decision>\n"
+            f"<message>{message}</message>\n</heartbeat>")
+
+
 class CodexHistoryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -61,6 +66,82 @@ class CodexHistoryTests(unittest.TestCase):
         self.assertEqual(chat["items"][2]["images"], 1)
         self.assertEqual(path.read_bytes(), before)
         self.assertFalse(store.path(sid).exists())
+
+    def test_scheduled_runs_keep_mixed_messages_once_and_in_order(self):
+        quiet = heartbeat("Всё работает")
+        notice = heartbeat("Нужна проверка", "NOTIFY")
+        sid, path = self.write_chat(self.project, [
+            event("event_msg", type="user_message", message="Следи за сайтом"),
+            event("event_msg", type="task_complete"),
+            event("event_msg", type="task_started", turn_id="first", started_at=1797872400),
+            completed("CommandExecution", []),
+            completed("AgentMessage", [{"type": "Text", "text": quiet}]),
+            event("response_item", type="message", role="assistant", content=[{"type": "output_text", "text": quiet}]),
+            event("event_msg", type="task_complete", last_agent_message=quiet),
+            event("event_msg", type="task_started", turn_id="next", started_at=1797873000),
+            event("event_msg", type="agent_message", message=quiet),
+            # В этой версии нет task_complete между ходами.
+            {"timestamp": "2026-12-21T17:20:00Z", **event("event_msg", type="task_started", turn_id="alert")},
+            event("response_item", type="message", role="user", content=[{"type": "input_text", "text": "Проверь сайт"}]),
+            completed("AgentMessage", [{"type": "Text", "text": "Проверяю"}]),
+            event("event_msg", type="agent_message", message="Проверяю"),
+            event("response_item", type="message", role="assistant", content=[{"type": "output_text", "text": notice}]),
+            event("event_msg", type="task_complete", last_agent_message=notice),
+        ])
+        before = path.read_bytes()
+        items = self.store().get(sid)["items"]
+        self.assertEqual([it.get("text", it["kind"]) for it in items],
+                         ["Следи за сайтом", "tool", quiet, quiet, "Проверь сайт", "Проверяю", notice])
+        self.assertEqual([it["timestamp"] for it in items if it["kind"] == "text"],
+                         [1797872400000, 1797873000000, 1797873600000, 1797873600000])
+        self.assertEqual(items[1]["turnId"], items[2]["turnId"])
+        self.assertNotEqual(items[2]["turnId"], items[3]["turnId"])
+        self.assertEqual(items[4]["turnId"], items[-1]["turnId"])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_scheduled_result_only_in_completion_and_legacy_timestamps(self):
+        quiet = heartbeat("Изменений нет")
+        sid, _ = self.write_chat(self.project, [
+            event("event_msg", type="user_message", message="Проверяй"),
+            event("event_msg", type="task_complete", started_at=1797872400, last_agent_message=quiet),
+            {"timestamp": "2026-12-21T17:10:00Z", **event("event_msg", type="agent_message", message=quiet)},
+            event("event_msg", type="task_complete", last_agent_message=quiet),
+            event("event_msg", type="item_completed", item={"type": "agentMessage", "id": "copy", "text": quiet},
+                  started_at_ms=1797873600000),
+            event("event_msg", type="task_complete", thread_id="another-thread", last_agent_message="чужой ответ"),
+        ])
+        items = self.store().get(sid)["items"]
+        self.assertEqual([(i["text"], i["timestamp"]) for i in items if i["kind"] == "text"],
+                         [(quiet, 1797872400000), (quiet, 1797873000000), (quiet, 1797873600000)])
+
+    def test_partial_ui_history_deduplicates_by_message_id_before_text(self):
+        sid, _ = self.write_chat(self.project, [
+            event("event_msg", type="user_message", message="Следи за сайтом"),
+            event("response_item", type="message", role="assistant", id="a", content="Проверяю"),
+            completed("CommandExecution", []),
+            event("response_item", type="message", role="assistant", id="b", content="Проверяю"),
+            event("event_msg", type="item_completed", item={"type": "agentMessage", "id": "b", "text": "Проверяю"}),
+            event("response_item", type="message", role="assistant", id="c", content="Сырой ответ"),
+            event("event_msg", type="item_completed", item={"type": "agentMessage", "id": "c", "text": "Итог"}),
+            event("event_msg", type="task_complete", last_agent_message="Сырой ответ"),
+        ])
+        items = self.store().get(sid)["items"]
+        self.assertEqual([it.get("text", it["kind"]) for it in items],
+                         ["Следи за сайтом", "Проверяю", "tool", "Проверяю", "Итог"])
+
+    def test_image_wrappers_do_not_duplicate_or_truncate_user_text(self):
+        text = "<image example> — это пример"
+        image = {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+        raw = event("response_item", type="message", role="user", content=[
+            {"type": "input_text", "text": text}, {"type": "input_text", "text": "<image name=[Image #1]>"},
+            image, {"type": "input_text", "text": "</image>"},
+        ])
+        sid, _ = self.write_chat(self.project, [
+            raw, completed("UserMessage", [{"type": "text", "text": text}, {"type": "local_image"}]),
+            event("event_msg", type="task_complete"), raw,
+        ])
+        items = self.store().get(sid)["items"]
+        self.assertEqual([(it["text"], it["images"]) for it in items], [(text, 1), (text, 1)])
 
     def test_only_allowed_chat_projects_are_listed(self):
         prompt = [event("event_msg", type="user_message", message="Вопрос")]
