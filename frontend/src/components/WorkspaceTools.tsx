@@ -13,8 +13,10 @@ import { ResizeHandle } from './ResizeHandle'
 import { ServicesPanel } from './ServicesPanel'
 import { AgentsPanel } from './Subagents'
 import { AddonPanel } from './AddonPanel'
+import { ArgusPanel } from './ArgusPanel'
 import { addonTool, useAddons } from '../lib/addons'
-import { TOOLS, useRailTools } from '../lib/rail-tools'
+import { ARGUS_RAIL, TOOLS, useRailTools } from '../lib/rail-tools'
+import { useArgusWidget } from '../lib/argus'
 import { useAppearance, visibleItems } from '../lib/appearance'
 import { resizeEdge, useShellLayout } from '../lib/theme-layout'
 
@@ -47,7 +49,8 @@ export function WorkspaceTools() {
   const horizontal = places?.panel === 'top' || places?.panel === 'bottom'
   const maxHeight = Math.max(200, available.height - 240)
   const panelHeight = clampSize(sizes.panelHeight, { min: 200, max: maxHeight })
-  const availableTools = terminal ? TOOLS : TOOLS.filter((t) => t.id !== 'terminal')
+  const argus = useArgusWidget()
+  const availableTools = [...(terminal ? TOOLS : TOOLS.filter((t) => t.id !== 'terminal')), ...(argus ? [ARGUS_RAIL] : [])]
   // Аддоны с панелью встают в ту же колонку, что и встроенные инструменты.
   const addons = useAddons((s) => s.list).filter((a) => a.manifest.panel)
   const addon = addons.find((a) => addonTool(a.repo) === active)
@@ -73,6 +76,7 @@ export function WorkspaceTools() {
         : active === 'terminal' ? <Suspense fallback={<div className="p-3 text-sm text-muted">Загрузка терминала…</div>}><TerminalPanel onClose={close} /></Suspense>
         : active === 'office' ? <Office compact onClose={close} />
         : active === 'agents' ? <AgentsPanel onClose={close} />
+        : active === 'argus' ? <ArgusPanel onClose={close} />
         : <FileExplorer openRequest={fileRequest} onClose={close} />}
     </aside>}
     <nav ref={rail} aria-label="Инструменты" className="app-tool-rail" data-place={places?.rail}>

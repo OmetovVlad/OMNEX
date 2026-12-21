@@ -15,7 +15,7 @@ import type { ScenarioRoute } from './scenarios/types'
 
 type Conn = 'connecting' | 'online' | 'offline'
 export type Toast = { text: string; action?: { label: string; run: () => void } }
-export type WorkspaceTool = 'browser' | 'files' | 'git' | 'services' | 'office' | 'agents' | 'terminal' | `addon:${string}`
+export type WorkspaceTool = 'browser' | 'files' | 'git' | 'services' | 'office' | 'agents' | 'terminal' | 'argus' | `addon:${string}`
 
 type Store = {
   auth: 'unknown' | 'in' | 'out'

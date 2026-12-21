@@ -7,6 +7,8 @@ import { getThemeId, refreshTheme, setThemeId, subscribeTheme, systemTheme, them
 import { closeWindow } from '../lib/windows'
 import { toast, toggleTool, useStore } from '../store'
 import { AddonIcon } from './AddonIcon'
+import { ArgusCard, BuiltinAddons } from './ArgusCard'
+import { useArgus } from '../lib/argus'
 import { AddonPermissions } from './AddonSettings'
 import { MarketplaceGuide } from './MarketplaceGuide'
 import { ThemePreview } from './ThemePreview'
@@ -291,7 +293,8 @@ export function Marketplace() {
   const installed = useMarketplace((state) => state.installed)
   const serverAddons = useAddons((state) => state.list)
   const serverSelected = selected?.local ? serverAddons.find((a) => a.repo.toLowerCase() === selected.repo.toLowerCase()) : undefined
-  const installedCount = installed.length + serverAddons.length
+  const argusEnabled = useArgus((state) => !!state.status?.supported && !!state.status.enabled)
+  const installedCount = installed.length + serverAddons.length + (argusEnabled ? 1 : 0)
   const current = selected ? installed.find((entry) => entry.repo.toLowerCase() === selected.repo.toLowerCase()) : undefined
   const back = () => setSelected(null)
   const showTab = (next: Tab) => {
@@ -321,6 +324,7 @@ export function Marketplace() {
       ) : <RemoteDetails key={`${selected.kind}:${selected.repo}`} selection={selected} installed={current} onRemoved={back} />
         : tab === 'installed' ? installedCount ? (
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3">
+            {argusEnabled && <ArgusCard />}
             {installed.filter((entry) => entry.manifest.type === 'theme').map((entry) => <PackageCard key={entry.repo} repo={entry.repo} description=""
               kind="theme" onOpen={() => setSelected({ repo: entry.repo, kind: 'theme', local: true })} />)}
             {serverAddons.map((entry) => <PackageCard key={entry.repo} repo={entry.repo} description=""
@@ -330,7 +334,10 @@ export function Marketplace() {
           </div>
         ) : <p className="rounded-xl border border-dashed border-line p-6 text-sm text-muted">Пока нет установленных тем и аддонов.</p>
         : tab === 'guide' ? <MarketplaceGuide initialKind={guideKind} />
-        : <Catalog key={`${tab}:${page}`} kind={tab} page={page} setPage={setPage} onOpen={(repo) => setSelected({ repo, kind: tab })} onPublish={() => showTab('guide')} />}
+        : <>
+          {tab === 'addon' && page === 1 && <BuiltinAddons />}
+          <Catalog key={`${tab}:${page}`} kind={tab} page={page} setPage={setPage} onOpen={(repo) => setSelected({ repo, kind: tab })} onPublish={() => showTab('guide')} />
+        </>}
     </WindowBody>
   </Window>
 }

@@ -16,6 +16,7 @@ import { AddonSettings } from './components/AddonSettings'
 import { Appearance } from './components/Appearance'
 import { contentWidthCss, PERCENT, setWidthPercent, useAppearance } from './lib/appearance'
 import { loadAddons } from './lib/addons'
+import { loadArgus } from './lib/argus'
 import { Sidebar } from './components/Sidebar'
 import { UpdateDialog } from './components/UpdateDialog'
 import { baseName, foldPath, timeAgo } from './lib/format'
@@ -131,7 +132,7 @@ export default function App() {
     checkAuth()
   }, [])
 
-  useEffect(() => { if (auth === 'in') void loadAddons() }, [auth])
+  useEffect(() => { if (auth === 'in') { void loadAddons(); void loadArgus() } }, [auth])
 
   // системная кнопка «Назад» в Telegram закрывает открытую панель
   useEffect(() => {
