@@ -41,7 +41,7 @@ function ScheduledPrompt({ children }: { children: ReactNode }) {
 const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
   const media = item.media || []
   const { text, files } = splitAttachments(item.text)
-  const parts = skillParts(text, item.skillMentions || []).map((part, i) => part.skill
+  const parts = skillParts(text, item.skillMentions || [], item.engine === 'api' ? '/' : '$').map((part, i) => part.skill
     ? <span key={i} title={part.text} className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/20 bg-accent/10 px-2 py-px align-baseline text-[0.85em] font-medium leading-4 text-accent">
         <Sparkles size={12} aria-hidden="true" className="shrink-0" />
         <span className="min-w-0 [overflow-wrap:anywhere]">{part.text.slice(1)}</span>

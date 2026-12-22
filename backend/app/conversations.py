@@ -9,6 +9,8 @@ import re
 import time
 import uuid
 
+from .skills import API_MENTION
+
 log = logging.getLogger(__name__)
 ENGINES = ("claude", "codex", "api")
 
@@ -281,6 +283,7 @@ class Conversation:
 
     def send(self, text, images, files, engine, *, skill_mentions=None):
         child = self.ensure_agent(engine)
+        api_mentions = list(dict.fromkeys(API_MENTION.findall(text))) if engine == "api" else []
         media = [f"data:{i['media_type']};base64,{i['data']}" for i in images]
         if files:
             text += ("\n\n" if text else "") + "📎 Вложения (файлы на ПК):\n" + "\n".join(
@@ -288,12 +291,12 @@ class Conversation:
         index = len(self.items)
         item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text,
                 "images": len(images), "media": media, "engine": engine}
-        if engine == "codex" and skill_mentions:
+        if engine in ("codex", "api") and skill_mentions:
             item["skillMentions"] = skill_mentions
         self.add(item)
         if self.data["title"] == "Новый чат":
             self.data["title"] = text[:100] or "Вложения"
-        self.queue.put_nowait((child, engine, text, images, index))
+        self.queue.put_nowait((child, engine, text, images, index, api_mentions))
         self.busy = True
         self.save()
         self.emit({"op": "state", **self.state()})
@@ -336,7 +339,7 @@ class Conversation:
     async def run(self):
         try:
             while not self.queue.empty():
-                child, engine, text, images, index = self.queue.get_nowait()
+                child, engine, text, images, index, api_mentions = self.queue.get_nowait()
                 self.active_sid, self.started, self.stopped = child, time.time(), False
                 self.turn_id = uuid.uuid4().hex
                 self.failed = False
@@ -364,7 +367,8 @@ class Conversation:
                             seen.add(encoded)
                 self.done = asyncio.get_running_loop().create_future()
                 try:
-                    await self.mgr.send(child, prompt, self.data["cwd"], attached, _native=True)
+                    await self.mgr.send(child, prompt, self.data["cwd"], attached, _native=True,
+                                        skill_mentions=api_mentions or None)
                     await self.done
                     if not self.stopped and not self.failed and not compact:
                         # Output cursor and seen user IDs are separate: queued requests can precede outputs.
@@ -397,7 +401,7 @@ class Conversation:
     async def stop(self):
         self.stopped = True
         while not self.queue.empty():
-            _, engine, _, _, index = self.queue.get_nowait()
+            _, engine, _, _, index, _ = self.queue.get_nowait()
             self.items[index]["cancelled"] = True
             self.emit({"op": "patch", "id": self.items[index]["id"], "set": {"cancelled": True}})
         if self.active_sid:

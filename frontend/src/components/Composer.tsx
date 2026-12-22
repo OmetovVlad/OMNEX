@@ -158,11 +158,12 @@ export function Composer({ view }: { view: SessionView }) {
   const [cmdIndex, setCmdIndex] = useState(0)
   const running = view.state.running
 
-  // Codex ищет $-скилл у курсора. Команды Claude по-прежнему начинаются с «/».
+  // Codex использует $, API-провайдеры — /. У Claude остаётся нативное меню команд.
   const codex = currentEngine === 'codex'
   const prefix = codex ? '$' : '/'
-  const skill = useMemo(() => codex && caret !== null ? skillQueryAt(text, caret) : null, [codex, text, caret])
-  const slash = codex ? null : /^\/(\S*)$/.exec(text)
+  const localSkills = codex || isApi
+  const skill = useMemo(() => localSkills && caret !== null ? skillQueryAt(text, caret, prefix) : null, [localSkills, text, caret, prefix])
+  const slash = localSkills ? null : /^\/(\S*)$/.exec(text)
   // «@» в начале — список агентов (субагенты Claude / роли Codex) в том же меню
   const at = isApi ? null : /^@(\S*)$/.exec(text)
   const atMenu = !skill && !slash && !!at
@@ -181,7 +182,7 @@ export function Composer({ view }: { view: SessionView }) {
       }).catch(() => { if (!cancelled) setCommands([]) })
     }
     return () => { cancelled = true }
-  }, [commandQueryOpen, view.sid, view.engine])
+  }, [commandQueryOpen, view.sid, view.engine, view.cwd])
   const matches = useMemo(() => {
     if (slashQuery === null || !commands) return []
     const list = (atMenu ? agentCmds : commands).filter((c) => c.name.toLowerCase().includes(slashQuery) || c.aliases.some((a) => a.toLowerCase().startsWith(slashQuery)))
@@ -203,7 +204,7 @@ export function Composer({ view }: { view: SessionView }) {
     const el = ref.current
     if (skill && el) {
       const after = text.slice(skill.end)
-      const replacement = `$${c.name}${after ? '' : ' '}`
+      const replacement = `${prefix}${c.name}${after ? '' : ' '}`
       el.focus()
       el.setRangeText(replacement, skill.start, skill.end, 'end')
       const nextCaret = el.selectionEnd + (/^[ \t]/.test(after) ? 1 : 0)
@@ -217,7 +218,7 @@ export function Composer({ view }: { view: SessionView }) {
     setText(atMenu ? agentMention(codex ? 'codex' : 'claude', c.name) : `${prefix}${c.name} `)
     el?.focus()
   }
-  const draftParts = useMemo(() => skillParts(text, codex ? skillNames : []), [text, codex, skillNames])
+  const draftParts = useMemo(() => skillParts(text, localSkills ? skillNames : [], prefix), [text, localSkills, skillNames, prefix])
   const hasSkill = draftParts.some((part) => part.skill)
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0

@@ -750,7 +750,7 @@ export function sendMessage(sid: string, text: string, images: Attachment[] = []
   const shown = files.length
     ? (text ? text + '\n\n' : '') + ATTACH_MARK + '\n' + files.map((f) => `- ${f.name} — ${f.path} (${fileSize(f.size)})`).join('\n')
     : text
-  patchView(sid, (v) => ({ items: [...v.items, { kind: 'user', id: `pending:${Date.now()}`, text: shown, images: images.length, media: images.map((i) => i.url), pending: true, ...mentions }] }))
+  patchView(sid, (v) => ({ items: [...v.items, { kind: 'user', id: `pending:${Date.now()}`, engine: v.engine, text: shown, images: images.length, media: images.map((i) => i.url), pending: true, ...mentions }] }))
   if (!tg && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission()
   return true
 }
