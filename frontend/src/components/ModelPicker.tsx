@@ -1,4 +1,4 @@
-import { Brain, Check, ChevronDown } from '../lib/icons'
+import { Brain, Check, ChevronDown, EyeOff } from '../lib/icons'
 import { useRef, useState } from 'react'
 import { setPrefs, useSessionAccountId, useStore } from '../store'
 import { Dropdown } from './Dropdown'
@@ -90,13 +90,15 @@ export function ModelPicker({ view }: { view: SessionView }) {
   const [open, setOpen] = useState(false)
   const [more, setMore] = useState(false)
   const [query, setQuery] = useState('')
+  const [showOnlyManual, setShowOnlyManual] = useState(false)
   const btn = useRef<HTMLButtonElement>(null)
   // У провайдера «По умолчанию» нет: без выбора берётся первая модель списка.
   const apiCurrent = isApi ? models.find((m) => m.value === view.prefs.model) || models.find((m) => m.value === view.state.model) || models[0] : undefined
   const value = isApi ? apiCurrent?.value || 'default' : view.prefs.model || 'default'
   const q = query.trim().toLowerCase()
   // основные — алиасы (opus, sonnet…), прошлые версии — полные идентификаторы claude-…
-  const main = isApi ? models.filter((m) => !q || `${m.displayName} ${m.value}`.toLowerCase().includes(q)) : models.filter((m) => !m.value.startsWith('claude-'))
+  const apiOnly = isApi ? (showOnlyManual ? models.filter((m) => m.manual) : models) : models
+  const main = isApi ? apiOnly.filter((m) => !q || `${m.displayName} ${m.value}`.toLowerCase().includes(q)) : models.filter((m) => !m.value.startsWith('claude-'))
   const legacy = isApi ? [] : models.filter((m) => m.value.startsWith('claude-'))
   const row = (m: ModelInfo) => (
     <button
@@ -138,6 +140,15 @@ export function ModelPicker({ view }: { view: SessionView }) {
               </div>
             )}
             {isApi && !models.length && <div className="px-3 pb-2.5 text-xs text-faint">У провайдера нет моделей. Обновите список в разделе «API-провайдеры».</div>}
+            {isApi && models.length > 0 && (
+              <div className="px-3 pb-1">
+                <button type="button" onClick={() => setShowOnlyManual(!showOnlyManual)}
+                  className={`flex items-center gap-1.5 rounded-full border px-2 py-1 text-xs ${showOnlyManual ? 'bg-surface2 text-fg border-accent' : 'border-line text-muted hover:bg-surface2 hover:text-fg'}`}>
+                  <EyeOff size={12} className={showOnlyManual ? 'text-accent' : 'text-muted'} />
+                  <span>{showOnlyManual ? 'Все модели' : 'Только вручную'}</span>
+                </button>
+              </div>
+            )}
             <div className={`pb-1 ${isApi ? 'max-h-[50vh] overflow-y-auto overscroll-contain' : ''}`}>
               {main.map(row)}
               {isApi && q && !main.length && <div className="px-3 py-2 text-xs text-faint">Ничего не найдено</div>}

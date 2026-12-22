@@ -1,4 +1,4 @@
-import { Check, Pencil, Plus, RotateCw, Trash2 } from '../lib/icons'
+import { Check, EyeOff, Pencil, Plus, RotateCw, Trash2 } from '../lib/icons'
 import { useMemo, useState, type FormEvent } from 'react'
 import { api } from '../api'
 import { applyAccounts, setDefaultAccount, toast, useStore } from '../store'
@@ -39,6 +39,7 @@ export function Providers({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [modelId, setModelId] = useState('')
+  const [showOnlyManual, setShowOnlyManual] = useState(false)
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key)
@@ -192,21 +193,29 @@ export function Providers({ onClose }: { onClose: () => void }) {
                               <p className="text-xs text-faint">Укажите точный ID из документации провайдера. Доступность проверится при первом запросе к модели.</p>
                             </form>
                             {models.length > 0 && (
-                              <div className="max-h-48 overflow-y-auto rounded-xl border border-line bg-surface px-3 py-2 text-xs">
-                                {models.map((m) => (
-                                  <div key={m.value} className="flex min-h-7 items-center gap-2">
-                                    <div className="min-w-0 flex-1" title={m.value}>
-                                      <div className="truncate">{m.displayName}</div>
-                                      {m.displayName !== m.value && <div className="meta truncate">{m.value}</div>}
+                              <div className="space-y-2">
+                                <button type="button" onClick={() => setShowOnlyManual(!showOnlyManual)}
+                                  className={`flex items-center gap-2 rounded-full border px-2 py-1 text-xs ${showOnlyManual ? 'bg-surface2 text-fg border-accent' : 'border-line text-muted hover:bg-surface2 hover:text-fg'}`}>
+                                  <EyeOff size={12} className={showOnlyManual ? 'text-accent' : 'text-muted'} />
+                                  <span>{showOnlyManual ? 'Все модели' : 'Только вручную'}</span>
+                                </button>
+                                <div className="max-h-48 overflow-y-auto rounded-xl border border-line bg-surface px-3 py-2 text-xs">
+                                  {(showOnlyManual ? models.filter((m) => m.manual) : models).map((m) => (
+                                    <div key={m.value} className="flex min-h-7 items-center gap-2">
+                                      <div className="min-w-0 flex-1" title={m.value}>
+                                        <div className="truncate">{m.displayName}</div>
+                                        {m.displayName !== m.value && <div className="meta truncate">{m.value}</div>}
+                                      </div>
+                                      {m.manual && <>
+                                        <span className="text-faint">Вручную</span>
+                                        <button type="button" className={dangerIcon} disabled={!!busy}
+                                          aria-label={`Убрать вручную добавленную модель ${m.value}`}
+                                          onClick={() => { void setManualModel(a, m.value, false) }}><Trash2 size={13} /></button>
+                                      </>}
                                     </div>
-                                    {m.manual && <>
-                                      <span className="text-faint">Вручную</span>
-                                      <button type="button" className={dangerIcon} disabled={!!busy}
-                                        aria-label={`Убрать вручную добавленную модель ${m.value}`}
-                                        onClick={() => { void setManualModel(a, m.value, false) }}><Trash2 size={13} /></button>
-                                    </>}
-                                  </div>
-                                ))}
+                                  ))}
+                                  {showOnlyManual && !models.some((m) => m.manual) && <div className="text-faint">Нет моделей, добавленных вручную</div>}
+                                </div>
                               </div>
                             )}
                           </div>
