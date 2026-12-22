@@ -90,7 +90,7 @@ export type Job = {
 export type Project = { path: string; name: string; root: boolean }
 /** Проект, убранный из левой панели: path null — группа «Без папки», at — момент удаления (мс). */
 export type HiddenProject = { path: string | null; at: number }
-export type ModelInfo = { value: string; displayName: string; description?: string; resolvedModel?: string; supportedEffortLevels?: string[]; vision?: boolean | null; context?: number | null }
+export type ModelInfo = { value: string; displayName: string; description?: string; resolvedModel?: string; supportedEffortLevels?: string[]; vision?: boolean | null; context?: number | null; manual?: boolean }
 export type Meta = { models: ModelInfo[]; codex_models?: ModelInfo[]; codex_modes?: string[]; efforts: string[]; modes: string[]; default_model: string | null; default_mode: string; roots: string[]; supports_delegation?: boolean; host?: string; terminal?: boolean; terminal_telegram?: boolean }
 
 export type SessionView = {

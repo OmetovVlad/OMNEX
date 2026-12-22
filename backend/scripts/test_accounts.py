@@ -20,6 +20,7 @@ from app import accounts as acc
 from app.accounts import Account, Accounts, remove_managed_directory, system_account
 from app.codex import SubscriptionLimits
 from app.config import Config
+from app.providers import ApiWorker, model_list
 from app.runner import Manager
 
 
@@ -88,6 +89,52 @@ class MigrationTests(Sandbox):
         store = Accounts(self.data, None)
         self.assertEqual(store.items, {})
         self.assertEqual(store.for_engine("codex").id, "x_system")
+
+
+class ApiModelTests(Sandbox):
+    def test_manual_model_survives_refresh_and_can_be_selected(self):
+        model_id = "~vendor/model:free"
+        store = Accounts(self.data)
+        with patch("app.providers.fetch_models", return_value=[{"value": "catalog-model"}]) as fetch:
+            account = asyncio.run(store.create_api("Provider", "https://provider.test/v1", "test-token"))
+            store.set_api_model(account.id, f" {model_id} ", True)
+            store.set_api_model(account.id, model_id, True)
+            self.assertEqual(fetch.call_count, 1)
+
+            restored = Accounts(self.data)
+            asyncio.run(restored.refresh_api(account.id))
+            models = next(a["models"] for a in restored.public()["accounts"] if a["id"] == account.id)
+            self.assertEqual([m["value"] for m in models], ["catalog-model", model_id])
+            self.assertTrue(models[1]["manual"])
+
+            worker = ApiWorker.__new__(ApiWorker)
+            worker.sid = "chat"
+            worker.mgr = SimpleNamespace(prefs=SimpleNamespace(get=lambda _: {"model": model_id}))
+            self.assertEqual(worker._model(restored.require(account.id))[0], model_id)
+
+            fetch.return_value = [{"value": model_id, "displayName": "Catalog name", "vision": True}]
+            asyncio.run(restored.refresh_api(account.id))
+            self.assertEqual(model_list(restored.require(account.id)),
+                             [{"value": model_id, "displayName": "Catalog name", "vision": True, "manual": True}])
+            restored.set_api_model(account.id, model_id, False)
+            self.assertEqual(model_list(restored.require(account.id)), fetch.return_value)
+
+            fetch.return_value = [{"value": "catalog-model"}]
+            restored.set_api_model(account.id, model_id, True)
+            restored.set_api_model(account.id, model_id, False)
+            asyncio.run(restored.refresh_api(account.id))
+            self.assertEqual([m["value"] for m in model_list(Accounts(self.data).require(account.id))], ["catalog-model"])
+
+    def test_manual_model_rejects_invalid_ids_and_non_api_accounts(self):
+        store = Accounts(self.data)
+        with patch("app.providers.fetch_models", return_value=[{"value": "catalog-model"}]):
+            account = asyncio.run(store.create_api("Provider", "https://provider.test/v1", "test-token"))
+        for model_id in ("", "two words", "a\x00b", "default", "x" * 257):
+            with self.subTest(model_id=model_id), self.assertRaises(ValueError):
+                store.set_api_model(account.id, model_id, True)
+        store.items["c_test"] = Account("c_test", "claude", "Claude", "system")
+        with self.assertRaises(ValueError):
+            store.set_api_model("c_test", "vendor/model", True)
 
 
 class EnvTests(Sandbox):

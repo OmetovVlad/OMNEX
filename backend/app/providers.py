@@ -145,12 +145,14 @@ def fetch_models(base_url: str, token: str) -> list[dict]:
 
 def model_list(account) -> list[dict]:
     """Модели аккаунта в едином виде (старые записи хранились как id/name)."""
-    out = []
-    for m in account.models or ():
-        value = m.get("value") or m.get("id")
+    models = {}
+    for model in account.models or ():
+        value = model.get("value") or model.get("id")
         if value:
-            out.append({**m, "value": value, "displayName": m.get("displayName") or m.get("name") or value})
-    return out
+            models[value] = {**model, "value": value, "displayName": model.get("displayName") or model.get("name") or value}
+    for value in account.manual_model_ids:
+        models.setdefault(value, {"value": value, "displayName": value})["manual"] = True
+    return list(models.values())
 
 
 def protocol_for(model: str) -> str:

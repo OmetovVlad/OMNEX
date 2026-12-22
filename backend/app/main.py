@@ -504,7 +504,7 @@ class ApiAccountCreate(AccountName):
 @app.post("/api/accounts/api", dependencies=[Depends(require_auth)])
 async def accounts_create_api(body: ApiAccountCreate) -> dict:
     try:
-        await asyncio.to_thread(mgr.accounts.create_api, body.name, body.base_url, body.token)
+        await mgr.accounts.create_api(body.name, body.base_url, body.token)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     mgr.accounts_changed()
@@ -515,9 +515,26 @@ async def accounts_create_api(body: ApiAccountCreate) -> dict:
 async def accounts_refresh_api(account_id: str) -> dict:
     """Перечитать список моделей API-провайдера."""
     try:
-        await asyncio.to_thread(mgr.accounts.refresh_api, account_id)
+        await mgr.accounts.refresh_api(account_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    mgr.accounts_changed()
+    return mgr.accounts.public()
+
+
+class ApiModelSelection(BaseModel):
+    model_id: str
+    enabled: bool
+
+
+@app.put("/api/accounts/{account_id}/models/manual", dependencies=[Depends(require_auth)])
+async def accounts_set_manual_model(account_id: str, body: ApiModelSelection) -> dict:
+    try:
+        mgr.accounts.set_api_model(account_id, body.model_id, body.enabled)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except OSError:
+        raise HTTPException(500, "Не удалось сохранить модель") from None
     mgr.accounts_changed()
     return mgr.accounts.public()
 
