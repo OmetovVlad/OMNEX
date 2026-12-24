@@ -45,7 +45,7 @@ backend/data/
   `delegation-worktrees` как папок проекта. `config.path_allowed` += `data/chats`;
   `sessinfo.is_internal_workspace` не считает `data/chats` внутренней. `Manager.projects`;
   WS `projects_changed`. DoD: `scripts/test_projects.py`.
-- [ ] **2. Миграция (1 д).** `backend/app/projects_migrate.py`, однократно при старте без
+- [x] **2. Миграция (1 д).** `backend/app/projects_migrate.py`, однократно при старте без
   `projects.json`: папки из чатов/codex/api → проекты; `projectId` всем чатам; `hidden-projects.json`
   → `hidden/hiddenAt` (запись `{path: null}` игнорируется); `data/workspaces/<sid>` простых чатов
   → `data/chats/<sid>` с обновлением `cwd` и переносом транскриптов Claude

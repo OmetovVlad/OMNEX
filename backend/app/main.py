@@ -34,6 +34,7 @@ from .browser import Browser, BrowserError
 from .chat_files import IMAGE_TYPES, AUDIO_TYPES, VIDEO_TYPES
 from .delegation import Call as DelegationCall, Team as DelegationTeam
 from .hidden_projects import HiddenProjects
+from .projects_migrate import log_summary, migrate as migrate_projects, needs_migration
 from .webapp_tasks import RETRY_REASONS, RETRY_SCOPES, WebAppTasks
 from .runner import Conn, Manager
 from .scenarios import api as scenarios_api
@@ -44,6 +45,12 @@ from .updater import UpdateError, Updater, build_id
 log = logging.getLogger(__name__)
 
 cfg = load_config()
+# Однократный переход: папки чатов → проекты, простые чаты → data/chats. Ничего не удаляет.
+if needs_migration(cfg):
+    try:
+        log_summary(migrate_projects(cfg))
+    except Exception:
+        log.exception("Не удалось перенести данные к проектам — работаем на старых данных")
 mgr = Manager(cfg, ENV_PATH)
 hidden_projects = HiddenProjects(cfg.data_dir)
 ui_prefs.configure(cfg.data_dir, mgr.publish_all)

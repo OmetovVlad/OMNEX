@@ -22,7 +22,7 @@ MAX_PATH = 4096
 MAX_FOLDERS = 32
 # Служебные каталоги OMNEX: их нельзя назначать папками проекта — там история, вложения и
 # рабочие каталоги чатов, а не код пользователя.
-INTERNAL_DIRS = ("workspaces", "chats", "uploads", "delegation-worktrees")
+INTERNAL_DIRS = ("workspaces", "chats", "imported-workspaces", "uploads", "delegation-worktrees")
 
 
 def _clean_name(name) -> str:
