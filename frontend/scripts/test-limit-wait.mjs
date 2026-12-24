@@ -57,7 +57,7 @@ try {
     await bar.waitFor()
     assert.match(await bar.innerText(), /Лимит Claude · Основной исчерпан\. Агент продолжит сам/)
     assert.equal(await bar.getByRole('button', { name: /Продолжить сейчас/ }).count(), 0, 'на исчерпанном профиле продолжать нечем')
-    if (!mobile) assert.equal(await page.getByLabel('Ждёт сброса лимита').count(), 1)
+    if (!mobile) await page.getByLabel('Ждёт сброса лимита').waitFor()
 
     // Другой аккаунт Claude, затем другой агент: можно продолжить сразу.
     accounts = { ...accounts, claude: 'c2' }

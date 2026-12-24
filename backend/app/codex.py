@@ -25,6 +25,7 @@ from . import addons, codex_history
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from .accounts import Account, NO_WINDOW, SYSTEM_DIR, cli_binary, kill_process, read_json, save_json
+from .projects import extra_folders
 
 if TYPE_CHECKING:
     from .runner import Manager
@@ -36,11 +37,13 @@ CODEX_MODES = ("plan", "acceptEdits", "bypassPermissions")
 
 
 def capabilities(cwd: str, context: int | None = None, context_window: int | None = None,
-                 account: Account | None = None) -> dict:
+                 account: Account | None = None, skill_cwds: list[str] | None = None) -> dict:
     from .skills import list_skills
 
+    # Проектные скиллы ищем во всех папках проекта; пустой список — только личные (простой чат).
+    folders = skill_cwds if skill_cwds is not None else [cwd]
     selected = {}
-    for skill in list_skills(cwd, "codex"):
+    for skill in list_skills(folders, "codex"):
         if skill["name"] not in selected or not skill.get("readOnly"):
             selected[skill["name"]] = skill
     commands = [{"name": s["name"], "description": s["description"], "argumentHint": "",
@@ -73,7 +76,7 @@ def capabilities(cwd: str, context: int | None = None, context_window: int | Non
     supports_agents = not (isinstance(agents_cfg, dict) and agents_cfg.get("enabled") is False)
     if account is not None and account.kind == "managed":
         agent_defs.link_codex_homes([account.home])  # папка agents аккаунта — ссылка на ~/.codex/agents
-    agents = agent_defs.session_roles(cwd) if supports_agents else []
+    agents = agent_defs.session_roles(folders) if supports_agents else []
     return {"commands": commands, "agents": agents, "mcp": mcp,
             "context": {"categories": categories, "total": context, "max": context_window,
                         "percentage": round(context / context_window * 100) if context is not None and context_window else None},
@@ -529,6 +532,10 @@ class CodexWorker:
             args += ["--sandbox", "read-only"]
         elif prefs["mode"] in ("default", "acceptEdits"):
             args += ["--sandbox", "workspace-write"]
+            # остальные папки проекта доступны на запись наравне с рабочей
+            get_folders = getattr(self.mgr, "session_folders", None)
+            for folder in extra_folders(get_folders(self.sid) if get_folders else (), self.cwd):
+                args += ["--add-dir", folder]
         else:
             # в exec-режиме Codex не может спросить разрешение — даём полный доступ, как «Без вопросов»
             args += ["--dangerously-bypass-approvals-and-sandbox"]

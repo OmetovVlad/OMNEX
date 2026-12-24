@@ -60,18 +60,25 @@ type Names = { title: (sid: string) => string; project: (sid: string) => string;
 function useNames(): Names {
   const sessions = useStore((s) => s.sessions)
   const accounts = useStore((s) => s.accounts)
+  const projects = useStore((s) => s.projects)
   return useMemo(() => {
     const bySid = new Map<string, SessionInfo>(sessions.map((s) => [s.id, s]))
     const byAccount = new Map<string, AccountInfo>(accounts.map((a) => [a.id, a]))
+    const byProject = new Map(projects.map((p) => [p.id, p]))
     return {
       title: (sid) => DEMO_TITLES[sid] || (bySid.get(sid)?.job ? `⏰ ${bySid.get(sid)!.job!.name}` : bySid.get(sid)?.title) || 'Новый чат',
-      project: (sid) => DEMO_PROJECTS[sid] || folderLabel(sessionFolder(bySid.get(sid)) || null),
+      project: (sid) => {
+        if (DEMO_PROJECTS[sid]) return DEMO_PROJECTS[sid]
+        const session = bySid.get(sid)
+        const project = session?.projectId ? byProject.get(session.projectId) : undefined
+        return project ? project.name : folderLabel(sessionFolder(session) || null)
+      },
       account: (id) => {
         const account = id ? byAccount.get(id) : undefined
         return account ? accountLabel(account) : DEMO_ACCOUNTS[id || ''] || 'аккаунт по умолчанию'
       },
     }
-  }, [sessions, accounts])
+  }, [sessions, accounts, projects])
 }
 
 // ---------- сущности на карте ----------

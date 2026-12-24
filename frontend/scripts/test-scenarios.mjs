@@ -48,7 +48,7 @@ const runs = [
 ]
 const diff = { base: 'abcdef12', head: '12345678', files: [{ path: 'src/a.tsx', added: 2, removed: 1 }], patch: 'diff --git a/src/a.tsx b/src/a.tsx\nindex 1..2 100644\n--- a/src/a.tsx\n+++ b/src/a.tsx\n@@ -1,3 +1,4 @@\n const a = 1\n-const b = 2\n+const b = 3\n+const c = 4\n', truncated: false }
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile })
@@ -63,7 +63,8 @@ try {
       const p = url.pathname
       if (p === '/api/auth/me') return route.fulfill({ json: { authenticated: true, totp: false } })
       if (p === '/api/meta') return route.fulfill({ json: { models: [{ value: 'sonnet', displayName: 'Sonnet' }, { value: 'opus', displayName: 'Opus' }], efforts: [], modes: [], default_model: null, default_mode: 'default', roots: [] } })
-      if (p === '/api/projects') return route.fulfill({ json: [{ path: 'D:/Projects/soundlink-github', name: 'soundlink-github', root: false }] })
+      if (p === '/api/projects') return route.fulfill({ json: [{ id: 'p1', name: 'soundlink-github', folders: [{ path: 'D:/Projects/soundlink-github', primary: true }], hidden: false, hiddenAt: null, createdAt: 1, updatedAt: 1 }] })
+      if (p === '/api/projects/known-folders') return route.fulfill({ json: [{ path: 'D:/Projects/soundlink-github', name: 'soundlink-github', root: false }] })
       if (p === '/api/sessions') return route.fulfill({ json: [] })
       if (p === '/api/jobs') return route.fulfill({ json: { engine: url.searchParams.get('engine'), tasks: [] } })
       if (p === '/api/scenarios' && req.method() === 'GET') return route.fulfill({ json: { scenarios: [scenario], templates: [{ id: 'soundlink-linear', name: 'SoundLink', description: 'Задача из Linear до test' }], runs, waiting: 1 } })

@@ -75,17 +75,19 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
   const cwd = useStore((s) => s.views[sid]?.cwd || s.drafts[sid]?.cwd || null)
   const busy = useStore((s) => !!(s.views[sid]?.state.running || s.views[sid]?.state.compacting))
   const supportsDelegation = useStore((s) => s.meta?.supports_delegation)
-  const engine = cliEngine(useStore((s) => s.views[sid]?.engine || s.sessions.find((x) => x.id === sid)?.engine || s.engine))
-  const agent = engine === 'codex' ? 'Codex' : 'Claude'
-  const prefix = engine === 'codex' ? '$' : '/'
+  const sessionEngine = useStore((s) => s.views[sid]?.engine || s.sessions.find((x) => x.id === sid)?.engine || s.engine)
+  const isApi = sessionEngine === 'api'
+  const engine = cliEngine(sessionEngine)
+  const agent = isApi ? 'API-провайдера' : engine === 'codex' ? 'Codex' : 'Claude'
+  const prefix = !isApi && engine === 'codex' ? '$' : '/'
   const [mine, setMine] = useState<Skill[]>([])
   const [editing, setEditing] = useState<Skill | null | 'new'>(null)
   const loadMine = () => api<Skill[]>(`/api/skills?engine=${engine}&cwd=${encodeURIComponent(cwd || '')}`).then(setMine).catch(() => {})
-  useEffect(() => { loadMine() }, [cwd, engine])
+  useEffect(() => { if (!isApi) loadMine() }, [cwd, engine, isApi])
   const [myAgents, setMyAgents] = useState<AgentDef[]>([])
   const [editingAgent, setEditingAgent] = useState<AgentDef | null | 'new'>(null)
   const loadAgents = () => listAgentDefs(engine, cwd).then(setMyAgents).catch(() => {})
-  useEffect(() => { loadAgents() }, [cwd, engine])
+  useEffect(() => { if (!isApi) loadAgents() }, [cwd, engine, isApi])
   const assign = (name: string) => {
     onInsert(agentMention(engine, name))
     onClose()
@@ -124,7 +126,7 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
       size={{ w: 680, h: 640 }} min={{ w: 420, h: 320 }} onClose={onClose}
       actions={<button title="Обновить" aria-label="Обновить" onClick={() => load(true)} className="window-btn"><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /></button>}>
         <div className="flex gap-1 overflow-x-auto border-b border-line/60 px-2 py-1.5">
-          {tabs.map(([id, Icon, label, n]) => (
+          {tabs.filter(([id]) => !isApi || id === 'skills' || id === 'context').map(([id, Icon, label, n]) => (
             <button
               key={id}
               onClick={() => setTab(id)}
@@ -144,7 +146,7 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
           )}
           {error && <div className="px-3 py-10 text-center text-sm text-bad">{error}</div>}
 
-          {tab === 'skills' && (
+          {tab === 'skills' && !isApi && (
             <div className="mb-2 rounded-xl border border-line/70 p-2">
               <div className="flex items-center gap-2 px-1 pb-1">
                 <span className="flex-1 text-xs font-medium text-faint">Мои скиллы</span>
@@ -193,7 +195,7 @@ export function CapsPanel({ sid, onClose, onInsert }: { sid: string; onClose: ()
                 <Search size={14} className="text-faint" />
                 <input className="w-full bg-transparent text-sm outline-none placeholder:text-faint" placeholder="Поиск скилла или команды" value={q} onChange={(e) => setQ(e.target.value)} />
               </div>
-              {cmds.custom.length > 0 && <div className="px-3 pt-1 pb-1 text-xs font-medium text-faint">Скиллы и плагины</div>}
+              {cmds.custom.length > 0 && <div className="px-3 pt-1 pb-1 text-xs font-medium text-faint">{isApi ? 'Локальные скиллы' : 'Скиллы и плагины'}</div>}
               {cmds.custom.map((c) => <CommandRow key={c.name} c={c} prefix={prefix} onPick={pick} />)}
               {cmds.builtin.length > 0 && <div className="px-3 pt-3 pb-1 text-xs font-medium text-faint">Встроенные команды</div>}
               {cmds.builtin.map((c) => <CommandRow key={c.name} c={c} onPick={pick} />)}

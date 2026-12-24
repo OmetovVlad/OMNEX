@@ -1,13 +1,13 @@
-import { AlarmClock, ChevronDown, Clock, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
+import { AlarmClock, ChevronDown, Clock, FolderOpen, FolderPlus, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChatContext } from '../lib/chat-context'
 import { groupChatItems } from '../lib/chat-items'
 import { selectedText } from '../lib/selection'
-import { cliEngine, ENGINE_NAME, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { ENGINE_NAME, folderLabel, primaryFolder, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
 import { when } from '../lib/format'
-import { deleteSession, newSession, openJobs, renameSession, select, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
-import type { Item, Job, SessionView } from '../types'
-import { Dropdown, MenuItem } from './Dropdown'
+import { deleteSession, newSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
+import type { Item, Job, Project, SessionInfo, SessionView } from '../types'
+import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
 import { Composer } from './Composer'
 import { ProjectAvatar } from './ProjectAvatar'
 import { ContextWarning } from './ContextWarning'
@@ -39,6 +39,11 @@ function innerScrollsUp(root: HTMLElement, target: EventTarget | null) {
 }
 
 const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
+
+/** Ключ вкладки чата: проект целиком или папка чата вне проекта. */
+function tabKey(session: Pick<SessionInfo, 'projectId' | 'folder' | 'cwd'>) {
+  return session.projectId ? `project:${session.projectId}` : projectKey(sessionFolder(session))
+}
 
 function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
   const [now, setNow] = useState(Date.now())
@@ -180,14 +185,14 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
   const running = useStore((s) => s.running)
   const unread = useStore((s) => s.unread)
   const chatFilter = useStore((s) => s.chatFilter)
-  const engine = cliEngine(view.engine)
+  const engine = view.engine || 'claude'
   const account = useStore((s) => s.defaultAccount[engine])
   const bar = useRef<HTMLDivElement>(null)
-  const key = projectKey(cwd)
+  const key = view.projectId ? `project:${view.projectId}` : projectKey(cwd)
   const tabs = useMemo(() => {
     const removed = removedChecker(hiddenProjects) // чаты проекта, убранного из списка, — кроме открытого
     return visibleSessions(sessions, chatFilter, engine, account, view.sid)
-      .filter((x) => projectKey(sessionFolder(x)) === key && (x.id === view.sid || !removed(x)))
+      .filter((x) => tabKey(x) === key && (x.id === view.sid || !removed(x)))
   }, [sessions, hiddenProjects, key, engine, view.sid, chatFilter, account])
 
   // При вводе текста или отправке вкладка может переместиться без изменения их количества.
@@ -196,7 +201,7 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
     bar.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }, [view.sid, tabs.length, activeIndex])
 
-  const create = () => newSession(cwd, view.engine).catch((e) => toast(e.message))
+  const create = () => newSession(cwd, view.engine, [], view.projectId ?? null).catch((e) => toast(e.message))
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
       <button onClick={create} title={cwd ? 'Новый чат в этом проекте' : 'Новый чат без папки'} className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
@@ -264,16 +269,77 @@ function JobTabs({ view, job }: { view: SessionView; job: Job }) {
   )
 }
 
-function Empty({ cwd }: { cwd: string | null }) {
+function Empty({ view, cwd }: { view: SessionView; cwd: string | null }) {
+  const projects = useStore((s) => s.projects)
+  const [menu, setMenu] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const existingBtn = useRef<HTMLButtonElement>(null)
+  // Простой чат: без папки и без проекта. У него в центре — выбор, куда его привязать.
+  const plain = !cwd && !view.projectId
+  const project = view.projectId ? projects.find((item) => item.id === view.projectId) : null
+  const visible = projects.filter((item) => !item.hidden && item.folders.length > 0)
+  const title = plain ? 'Обычный чат' : project ? `Чат в проекте «${project.name}»` : 'Чат в папке'
+  const subtitle = plain ? 'Без проекта и папки. Опишите задачу ниже.' : 'Опишите задачу ниже.'
+  const bind = async (item: Project) => {
+    const folder = primaryFolder(item)
+    if (!folder || busy) return
+    setBusy(true)
+    try {
+      await setSessionFolder(view.sid, folder, item.id)
+      setMenu(false)
+    } catch (e: any) {
+      toast(e?.message || 'Не удалось привязать проект')
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 pb-16 text-center">
       <div className="text-3xl leading-none text-accent">✻</div>
-      <h2 className="hero-title mt-5 !text-[clamp(26px,3vw,34px)]">Чем займёмся?<br /><span className="dim">Опишите задачу ниже.</span></h2>
+      <h2 className="hero-title mt-5 !text-[clamp(26px,3vw,34px)]">{title}<br /><span className="dim">{subtitle}</span></h2>
       {cwd && (
         <div className="mt-4 flex max-w-full items-center gap-2 rounded-full border border-line bg-surface py-1 pr-3 pl-1.5 font-mono text-xs text-muted">
           <ProjectAvatar name={folderLabel(cwd)} size={18} />
           <span className="truncate">{cwd}</span>
         </div>
+      )}
+      {plain && (
+        <div aria-label="Куда привязать сессию" className="mt-8 grid w-full max-w-[460px] gap-2 sm:grid-cols-2">
+          <button ref={existingBtn} type="button" aria-label="Сессия в существующем проекте" aria-haspopup="menu" aria-expanded={menu} disabled={busy}
+            onClick={() => setMenu(!menu)}
+            className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-3 text-left hover:border-faint disabled:opacity-50">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface2 text-accent"><FolderOpen size={18} /></span>
+            <span className="min-w-0">
+              <span className="block text-[13px] font-medium">Сессия в существующем проекте</span>
+              <span className="meta block">Выбрать проект из списка</span>
+            </span>
+          </button>
+          <button type="button" aria-label="Сессия в новом проекте" disabled={busy}
+            onClick={() => openProjectDialog(null, view.sid)}
+            className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-3 text-left hover:border-faint disabled:opacity-50">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface2 text-accent"><FolderPlus size={18} /></span>
+            <span className="min-w-0">
+              <span className="block text-[13px] font-medium">Сессия в новом проекте</span>
+              <span className="meta block">Создать проект и чат в нём</span>
+            </span>
+          </button>
+        </div>
+      )}
+      {plain && menu && (
+        <Dropdown anchor={existingBtn} onClose={() => setMenu(false)} side="top" width={320} title="Сессия в существующем проекте">
+          <div className="px-1 py-1">
+            {visible.map((item) => (
+              <MenuItem key={item.id} disabled={busy || !primaryFolder(item)}
+                icon={<ProjectAvatar name={item.name} size={18} />}
+                label={item.name} hint={item.folders.map((folder) => folder.path).join(' · ')}
+                onClick={() => void bind(item)} />
+            ))}
+            {visible.length === 0 && <div className="px-3 py-3 text-sm text-faint">Проектов пока нет</div>}
+            <MenuDivider />
+            <MenuItem icon={<Plus size={16} className="text-muted" />} label="Новый проект…"
+              onClick={() => { setMenu(false); openProjectDialog(null, view.sid) }} />
+          </div>
+        </Dropdown>
       )}
     </div>
   )
@@ -452,7 +518,7 @@ export function Chat({ view }: { view: SessionView }) {
         {!view.loaded ? (
           <div className="flex h-full items-center justify-center text-sm text-faint">Загрузка…</div>
         ) : view.items.length === 0 ? (
-          <Empty cwd={folder} />
+          <Empty view={view} cwd={folder} />
         ) : (
           <div ref={content} className="mx-auto layout-content space-y-4 px-4 pt-6 pb-8 md:px-6">
             {hidden > 0 && (

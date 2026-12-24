@@ -28,6 +28,7 @@ from .accounts import Account, NO_WINDOW, cli_binary, kill_process, read_json, s
 from .agents import clip
 from .codex import _tool_item, mcp_cli_args
 from .config import norm_path
+from .projects import extra_folders
 from .delegation_files_mcp import READ as WORKSPACE_READ, WRITE as WORKSPACE_WRITE
 from .delegation_worktree import Worktree
 from .history import result_text
@@ -84,7 +85,8 @@ class Delegation:
         self.interrupted: set[str] = set()
         self.closed = False
 
-    def _project(self, cwd: str) -> str:
+    def _cwd(self, cwd: str) -> str:
+        """Проверенная рабочая папка чата (абсолютный нормированный путь)."""
         if not Path(cwd).is_absolute():
             raise ValueError("Выберите доступную папку проекта")
         path = norm_path(cwd)
@@ -92,8 +94,26 @@ class Delegation:
             raise ValueError("Выберите доступную папку проекта")
         return path
 
+    def _project(self, cwd: str) -> str:
+        """Ключ команды исполнителей: проект целиком, а для папки вне проекта — сама папка."""
+        path = self._cwd(cwd)
+        projects = getattr(self.mgr, "projects", None)
+        project = projects.find_by_folder(path) if projects is not None else None
+        return f"project:{project['id']}" if project else path
+
+    def _folders(self, cwd: str) -> list[str]:
+        """Все папки проекта чата (пусто для папки вне проекта)."""
+        projects = getattr(self.mgr, "projects", None)
+        project = projects.find_by_folder(self._cwd(cwd)) if projects is not None else None
+        return [folder["path"] for folder in project["folders"]] if project else []
+
     def team(self, cwd: str) -> Team:
-        return Team(workers=self.teams.get(self._project(cwd), []))
+        key = self._project(cwd)
+        workers = self.teams.get(key)
+        if workers is None and key != norm_path(cwd):
+            # команда, сохранённая до появления проектов, лежала под ключом папки
+            workers = self.teams.get(norm_path(cwd))
+        return Team(workers=workers or [])
 
     def save(self, cwd: str, team: Team) -> Team:
         path = self._project(cwd)
@@ -108,6 +128,11 @@ class Delegation:
         teams = {**self.teams, path: team.model_dump()["workers"]}
         if not team.workers:
             teams.pop(path, None)
+        # старые копии под ключами папок проекта больше не нужны
+        for folder in [cwd, *self._folders(cwd)]:
+            key = norm_path(folder)
+            if key != path:
+                teams.pop(key, None)
         save_json(self.path, teams)
         self.teams = teams
         return team
@@ -161,7 +186,7 @@ class Delegation:
             raise ValueError("Для правок нужен исполнитель с доступом к worktree и ход с разрешением на редактирование")
         account = self.mgr.accounts.require(profile.account)
         self.mgr.accounts.require_ready(account.id, account.engine)
-        run = Run(body.sid, f"delegation-{uuid.uuid4().hex}", profile, account, self._project(parent.cwd), task, edit=body.edit)
+        run = Run(body.sid, f"delegation-{uuid.uuid4().hex}", profile, account, self._cwd(parent.cwd), task, edit=body.edit)
         title = (body.title or "").strip() or task.splitlines()[0][:120]
         self.mgr.agents.upsert(run.sid, run.id, source="delegation", engine=account.engine,
                                name=profile.name, account_name=account.name, model=profile.model, prompt=task,
@@ -316,11 +341,14 @@ class Delegation:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": "Правки разрешены внутри рабочей копии без метаданных Git"}}
 
+        # остальные папки проекта доступны на чтение и в режиме правки (правки ограничены run.cwd)
+        add_dirs = extra_folders(self._folders(run.cwd), run.cwd)
         options = sdk.ClaudeAgentOptions(
             cwd=run.cwd, cli_path=cli_binary("claude", self.mgr.cfg.cli_path), model=run.profile.model,
             env=run.account.sdk_env(), tools=tools, allowed_tools=tools,
             permission_mode="dontAsk", strict_mcp_config=True, setting_sources=[], max_turns=12,
             extra_args={"restricted": None, "no-session-persistence": None},
+            **({"add_dirs": add_dirs} if add_dirs else {}),
             hooks={"PreToolUse": [sdk.HookMatcher(matcher="Edit|Write", hooks=[constrain_edit], on_failure="block")]} if run.edit else None,
         )
         summary = ""

@@ -17,10 +17,20 @@ USER_DIR = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sk
 RESERVED = {"synced"}
 CODEX_USER_DIR = Path.home() / ".agents" / "skills"
 CODEX_LEGACY_DIR = Path.home() / ".codex" / "skills"
+API_MENTION = re.compile(r"(?<!\S)/([\w-]+)(?=$|[\s,!?;:]|\.(?![\w./]))")
 
 
 def _project_dir(cwd: str, engine: str) -> Path:
     return Path(cwd) / (".agents" if engine == "codex" else ".claude") / "skills"
+
+
+def _cwds(cwd: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Папки, в которых ищем проектные скиллы: одна папка или все папки проекта."""
+    if not cwd:
+        return []
+    if isinstance(cwd, (list, tuple, set)):
+        return [str(c) for c in cwd if c]
+    return [str(cwd)]
 
 
 def _dir(scope: str, cwd: str | None, engine: str = "claude") -> Path:
@@ -60,9 +70,15 @@ def _render(name: str, description: str, body: str, extra: dict[str, str] | None
     return "\n".join(lines)
 
 
-def list_skills(cwd: str | None, engine: str = "claude") -> list[dict]:
-    out = []
-    scopes = [("user", _dir("user", None, engine))] + ([("project", _project_dir(cwd, engine))] if cwd else [])
+def _skill_files(cwd: str | list[str] | tuple[str, ...] | None, engine: str):
+    scopes = [("user", _dir("user", None, engine))]
+    seen: set[str] = set()
+    for folder in _cwds(cwd):
+        key = os.path.normcase(os.path.realpath(folder))
+        if key in seen:
+            continue
+        seen.add(key)
+        scopes.append(("project", _project_dir(folder, engine)))
     if engine == "codex" and CODEX_LEGACY_DIR != CODEX_USER_DIR:
         scopes.append(("user", CODEX_LEGACY_DIR))
     for scope, root in scopes:
@@ -70,18 +86,47 @@ def list_skills(cwd: str | None, engine: str = "claude") -> list[dict]:
             continue
         for d in sorted(root.iterdir(), key=lambda p: p.name.lower()):
             f = d / "SKILL.md"
-            if d.name in RESERVED or not f.is_file():
+            if d.name not in RESERVED and f.is_file():
+                yield scope, root, f
+
+
+def list_skills(cwd: str | list[str] | tuple[str, ...] | None, engine: str = "claude") -> list[dict]:
+    out = []
+    for scope, root, f in _skill_files(cwd, engine):
+        try:
+            parsed = _parse(f.read_text("utf-8"))
+        except (OSError, UnicodeError):
+            continue
+        meta = parsed["meta"]
+        out.append({"scope": scope, "name": f.parent.name, "description": meta.get("description", ""),
+                    "body": parsed["body"], "path": str(f), "readOnly": engine == "codex" and root == CODEX_LEGACY_DIR,
+                    "extra": {k: v for k, v in meta.items() if k not in ("name", "description")},
+                    "files": sorted(p.name for p in f.parent.iterdir() if p.name != "SKILL.md")})
+    return out
+
+
+def api_skills(cwd: str | list[str] | tuple[str, ...] | None, names: list[str] | None = None) -> dict[str, dict]:
+    """Resolve local skills by catalog name, with project skills first and Codex first within a scope."""
+    projects = [Path(folder).resolve() for folder in _cwds(cwd)]
+    requested = set(names) if names is not None else None
+    selected = {}
+    for engine in ("codex", "claude"):
+        for scope, _, file in _skill_files(cwd, engine):
+            name = file.parent.name
+            if not re.fullmatch(r"[\w-]+", name) or (requested is not None and name not in requested):
+                continue
+            if name in selected and (scope == "user" or selected[name]["scope"] == "project"):
                 continue
             try:
-                parsed = _parse(f.read_text("utf-8"))
-            except OSError:
+                target = file.resolve(strict=True)
+                if target.name != "SKILL.md" or (scope == "project" and not any(target.is_relative_to(p) for p in projects)):
+                    continue
+                parsed = _parse(target.read_text("utf-8"))
+            except (OSError, UnicodeError, RuntimeError):
                 continue
-            meta = parsed["meta"]
-            out.append({"scope": scope, "name": d.name, "description": meta.get("description", ""),
-                        "body": parsed["body"], "path": str(f), "readOnly": engine == "codex" and root == CODEX_LEGACY_DIR,
-                        "extra": {k: v for k, v in meta.items() if k not in ("name", "description")},
-                        "files": sorted(p.name for p in d.iterdir() if p.name != "SKILL.md")})
-    return out
+            selected[name] = {"engine": engine, "scope": scope, "path": str(file),
+                              "description": parsed["meta"].get("description", ""), "body": parsed["body"]}
+    return selected
 
 
 def list_all(project_dirs: list[str], engine: str = "claude") -> dict:

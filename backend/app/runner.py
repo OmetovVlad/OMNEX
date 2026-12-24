@@ -21,11 +21,12 @@ from typing import Any
 
 import claude_agent_sdk as sdk
 
-from . import addons, sessinfo
-from .config import PERMISSION_MODES, Config
+from . import addons, agent_defs, sessinfo, skills
+from .config import PERMISSION_MODES, Config, norm_path
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
 from .conversations import Conversations
+from .projects import Projects, extra_folders
 from .activity import Activity
 from .agents import TERMINAL, Registry
 from .claude_agents import LIVE, ClaudeAgents, Loader as ClaudeAgentsLoader
@@ -181,6 +182,28 @@ async def _collect_caps(client: sdk.ClaudeSDKClient) -> dict:
                     "total": ctx.get("totalTokens"), "max": ctx.get("maxTokens"), "percentage": ctx.get("percentage")},
         "output_style": info.get("output_style"),
     }
+
+
+def _merge_project_caps(caps: dict, folders: list[str]) -> dict:
+    """Добавляет в возможности Claude скиллы и агентов остальных папок проекта (CLI видит только cwd)."""
+    if not folders:
+        return caps
+    commands = caps.setdefault("commands", [])
+    have = {c.get("name") for c in commands}
+    for skill in skills.list_skills(folders, "claude"):
+        if skill["scope"] != "project" or skill["name"] in have:
+            continue
+        commands.append({"name": skill["name"], "description": skill["description"],
+                         "argumentHint": "", "builtin": False, "aliases": []})
+        have.add(skill["name"])
+    agents = caps.setdefault("agents", [])
+    have_agents = {a.get("name") for a in agents}
+    for agent in agent_defs.list_defs(folders, "claude"):
+        if agent.get("scope") != "project" or agent.get("error") or agent["name"] in have_agents:
+            continue
+        agents.append({"name": agent["name"], "description": agent.get("description") or ""})
+        have_agents.add(agent["name"])
+    return caps
 
 
 _B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -379,6 +402,8 @@ class Worker:
         # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
         mcp_servers = {**addons.claude_mcp(), **mcp_servers}
         override = getattr(self.mgr, "session_overrides", {}).get(self.sid) or {}
+        get_folders = getattr(self.mgr, "session_folders", None)
+        folders = get_folders(self.sid) if get_folders else (self.cwd,)
         options = sdk.ClaudeAgentOptions(
             cwd=self.cwd,
             cli_path=cli_binary("claude", cfg.cli_path),
@@ -391,7 +416,8 @@ class Worker:
             include_partial_messages=True,
             # тексты и размышления субагентов — для их живой ленты (по умолчанию только вызовы инструментов)
             forward_subagent_text=True,
-            add_dirs=[str(cfg.data_dir / "uploads")],  # загруженные файлы читаются без запросов разрешения
+            # остальные папки проекта и загруженные файлы читаются без запросов разрешения
+            add_dirs=extra_folders(folders, self.cwd, str(cfg.data_dir / "uploads")),
             # Python в консоли Windows печатает в cp1251, а Claude Code читает вывод как UTF-8 —
             # кириллица превращалась в «������». Принудительно UTF-8 для всех команд сессии.
             env={**self.account.sdk_env(), **override.get("env", {})},
@@ -726,6 +752,8 @@ class Manager:
         self.limits_by: dict[str, dict] = data
         self.conns: set[Conn] = set()
         self.subs: dict[str, set[Conn]] = {}
+        # Проекты с папками должны быть загружены до чатов: чаты ссылаются на projectId.
+        self.projects = Projects(cfg, on_change=lambda items: self.publish_all({"type": "projects_changed", "items": items}))
         self.conversations = Conversations(self)
         self.activity = Activity(self)
         self.agents = Registry(self, cfg.data_dir / "agents")
@@ -733,6 +761,78 @@ class Manager:
         self.delegation = Delegation(self)
         self.chat_files = ChatFiles(cfg)
         self.limit_waits = LimitWaits(self)
+
+    # --- папки чата и проекта ---
+    def folders_for(self, cwd: str | None, project_id: str | None) -> tuple[str, ...]:
+        """Папки проекта для чата (папка чата первой) или только его рабочая папка."""
+        projects = getattr(self, "projects", None)
+        folders = projects.folders_of(project_id) if projects is not None and project_id else []
+        if not folders:
+            return (cwd,) if cwd else ()
+        key = norm_path(cwd) if cwd else None
+        first = [folder for folder in folders if key and norm_path(folder) == key]
+        return tuple(first + [folder for folder in folders if not (key and norm_path(folder) == key)])
+
+    @staticmethod
+    def _chat_of(sid: str, conversations):
+        return conversations.owners.get(sid) or conversations.chats.get(sid)
+
+    def _stored(self, sid: str) -> dict | None:
+        for store in (self.codex, self.api):
+            try:
+                data = store.get(sid)
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                return data
+        return None
+
+    def _simple_workspace(self, cwd: str | None) -> bool:
+        """Рабочая папка простого чата (data/chats/<sid> или старый data/workspaces/<sid>)."""
+        if not cwd:
+            return False
+        parent = Path(norm_path(cwd)).parent
+        return any(parent == Path(norm_path(str(self.cfg.data_dir / name))) for name in ("chats", "workspaces"))
+
+    def session_folders(self, sid: str) -> tuple[str, ...]:
+        """Все папки, доступные сессии: папки проекта для чата проекта, иначе только её папка."""
+        chat = self._chat_of(sid, self.conversations)
+        if chat is not None:
+            return self.folders_for(chat.data.get("cwd"), chat.data.get("projectId"))
+        data = self._stored(sid)
+        if data is not None:
+            return self.folders_for(data.get("cwd"), data.get("projectId"))
+        cwd = getattr(self.workers.get(sid), "cwd", None)
+        return (cwd,) if cwd else ()
+
+    def session_skill_folders(self, sid: str) -> tuple[str, ...]:
+        """Папки для проектных скиллов и агентов; пусто у простого чата — только личные."""
+        chat = self._chat_of(sid, self.conversations)
+        if chat is not None:
+            if not chat.data.get("projectId") and not chat.data.get("folder"):
+                return ()
+            return self.folders_for(chat.data.get("cwd"), chat.data.get("projectId"))
+        data = self._stored(sid)
+        if data is not None:
+            cwd = data.get("cwd")
+            if not cwd or self._simple_workspace(cwd):
+                return ()
+            return self.folders_for(cwd, data.get("projectId"))
+        cwd = getattr(self.workers.get(sid), "cwd", None)
+        if not cwd or self._simple_workspace(cwd):
+            return ()
+        return (cwd,)
+
+    @staticmethod
+    def _session_cwd(info: sdk.SDKSessionInfo | None, cwd: str | None) -> str | None:
+        """Рабочая папка нативной сессии Claude.
+
+        В транскрипте записана папка, где сессия началась. Простые чаты переехали из data/workspaces
+        в data/chats, и старой папки уже нет — тогда верна папка из данных чата.
+        """
+        if info is None or not info.cwd:
+            return cwd
+        return cwd if cwd and not os.path.isdir(info.cwd) else info.cwd
 
     async def start_accounts(self) -> None:
         await asyncio.to_thread(self.accounts.repair)
@@ -973,7 +1073,7 @@ class Manager:
         worker = await self._worker(sid, cwd)
         if not _native:
             self._continued(sid, text)
-        if skill_mentions and isinstance(worker, CodexWorker):
+        if skill_mentions and isinstance(worker, (CodexWorker, ApiWorker)):
             worker.send(text, images or [], skill_mentions=skill_mentions)
         else:
             worker.send(text, images or [])
@@ -1027,8 +1127,9 @@ class Manager:
 
     async def _claude_worker(self, sid: str, cwd: str | None) -> Worker:
         info = await asyncio.to_thread(sessinfo.get_session_info, sid)
-        if info is not None:
-            cwd = info.cwd
+        if cwd is None and (chat := self.conversations.owners.get(sid)):
+            cwd = chat.data["cwd"]
+        cwd = self._session_cwd(info, cwd)
         if not cwd or not self.cfg.path_allowed(cwd):
             raise ValueError("Папка проекта не разрешена")
         base, ctx = ([], None) if info is None else (lambda r: (r[0], r[2]))(await asyncio.to_thread(self._load_full, sid))
@@ -1081,6 +1182,17 @@ class Manager:
                 log.exception("Сессия %s: не удалось продолжить прерванную работу", sid)
         return resumed
 
+    async def close_worker(self, sid: str) -> None:
+        """Остановить воркер сессии и дождаться его закрытия (например, перед сменой папки чата)."""
+        worker = self.workers.get(sid)
+        if worker is None:
+            return
+        if getattr(self, "browser", None):
+            self.browser.finish(sid)
+        if not worker.task.done():
+            worker.task.cancel()
+            await asyncio.gather(worker.task, return_exceptions=True)
+
     async def stop(self, sid: str, *, _native: bool = False) -> bool:
         if sid in self.workers:
             self.delegation.interrupt(sid)
@@ -1127,11 +1239,23 @@ class Manager:
         chat = self.conversations.get(sid)
         if chat:
             sid, cwd = chat.ensure_agent(chat.engine), chat.data["cwd"]
+        # Папки проекта для проектных скиллов и агентов; у простого чата их нет — только личные.
+        skill_folders = list(self.session_skill_folders(sid))
         if self.api.exists(sid):
             worker = self.workers.get(sid)
-            return {"engine": "api", "supports_compact": False, "supports_agents": False, "commands": [],
+            data = self.api.get(sid) or {}
+            cwd = cwd if chat else data.get("cwd")
+            if not self.cfg.path_allowed(cwd):
+                raise ValueError("Папка проекта не разрешена")
+            catalog = await asyncio.to_thread(skills.api_skills, skill_folders)
+            commands = [
+                {"name": name, "description": skill["description"], "builtin": False, "aliases": [],
+                 "argumentHint": "Codex" if skill["engine"] == "codex" else "Claude"}
+                for name, skill in catalog.items()
+            ]
+            return {"engine": "api", "supports_compact": False, "supports_agents": False, "commands": commands,
                     "agents": [], "mcp": [], "output_style": None,
-                    "context": {"categories": [], "total": worker.context if worker else (self.api.get(sid) or {}).get("context"),
+                    "context": {"categories": [], "total": worker.context if worker else data.get("context"),
                                 "max": None, "percentage": None}}
         if self.codex.exists(sid):
             data = self.codex.get(sid) or {}
@@ -1143,13 +1267,14 @@ class Manager:
             context_window = worker.context_window if worker else data.get("context_window")
             account = self.account_for(sid, "codex")
             await asyncio.to_thread(self.accounts.prepare, account)
-            return await asyncio.to_thread(codex_capabilities, cwd, context, context_window, account)
+            return await asyncio.to_thread(codex_capabilities, cwd, context, context_window, account,
+                                           skill_folders)
         worker = self.workers.get(sid)
         account = self.account_for(sid, "claude")
         if worker is not None and worker.client is not None and worker.account.id == account.id:
-            return await _collect_caps(worker.client)
+            return _merge_project_caps(await _collect_caps(worker.client), skill_folders)
         info = await asyncio.to_thread(sessinfo.get_session_info, sid)
-        cwd = info.cwd if info else cwd
+        cwd = self._session_cwd(info, cwd)
         if not cwd or not self.cfg.path_allowed(cwd):
             raise ValueError("Папка проекта не разрешена")
         await asyncio.to_thread(self.accounts.prepare, account)
@@ -1159,7 +1284,7 @@ class Manager:
                                       max_buffer_size=MAX_BUFFER,
                                       **({"resume": sid} if info else {}))
         async with sdk.ClaudeSDKClient(options=opts) as client:
-            return await _collect_caps(client)
+            return _merge_project_caps(await _collect_caps(client), skill_folders)
 
     def resolve(self, sid: str, token: str, choice: str, message: str | None, updated_input: dict | None) -> bool:
         chat = self.conversations.get(sid)

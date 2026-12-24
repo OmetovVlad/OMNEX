@@ -172,6 +172,19 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(session["updated"], 1)
         await self.finish()
 
+    async def test_chat_with_first_message_is_listed_before_model_reply(self):
+        FakeWorker.gate = asyncio.Event()  # модель ещё не ответила
+        self.assertEqual([s for s in self.mgr.conversations.session_list() if s["id"] == "shared"], [])
+        await self.mgr.send("shared", "hello right now", None, engine="claude")
+        listed = next(s for s in self.mgr.conversations.session_list() if s["id"] == "shared")
+        self.assertEqual(listed["title"], "hello right now")
+        messages = []
+        while not self.conn.queue.empty():
+            messages.append(self.conn.queue.get_nowait())
+        self.assertIn({"type": "sessions_changed"}, messages)
+        FakeWorker.gate.set()
+        await self.finish()
+
     async def test_roundtrip_handoff_and_reload(self):
         await self.mgr.send("shared", "Design it", None, engine="claude")
         await self.finish()
@@ -209,6 +222,52 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["text"], message)
         self.assertEqual(item["skillMentions"], ["teamlead"])
         self.assertEqual(FakeWorker.calls[-1][1], message)
+
+    async def test_api_slash_skill_uses_project_or_personal_instructions_for_current_turn(self):
+        project = Path(self.temp.name)
+        user = project / "personal-skills"
+        self.mgr.cfg.idle_timeout = 60
+        paths = {
+            project / ".agents/skills/review/SKILL.md": ("Project review", "PROJECT_BODY"),
+            user / "review/SKILL.md": ("Personal review", "SHADOWED_BODY"),
+            user / "plan/SKILL.md": ("Personal planning", "PERSONAL_BODY"),
+            project / ".claude/skills/check/SKILL.md": ("Claude check", "CLAUDE_BODY"),
+        }
+        for path, (description, body) in paths.items():
+            path.parent.mkdir(parents=True)
+            path.write_text(f"---\ndescription: {description}\n---\n{body}\n", encoding="utf-8")
+        sent = []
+
+        def stream_step(protocol, url, token, model, system, messages, *args):
+            sent.append((model, messages))
+            return {"text": "OK", "reasoning": "", "tool_calls": [], "usage": {}}
+
+        with (patch("app.skills.CODEX_USER_DIR", user),
+              patch("app.skills.CODEX_LEGACY_DIR", project / "legacy-skills"),
+              patch("app.skills.USER_DIR", project / "claude-skills"),
+              patch("app.providers.fetch_models", return_value=[{"value": "vendor/model"}]),
+              patch("app.providers.stream_step", side_effect=stream_step)):
+            await self.mgr.accounts.create_api("OpenRouter", "https://provider.test/v1", "test-token")
+            self.chat.select("api")
+            caps = await self.mgr.capabilities("shared", None)
+            commands = {skill["name"]: skill["description"] for skill in caps["commands"]}
+            self.assertEqual(commands, {"review": "Project review", "plan": "Personal planning", "check": "Claude check"})
+            message = "Use /review and /plan and /check. Read /review/file."
+            await self.mgr.send("shared", message, None, engine="api", skill_mentions=["review", "plan", "check"])
+            await self.finish()
+            await self.mgr.send("shared", "Follow-up without a skill", None, engine="api")
+            await self.finish()
+
+        self.assertEqual([model for model, _ in sent], ["vendor/model", "vendor/model"])
+        request = sent[0][1][-1]["content"]
+        for body in ("PROJECT_BODY", "PERSONAL_BODY", "CLAUDE_BODY"):
+            self.assertIn(body, request)
+            self.assertNotIn(body, str(sent[1][1]))
+        self.assertNotIn("SHADOWED_BODY", request)
+        self.assertEqual(request.count("PROJECT_BODY"), 1)
+        item = next(i for i in self.chat.items if i["kind"] == "user")
+        self.assertEqual(item["text"], message)
+        self.assertEqual(item["skillMentions"], ["review", "plan", "check"])
 
     async def test_queued_target_and_context_are_fixed(self):
         FakeWorker.gate = asyncio.Event()

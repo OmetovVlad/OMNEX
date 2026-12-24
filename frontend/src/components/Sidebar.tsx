@@ -1,7 +1,7 @@
-import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Clock, Sparkles, KeyRound, HardDrive, ListFilter, LogOut, MoreHorizontal, Palette, Pencil, Plus, Search, SquarePen, Store, Trash2, UsersRound, Workflow, X } from '../lib/icons'
+import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Clock, FolderOpen, FolderPlus, HardDrive, Pencil, Settings2, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, Workflow, X } from '../lib/icons'
 import { isMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
-import type { AgentNode, SessionInfo } from '../types'
+import type { AgentNode, Project, SessionInfo } from '../types'
 import { isActive, listSessionAgents, STATUS_LABEL, useAgents } from '../agents'
 import { ProjectAvatar } from './ProjectAvatar'
 import { AccountAvatar } from './AccountAvatar'
@@ -15,17 +15,24 @@ import { useElementSize } from '../lib/use-element-size'
 import { resizeEdge, useShellLayout } from '../lib/theme-layout'
 import { openWindow } from '../lib/windows'
 import { NAV_ITEMS, useAppearance, visibleItems } from '../lib/appearance'
-import { plural, timeAgo, when } from '../lib/format'
+import { foldPath, plural, timeAgo, when } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
 import { availableReleases, isUpdating, openUpdate, useUpdate } from '../update'
 import { useAnyRunning, useWaitingCount } from '../scenarios/store'
-import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, listedSessions, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
-import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
+import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, primaryFolder, sessionFolder, visibleSessions } from '../lib/sessions'
+import { closeTool, deleteSession, logout, newSession, openProjectDialog, removeProject, renameSession, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, setSessionFolder, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
+import { FolderPicker } from './FolderPicker'
 
 const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-surface2 md:mx-1 md:w-[calc(100%-0.5rem)] md:rounded-md md:px-2.5 md:py-[7px]'
 
 /** Время для узкой колонки в списке чатов: «сейчас», «5 мин», «3 ч», «2 д», «12.11». */
 const NAV = 'flex w-full items-center gap-2.5 rounded-md px-2 py-[6px] max-md:py-2 text-[13px] hover:bg-surface hover:text-fg'
+
+/** Папка чата для сравнения с основной папкой проекта (на Windows без учёта регистра). */
+const foldSession = (session: SessionInfo) => {
+  const folder = sessionFolder(session)
+  return folder ? foldPath(folder) : null
+}
 
 function shortAgo(ms: number | null | undefined) {
   if (!ms) return ''
@@ -64,11 +71,10 @@ function UpdateButton() {
   )
 }
 
-/** «…» у проекта в списке: убрать его из панели. Папка и история чатов не удаляются. */
-function ProjectMenu({ cwd }: { cwd: string | null }) {
+/** «…» у проекта в списке: настроить папки или убрать его из панели. Файлы на диске не удаляются. */
+function ProjectMenu({ project }: { project: Project }) {
   const [open, setOpen] = useState(false)
   const btn = useRef<HTMLButtonElement>(null)
-  const label = folderLabel(cwd)
   return (
     <>
       <button
@@ -76,22 +82,31 @@ function ProjectMenu({ cwd }: { cwd: string | null }) {
         onClick={() => setOpen(!open)}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Действия с проектом ${label}`}
+        aria-label={`Действия с проектом ${project.name}`}
         title="Ещё"
         className={`mr-1 rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg ${open ? 'bg-surface2 text-fg' : 'md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100'}`}
       >
         <MoreHorizontal size={14} />
       </button>
       {open && (
-        <Dropdown anchor={btn} onClose={() => setOpen(false)} align="end" width={256} title={label}>
+        <Dropdown anchor={btn} onClose={() => setOpen(false)} align="end" width={256} title={project.name}>
+          <MenuItem
+            icon={<Settings2 size={16} className="text-muted" />}
+            label="Настроить проект…"
+            hint="название и папки"
+            onClick={() => {
+              setOpen(false)
+              openProjectDialog(project.id)
+            }}
+          />
           <MenuItem
             icon={<Trash2 size={16} />}
             danger
-            label="Удалить из списка"
-            hint="Папка и история чатов не удаляются"
+            label="Убрать из списка"
+            hint="Папки и история чатов не удаляются"
             onClick={() => {
               setOpen(false)
-              removeProject(cwd).catch((e) => toast(e.message))
+              removeProject(project.id).catch((e) => toast(e.message))
             }}
           />
         </Dropdown>
@@ -100,23 +115,113 @@ function ProjectMenu({ cwd }: { cwd: string | null }) {
   )
 }
 
-/** Удалённые из панели проекты, у которых ещё есть скрытые чаты. */
+/** «…» у чата в списке: привязать к проекту или папке, переименовать, удалить. */
+function ChatMenu({ session }: { session: SessionInfo }) {
+  const [open, setOpen] = useState<false | 'menu' | 'project' | 'folder'>(false)
+  const btn = useRef<HTMLButtonElement>(null)
+  const projects = useStore((s) => s.projects)
+  const folder = sessionFolder(session)
+  const close = () => setOpen(false)
+  const visible = projects.filter((project) => !project.hidden)
+  const bindProject = (project: Project) => {
+    close()
+    setSessionFolder(session.id, primaryFolder(project), project.id).catch((e) => toast(e.message))
+  }
+  return (
+    <>
+      <button
+        ref={btn}
+        onClick={() => setOpen(open ? false : 'menu')}
+        aria-haspopup="menu"
+        aria-expanded={!!open}
+        aria-label={`Действия с чатом «${session.title}»`}
+        title="Ещё"
+        className={`shrink-0 self-center rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 ${open ? 'bg-surface2 text-fg md:opacity-100' : ''}`}
+      >
+        <MoreHorizontal size={14} />
+      </button>
+      {open === 'menu' && (
+        <Dropdown anchor={btn} onClose={close} align="end" width={256} title={session.title}>
+          {session.unified && <>
+            <MenuItem
+              icon={<FolderPlus size={16} className="text-muted" />}
+              label="Привязать к проекту…"
+              onClick={() => setOpen('project')}
+            />
+            <MenuItem
+              icon={<FolderOpen size={16} className="text-muted" />}
+              label="Привязать папку…"
+              onClick={() => setOpen('folder')}
+            />
+            <MenuDivider />
+          </>}
+          <MenuItem
+            icon={<Pencil size={16} className="text-muted" />}
+            label="Переименовать"
+            onClick={async () => {
+              close()
+              const title = prompt('Название сессии', session.title)
+              if (title?.trim()) await renameSession(session.id, title.trim()).catch((e) => toast(e.message))
+            }}
+          />
+          <MenuItem
+            icon={<Trash2 size={16} />}
+            label="Удалить"
+            danger
+            onClick={async () => {
+              close()
+              if (confirm(session.unified ? 'Удалить чат из Web? Исходные сессии агентов сохранятся.' : session.engine === 'codex' ? 'Удалить сессию Codex из Web? Исходный тред CLI сохранится.' : 'Удалить сессию? История будет удалена и из Claude Code.'))
+                await deleteSession(session.id).catch((e) => toast(e.message))
+            }}
+          />
+        </Dropdown>
+      )}
+      {open === 'project' && (
+        <Dropdown anchor={btn} onClose={close} align="end" width={272} title="Привязать к проекту">
+          {visible.map((project) => (
+            <MenuItem
+              key={project.id}
+              icon={<ProjectAvatar name={project.name} size={18} />}
+              label={project.name}
+              hint={project.folders.map((item) => item.path).join(' · ')}
+              selected={session.projectId === project.id}
+              onClick={() => bindProject(project)}
+            />
+          ))}
+          {visible.length === 0 && <div className="px-4 py-3 text-sm text-faint md:px-3 md:py-2">Проектов пока нет</div>}
+          <MenuDivider />
+          <MenuItem
+            icon={<Plus size={16} className="text-muted" />}
+            label="Новый проект…"
+            onClick={() => { close(); openProjectDialog(null) }}
+          />
+        </Dropdown>
+      )}
+      {open === 'folder' && (
+        <FolderPicker
+          anchor={btn}
+          selected={folder}
+          selectedProject={session.projectId ?? null}
+          onClose={close}
+          onPick={async (path, _files, projectId) => { await setSessionFolder(session.id, path, projectId ?? null) }}
+        />
+      )}
+    </>
+  )
+}
+
+/** Убранные из панели проекты: их можно вернуть (например, если убрали по ошибке). */
 function useRemovedProjects() {
-  const hiddenProjects = useStore((s) => s.hiddenProjects)
+  const projects = useStore((s) => s.projects)
   const chats = useChatSessions()
   return useMemo(() => {
-    const removed = removedChecker(hiddenProjects)
     const counts = new Map<string, number>()
-    for (const s of chats) {
-      if (!removed(s)) continue
-      const key = projectKey(sessionFolder(s))
-      counts.set(key, (counts.get(key) || 0) + 1)
-    }
-    return hiddenProjects
-      .map((project) => ({ ...project, count: counts.get(projectKey(project.path)) || 0 }))
-      .filter((project) => project.count > 0)
-      .sort((a, b) => b.at - a.at)
-  }, [hiddenProjects, chats])
+    for (const s of chats) if (s.projectId) counts.set(s.projectId, (counts.get(s.projectId) || 0) + 1)
+    return projects
+      .filter((project) => project.hidden)
+      .map((project) => ({ ...project, count: counts.get(project.id) || 0 }))
+      .sort((a, b) => (b.hiddenAt || 0) - (a.hiddenAt || 0))
+  }, [projects, chats])
 }
 
 /** Вход в «Офис агентов»: сколько агентов работает и ждёт ответа прямо сейчас. */
@@ -185,24 +290,25 @@ function AccountMenu() {
             <MenuDivider />
             {removedProjects.map((project) => (
               <MenuItem
-                key={projectKey(project.path)}
-                icon={<ProjectAvatar name={project.path ? folderLabel(project.path) : null} size={18} />}
-                label={folderLabel(project.path)}
-                hint={`${project.count} ${plural(project.count, 'чат', 'чата', 'чатов')}${project.path ? ` · ${project.path}` : ''}`}
+                key={project.id}
+                icon={<ProjectAvatar name={project.name} size={18} />}
+                label={project.name}
+                hint={`${folderLabel(project.folders[0]?.path ?? null)}${project.count ? ` · ${project.count} ${plural(project.count, 'чат', 'чата', 'чатов')}` : ''}`}
                 right={<span className="shrink-0 text-xs text-muted">Вернуть</span>}
-                onClick={() => restoreProject(project.path).catch((e) => toast(e.message))}
+                onClick={() => restoreProject(project.id).catch((e) => toast(e.message))}
               />
             ))}
             {removedProjects.length === 0 && <div className="px-4 py-3 text-sm text-faint md:px-3 md:py-2">Удалённых проектов нет</div>}
           </> : <>
           <MenuLabel>Аккаунт по умолчанию</MenuLabel>
-          {ENGINES.flatMap((provider) => {
-            // Аккаунт без завершённого входа выбрать нельзя; он виден только в «Аккаунтах».
-            const choices = accounts.filter((a) => a.engine === provider && (a.status === 'ok' || a.isDefault))
-            if (!choices.length) return [<MenuItem key={provider} icon={<AccountAvatar name={ENGINE_NAME[provider]} size={22} />} label={ENGINE_NAME[provider]}
+          {AGENT_ENGINES.flatMap((provider) => {
+            // Аккаунт без завершённого входа выбрать нельзя; API-провайдеры видны как есть.
+            const choices = accounts.filter((a) => a.engine === provider && (provider === 'api' || a.status === 'ok' || a.isDefault))
+            if (!choices.length) return provider === 'api' ? [] : [<MenuItem key={provider} icon={<AccountAvatar name={ENGINE_NAME[provider]} size={22} />} label={ENGINE_NAME[provider]}
               selected={engine === provider} onClick={() => { setEngine(provider); setOpen(false) }} />]
-            return choices.map((a) => <MenuItem key={a.id} icon={<AccountAvatar name={accountLabel(a)} size={22} />} label={accountLabel(a)} hint={ENGINE_NAME[provider]}
-              selected={engine === provider && a.isDefault} right={<AccountUsage account={a} compact />} onClick={() => {
+            return choices.map((a) => <MenuItem key={a.id} icon={<AccountAvatar name={accountLabel(a)} size={22} />} label={accountLabel(a)}
+              hint={provider === 'api' ? a.base_url?.replace(/^https?:\/\//, '') || 'API-провайдер' : ENGINE_NAME[provider]}
+              selected={engine === provider && a.isDefault} right={provider === 'api' ? undefined : <AccountUsage account={a} compact />} onClick={() => {
                 setOpen(false)
                 setDefaultAccount(provider, a.id).then(() => setEngine(provider)).catch((e) => toast(e.message))
               }} />)
@@ -417,25 +523,38 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const jobsUnread = [...jobSids].some((id) => unread.has(id) && !running.has(id))
   const inJobs = page === 'jobs' || (page === 'chat' && !!current && jobSids.has(current))
 
-  // сессии сгруппированы по проектам; проекты — по свежести последней сессии.
-  // Чаты проектов, удалённых из списка, не показываем (новые чаты в той же папке видны).
-  const hiddenProjects = useStore((s) => s.hiddenProjects)
-  const groups = useMemo(() => {
-    const m = new Map<string, { key: string; cwd: string | null; items: typeof sessions; updated: number }>()
-    for (const s of visibleSessions(listedSessions(chats, hiddenProjects), chatFilter, engine, account)) {
-      const cwd = sessionFolder(s)
-      const key = projectKey(cwd)
-      const g = m.get(key) || { key, cwd, items: [], updated: 0 }
-      g.items.push(s)
-      g.updated = Math.max(g.updated, s.updated || 0)
-      m.set(key, g)
+  // Сверху секция «Проекты» (чаты с projectId), ниже — «Чаты»: простой чат или чат с папкой без проекта.
+  // Скрытые проекты и их чаты из панели убраны; вернуть их можно в меню аккаунта.
+  const projects = useStore((s) => s.projects)
+  const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
+  const listed = useMemo(() => {
+    const standalone: SessionInfo[] = []
+    const byProject = new Map<string, SessionInfo[]>()
+    for (const session of visibleSessions(chats, chatFilter, engine, account)) {
+      const project = session.projectId ? projectById.get(session.projectId) : undefined
+      if (!project) {
+        standalone.push(session)
+        continue
+      }
+      if (project.hidden) continue
+      const items = byProject.get(project.id) || []
+      items.push(session)
+      byProject.set(project.id, items)
     }
-    return [...m.values()].sort((a, b) => b.updated - a.updated)
-  }, [chats, hiddenProjects, chatFilter, account, engine])
+    return { standalone, byProject }
+  }, [chats, chatFilter, engine, account, projectById])
+  const groups = useMemo(() => projects
+    .filter((project) => !project.hidden)
+    .map((project) => {
+      const items = listed.byProject.get(project.id) || []
+      const updated = Math.max(project.updatedAt || 0, items[0]?.updated || 0)
+      return { project, key: `project:${project.id}`, items, updated }
+    })
+    .sort((a, b) => b.updated - a.updated), [projects, listed])
 
   // проект открытой сессии всегда развёрнут
   const currentSession = chats.find((s) => s.id === current)
-  const currentKey = currentSession ? projectKey(sessionFolder(currentSession)) : null
+  const currentKey = currentSession?.projectId && projectById.has(currentSession.projectId) ? `project:${currentSession.projectId}` : null
   useEffect(() => {
     if (!currentKey) return
     setCollapsed((previous) => {
@@ -461,40 +580,48 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   })
 
   const query = q.trim().toLowerCase()
+  const matchesChat = (s: SessionInfo) => !query || s.title.toLowerCase().includes(query)
+  const standalone = listed.standalone.filter((s) => matchesChat(s) || (!!query && folderLabel(sessionFolder(s)).toLowerCase().includes(query)))
   const visible = groups
-    .map((g) => ({ ...g, shown: query ? g.items.filter((s) => s.title.toLowerCase().includes(query)) : g.items }))
-    .filter((g) => g.shown.length > 0 || (query && folderLabel(g.cwd).toLowerCase().includes(query)))
+    .map((g) => ({ ...g, shown: query ? g.items.filter(matchesChat) : g.items }))
+    .filter((g) => !query || g.shown.length > 0 || g.project.name.toLowerCase().includes(query)
+      || g.project.folders.some((folder) => folder.path.toLowerCase().includes(query)))
 
-  const renderChat = (s: SessionInfo) => {
+  const renderChat = (s: SessionInfo, showFolder = false) => {
     const provider = chatFilter === 'profile' && s.engines?.includes(engine) ? engine : s.engine || 'claude'
     const owner = (e: typeof provider) => accounts.find((a) => a.id === (s.accounts?.[e] ?? (e === 'claude' ? s.profile : null)))
     const agent = (s.engines || [provider]).map((e) => {
       const account = owner(e)
       return account ? `${ENGINE_NAME[e]} · ${accountLabel(account)}` : ENGINE_NAME[e]
     }).join(' / ')
-    const tag = owner(provider)?.name || ENGINE_NAME[provider]
+    const folder = sessionFolder(s)
+    // у чатов вне проекта и в проектах из нескольких папок подпись — папка, иначе аккаунт агента
+    const tag = showFolder && folder ? folderLabel(folder) : owner(provider)?.name || ENGINE_NAME[provider]
     const selected = current === s.id
     const selectedChat = selected && !(agentPanelOpen && focusedAgent)
     const isUnread = unread.has(s.id)
     const wait = running.has(s.id) ? undefined : limitWaits[s.id]
     return (
       <ChatBranch key={s.id} session={s} selected={selected}>
-        <button type="button"
-          onClick={() => select(s.id)}
-          aria-current={selectedChat || undefined}
-          title={`${s.title}\n${agent} · ${timeAgo(s.updated)}${wait ? `\nЛимит исчерпан, продолжит ${when(wait.until)}` : ''}`}
-          className={`mb-px flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-[5px] text-left max-md:py-2 ${selectedChat ? 'bg-surface2' : 'hover:bg-surface'}`}
-        >
-          {s.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
-          <span className={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-semibold text-fg' : selected ? 'text-fg' : 'text-fg/75'}`}>{s.title}</span>
-          {tag && <span className="meta max-w-[38%] shrink-0 truncate text-[10.5px]">{tag}</span>}
-          {wait && <Clock size={12} aria-label="Ждёт сброса лимита" className="shrink-0 text-warn" />}
-          <span className="flex min-w-9 shrink-0 items-center justify-end whitespace-nowrap text-[11px] tabular-nums text-faint">
-            {running.has(s.id)
-              ? <span className="spin-star text-sm leading-none text-accent" title="Работает">✻</span>
-              : isUnread ? <UnreadBadge /> : shortAgo(s.updated)}
-          </span>
-        </button>
+        <div className="group flex min-w-0 flex-1 items-start">
+          <button type="button"
+            onClick={() => select(s.id)}
+            aria-current={selectedChat || undefined}
+            title={`${s.title}\n${agent} · ${timeAgo(s.updated)}${folder ? `\n${folder}` : ''}${wait ? `\nЛимит исчерпан, продолжит ${when(wait.until)}` : ''}`}
+            className={`mb-px flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-[5px] text-left max-md:py-2 ${selectedChat ? 'bg-surface2' : 'hover:bg-surface'}`}
+          >
+            {s.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
+            <span className={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-semibold text-fg' : selected ? 'text-fg' : 'text-fg/75'}`}>{s.title}</span>
+            {tag && <span className="meta max-w-[38%] shrink-0 truncate text-[10.5px]">{tag}</span>}
+            {wait && <Clock size={12} aria-label="Ждёт сброса лимита" className="shrink-0 text-warn" />}
+            <span className="flex min-w-9 shrink-0 items-center justify-end whitespace-nowrap text-[11px] tabular-nums text-faint">
+              {running.has(s.id)
+                ? <span className="spin-star text-sm leading-none text-accent" title="Работает">✻</span>
+                : isUnread ? <UnreadBadge /> : shortAgo(s.updated)}
+            </span>
+          </button>
+          {!s.unsent && <ChatMenu session={s} />}
+        </div>
       </ChatBranch>
     )
   }
@@ -598,8 +725,19 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
             </div>
           )}
         </div>
-        <nav aria-label="Проекты и чаты" className="shrink-0 px-2 pb-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
-          {visible.length > 0 && <div className="caption pt-3 pb-1.5">Проекты</div>}
+        <nav aria-label="Чаты и проекты" className="shrink-0 px-2 pb-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
+          <div className="caption flex items-center justify-between pt-3 pb-1.5">
+            <span>Проекты</span>
+            <button
+              type="button"
+              onClick={() => openProjectDialog(null)}
+              title="Новый проект"
+              aria-label="Новый проект"
+              className="rounded-sm p-0.5 text-faint hover:bg-surface2 hover:text-fg"
+            >
+              <Plus size={13} />
+            </button>
+          </div>
           {visible.map((g) => {
             const isOpen = !!query || !collapsed.has(g.key)
             const busy = g.items.some((s) => running.has(s.id))
@@ -610,30 +748,35 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
             const selectedOlder = older.find((s) => s.id === current)
             const hiddenCount = older.length - (selectedOlder ? 1 : 0)
             const hiddenUnread = !historyOpen && older.some((s) => s.id !== current && unread.has(s.id) && !running.has(s.id))
+            const primary = primaryFolder(g.project)
+            const primaryKey = primary ? foldPath(primary) : null
+            const showFolder = g.project.folders.length > 1
             return (
               <div key={g.key} className="mb-1">
                 <div className="group flex items-center rounded-md hover:bg-surface">
                   <button onClick={() => toggle(g.key)} aria-expanded={isOpen} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-[5px] text-left">
-                    <ProjectAvatar name={g.cwd ? folderLabel(g.cwd) : null} />
-                    <span className="truncate text-[13px] font-medium text-fg" title={g.cwd || undefined}>{folderLabel(g.cwd)}</span>
+                    <ProjectAvatar name={g.project.name} />
+                    <span className="truncate text-[13px] font-medium text-fg" title={g.project.folders.map((folder) => folder.path).join('\n')}>{g.project.name}</span>
                     <span className="meta shrink-0">{g.items.length}</span>
                     <ChevronRight size={13} className={`shrink-0 text-faint transition-transform ${isOpen ? 'rotate-90 md:opacity-0 md:group-hover:opacity-100' : ''}`} />
                     {busy && <span className="spin-star shrink-0 text-sm leading-none" title="Есть работающие сессии">✻</span>}
                     {hasUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
                   </button>
                   <button
-                    title={g.cwd ? `Новая сессия в ${folderLabel(g.cwd)}` : 'Новая сессия без папки'}
-                    onClick={() => newSession(g.cwd).catch((e) => toast(e.message))}
-                    className="rounded-sm p-1 text-faint opacity-100 hover:bg-surface2 hover:text-fg md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
+                    title={`Новая сессия в проекте «${g.project.name}»`}
+                    aria-label={`Новая сессия в проекте «${g.project.name}»`}
+                    disabled={!primary}
+                    onClick={() => newSession(primary, undefined, [], g.project.id).catch((e) => toast(e.message))}
+                    className="rounded-sm p-1 text-faint opacity-100 hover:bg-surface2 hover:text-fg disabled:opacity-40 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
                   >
                     <Plus size={14} />
                   </button>
-                  <ProjectMenu cwd={g.cwd} />
+                  <ProjectMenu project={g.project} />
                 </div>
                 {isOpen && (
                   <div className="pl-[18px]">
-                    {recent.map(renderChat)}
-                    {!historyOpen && selectedOlder && renderChat(selectedOlder)}
+                    {recent.map((s) => renderChat(s, showFolder && foldSession(s) !== primaryKey))}
+                    {!historyOpen && selectedOlder && renderChat(selectedOlder, showFolder && foldSession(selectedOlder) !== primaryKey)}
                     {hiddenCount > 0 && (
                       <button
                         type="button"
@@ -646,15 +789,22 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                         {hiddenUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
                       </button>
                     )}
-                    {historyOpen && older.map(renderChat)}
+                    {historyOpen && older.map((s) => renderChat(s, showFolder && foldSession(s) !== primaryKey))}
+                    {g.items.length === 0 && (
+                      <div className="px-2 py-1 text-xs text-faint">Чатов пока нет</div>
+                    )}
                   </div>
                 )}
               </div>
             )
           })}
-          {visible.length === 0 && (
+          {standalone.length > 0 && <>
+            <div className="caption pt-3 pb-1.5">Чаты</div>
+            {standalone.map((s) => renderChat(s, !!sessionFolder(s)))}
+          </>}
+          {standalone.length === 0 && visible.length === 0 && (
             <div className="px-3 py-8 text-center text-sm text-faint">
-              {query ? 'Ничего не найдено' : chatFilter === 'profile' ? `У ${filterLabel} чатов пока нет` : 'Сессий нет'}
+              {query ? 'Ничего не найдено' : chatFilter === 'profile' ? `У ${filterLabel} чатов пока нет` : 'Чатов и проектов пока нет'}
             </div>
           )}
         </nav>

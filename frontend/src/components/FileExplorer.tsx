@@ -17,6 +17,8 @@ type Props = {
   mode?: ExplorerMode
   title?: string
   initialPath?: string
+  /** Подпись кнопки выбора папки (по умолчанию — про сессию). */
+  pickLabel?: string
   openRequest?: { path: string } | null
   onClose?: () => void
   onPickFiles?: (files: Uploaded[]) => void
@@ -31,7 +33,7 @@ function EntryIcon({ entry, size = 18 }: { entry: Pick<Entry, 'name' | 'dir'>; s
 }
 const date = (value: number) => value ? new Date(value * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 
-export function FileExplorer({ mode = 'browse', title, initialPath, openRequest, onClose, onPickFiles, onPickFolder }: Props) {
+export function FileExplorer({ mode = 'browse', title, initialPath, pickLabel, openRequest, onClose, onPickFiles, onPickFolder }: Props) {
   const pc = usePcName()
   const engine = useStore((s) => s.engine)
   const sessions = useStore((s) => s.sessions)
@@ -76,6 +78,8 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
   const pendingFile = useRef<string | null>(null)
   const currentPath = listing?.path || path
   const ready = !loading && !error && !!listing && samePath(listing.requested, path)
+  // Родитель разрешённых папок (цепочка к PROJECT_ROOTS) — смотреть можно, выбирать/создавать в нём нельзя.
+  const allowed = ready && listing?.allowed !== false
   const currentSelection = ready ? selected : null
   const selectedFile = currentSelection && !currentSelection.dir ? currentSelection : null
   const targetFolder = currentSelection?.dir ? currentSelection.path : listing?.path
@@ -200,7 +204,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
     if (mode === 'files' && !entry.dir) toggleFile(entry)
   }
   const startSession = async () => {
-    if (!ready || !targetFolder || starting) return
+    if (!allowed || !targetFolder || starting) return
     setStarting(true)
     const files = selectedFile ? [{ path: selectedFile.path, name: selectedFile.name, size: selectedFile.size }] : []
     try {
@@ -213,7 +217,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
     finally { setStarting(false) }
   }
   const createFolder = async () => {
-    if (!ready || creating || !folderName.trim()) return
+    if (!allowed || creating || !folderName.trim()) return
     setCreating(true)
     setMkdirError('')
     try {
@@ -288,15 +292,15 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
       </div>
       <label className="explorer-filter flex h-9 items-center gap-2 rounded-lg border border-line bg-bg px-2.5">
         <Search size={14} className="shrink-0 text-faint" />
-        <input aria-label="Фильтр в текущей папке" placeholder="Фильтр в этой папке" disabled={!ready} value={query} onChange={(e) => setQuery(e.target.value)} className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint disabled:opacity-40" />
+        <input aria-label="Фильтр в текущей папке" placeholder="Фильтр в этой папке" disabled={!allowed} value={query} onChange={(e) => setQuery(e.target.value)} className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint disabled:opacity-40" />
         {query && <button title="Очистить фильтр" onClick={() => setQuery('')}><X size={13} /></button>}
       </label>
     </div>
 
     <div className="explorer-command-bar shrink-0 items-center gap-1 border-b border-line/60 px-2 py-1.5 text-xs md:px-3">
       <button title="Быстрый доступ и диски" aria-label="Быстрый доступ и диски" aria-expanded={locations} className="explorer-icon explorer-location-toggle" onClick={() => setLocations(!locations)}><PanelLeft size={17} /></button>
-      <button disabled={!ready} title="Новая папка" aria-label="Новая папка" className="explorer-tool" onClick={() => { setMkdirOpen(!mkdirOpen); setMkdirError('') }}><FolderPlus size={15} /><span className="explorer-wide-label">Новая папка</span></button>
-      <button disabled={!ready} title={favorite ? 'Убрать из быстрого доступа' : 'Закрепить в быстром доступе'} aria-pressed={favorite} className="explorer-icon" onClick={() => setFavorites((prev) => favorite ? prev.filter((p) => !samePath(p.path, currentPath)) : [...prev, { name: pathName(currentPath), path: currentPath }])}><Star size={15} className={favorite ? 'fill-warn/20 text-warn' : ''} /></button>
+      <button disabled={!allowed} title="Новая папка" aria-label="Новая папка" className="explorer-tool" onClick={() => { setMkdirOpen(!mkdirOpen); setMkdirError('') }}><FolderPlus size={15} /><span className="explorer-wide-label">Новая папка</span></button>
+      <button disabled={!allowed} title={favorite ? 'Убрать из быстрого доступа' : 'Закрепить в быстром доступе'} aria-pressed={favorite} className="explorer-icon" onClick={() => setFavorites((prev) => favorite ? prev.filter((p) => !samePath(p.path, currentPath)) : [...prev, { name: pathName(currentPath), path: currentPath }])}><Star size={15} className={favorite ? 'fill-warn/20 text-warn' : ''} /></button>
       <span className="mx-1 h-4 border-l border-line" />
       <button title="Показывать скрытые файлы" aria-pressed={hidden} className={`explorer-tool ${hidden ? 'text-accent' : ''}`} onClick={() => setHidden(!hidden)}>{hidden ? <Eye size={15} /> : <EyeOff size={15} />}<span className="explorer-wide-label">Скрытые{listing?.hidden_count ? ` (${listing.hidden_count})` : ''}</span></button>
       <div className="ml-auto flex items-center gap-1">
@@ -386,7 +390,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
     <footer className="flex shrink-0 items-center gap-3 border-t border-line/60 bg-surface px-3 py-2.5 safe-bottom md:px-4">
       <div className="min-w-0 flex-1"><div className="truncate text-xs text-muted">{mode === 'files' ? picked.size ? `Выбрано файлов: ${picked.size} · ${fileSize([...picked.values()].reduce((sum, e) => sum + e.size, 0))}` : 'Выберите файлы для сообщения' : currentSelection ? currentSelection.name : ready ? `Элементов: ${shown.length}${query ? ` из ${listing.entries.length}` : ''}` : 'Рабочий компьютер'}</div><div className="mt-1 truncate text-[10px] text-faint" title={targetFolder || ''}>{mode === 'files' ? 'Папки открываются двойным щелчком; на телефоне — касанием' : ready ? `${engine === 'codex' ? 'Codex' : 'Claude'} · ${targetFolder}` : 'Выберите диск или папку'}</div></div>
       {mode === 'files' ? <button className="explorer-primary" disabled={!picked.size} onClick={() => onPickFiles?.([...picked.values()].map(({ path, name, size }) => ({ path, name, size })))}>Прикрепить{picked.size ? ` (${picked.size})` : ''}</button>
-        : <button className="explorer-primary flex items-center gap-2" disabled={!ready || starting} onClick={startSession}>{starting ? <Loader2 size={15} className="animate-spin" /> : selectedFile ? <FileText size={15} /> : <FolderOpen size={15} />}<span>{starting ? 'Открываю…' : selectedFile ? 'Сессия с файлом' : currentSelection?.dir ? 'Сессия в папке' : 'Сессия здесь'}</span></button>}
+        : <button className="explorer-primary flex items-center gap-2" disabled={!allowed || starting} onClick={startSession}>{starting ? <Loader2 size={15} className="animate-spin" /> : selectedFile ? <FileText size={15} /> : <FolderOpen size={15} />}<span>{starting ? 'Открываю…' : !allowed ? 'Выберите разрешённую папку' : pickLabel ? pickLabel : selectedFile ? 'Сессия с файлом' : currentSelection?.dir ? 'Сессия в папке' : 'Сессия здесь'}</span></button>}
     </footer>
   </div>
 }

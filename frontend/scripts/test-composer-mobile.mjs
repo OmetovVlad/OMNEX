@@ -161,7 +161,7 @@ try {
         assert.equal(await composer.locator('button[title^="Лимиты"]').count(), 0)
       }
       if (label === 'новый чат') {
-        const folder = await composer.getByRole('button', { name: 'Папка сессии' }).boundingBox()
+        const folder = await composer.getByRole('button', { name: 'Папка или проект сессии' }).boundingBox()
         assert.equal(folder.height, 36)
         assert.ok(folder.y + folder.height <= (await mode.boundingBox()).y, 'папка не над чипами')
       }

@@ -16,7 +16,7 @@ for (let i = 0; i < 30; i++) {
 history.push({ kind: 'thinking', id: 'live-think', text: 'Думаю…', streaming: true })
 history.push({ kind: 'text', id: 'live', text: 'Начинаю отвечать.', streaming: true })
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 const failures = []
 try {
   for (const mobile of [false, true]) {

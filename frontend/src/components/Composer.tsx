@@ -116,6 +116,9 @@ export function Composer({ view }: { view: SessionView }) {
   const [changingFolder, setChangingFolder] = useState(false)
   const folderBtn = useRef<HTMLButtonElement>(null)
   const folder = sessionFolder(view)
+  const projects = useStore((s) => s.projects)
+  const project = view.projectId ? projects.find((item) => item.id === view.projectId) : undefined
+  const folderTitle = project ? `${project.name} · ${folder || ''}` : folder || 'Выбрать папку или проект'
   const supportsDelegation = useStore((s) => s.meta?.supports_delegation)
   const teamCwd = supportsDelegation && folder ? folder : null
   const teamSize = useTeamSize(teamCwd)
@@ -163,11 +166,12 @@ export function Composer({ view }: { view: SessionView }) {
   const [cmdIndex, setCmdIndex] = useState(0)
   const running = view.state.running
 
-  // Codex ищет $-скилл у курсора. Команды Claude по-прежнему начинаются с «/».
+  // Codex использует $, API-провайдеры — /. У Claude остаётся нативное меню команд.
   const codex = currentEngine === 'codex'
   const prefix = codex ? '$' : '/'
-  const skill = useMemo(() => codex && caret !== null ? skillQueryAt(text, caret) : null, [codex, text, caret])
-  const slash = codex ? null : /^\/(\S*)$/.exec(text)
+  const localSkills = codex || isApi
+  const skill = useMemo(() => localSkills && caret !== null ? skillQueryAt(text, caret, prefix) : null, [localSkills, text, caret, prefix])
+  const slash = localSkills ? null : /^\/(\S*)$/.exec(text)
   // «@» в начале — список агентов (субагенты Claude / роли Codex) в том же меню
   const at = isApi ? null : /^@(\S*)$/.exec(text)
   const atMenu = !skill && !slash && !!at
@@ -186,7 +190,7 @@ export function Composer({ view }: { view: SessionView }) {
       }).catch(() => { if (!cancelled) setCommands([]) })
     }
     return () => { cancelled = true }
-  }, [commandQueryOpen, view.sid, view.engine])
+  }, [commandQueryOpen, view.sid, view.engine, view.cwd])
   const matches = useMemo(() => {
     if (slashQuery === null || !commands) return []
     const list = (atMenu ? agentCmds : commands).filter((c) => c.name.toLowerCase().includes(slashQuery) || c.aliases.some((a) => a.toLowerCase().startsWith(slashQuery)))
@@ -207,7 +211,7 @@ export function Composer({ view }: { view: SessionView }) {
     const el = ref.current
     if (skill && el) {
       const after = text.slice(skill.end)
-      const replacement = `$${c.name}${after ? '' : ' '}`
+      const replacement = `${prefix}${c.name}${after ? '' : ' '}`
       el.focus()
       el.setRangeText(replacement, skill.start, skill.end, 'end')
       const nextCaret = el.selectionEnd + (/^[ \t]/.test(after) ? 1 : 0)
@@ -221,7 +225,7 @@ export function Composer({ view }: { view: SessionView }) {
     setText(atMenu ? agentMention(codex ? 'codex' : 'claude', c.name) : `${prefix}${c.name} `)
     el?.focus()
   }
-  const draftParts = useMemo(() => skillParts(text, codex ? skillNames : []), [text, codex, skillNames])
+  const draftParts = useMemo(() => skillParts(text, localSkills ? skillNames : [], prefix), [text, localSkills, skillNames, prefix])
   const hasSkill = draftParts.some((part) => part.skill)
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
@@ -316,19 +320,21 @@ export function Composer({ view }: { view: SessionView }) {
 
   // Папка, режим, агент и модель: на телефоне — над полем, на ПК — в нижней строке. Рендерятся один раз.
   // При нехватке места первым сжимается агент: короткое название модели остаётся целым.
-  const folderControl = view.loaded && view.items.length === 0 && (
+  // У чата с сообщениями папку на телефоне меняют из меню чата: строка над полем там только для нового чата.
+  const folderControl = view.loaded && (view.items.length === 0 || !mobile) && (
     <>
-      <button ref={folderBtn} type="button" aria-label="Папка сессии" aria-haspopup="menu" aria-expanded={folderMenu}
-        disabled={changingFolder || conn !== 'online'} title={folder || 'Выбрать папку для сессии'} onClick={() => setFolderMenu(!folderMenu)}
+      <button ref={folderBtn} type="button" aria-label="Папка или проект сессии" aria-haspopup="menu" aria-expanded={folderMenu}
+        disabled={changingFolder || conn !== 'online' || view.state.running}
+        title={view.state.running ? 'Дождитесь окончания ответа, чтобы сменить папку' : folderTitle} onClick={() => setFolderMenu(!folderMenu)}
         className={`flex min-w-0 items-center gap-1 rounded-full text-xs text-muted hover:bg-surface2 hover:text-fg disabled:opacity-50 ${mobile ? `${CHIP} max-w-full` : 'h-7 max-w-[11rem] border border-line px-2.5'}`}>
         {changingFolder ? <Loader2 size={14} className="shrink-0 animate-spin" /> : <FolderOpen size={14} className="shrink-0" />}
-        <span className={`truncate ${mobile ? '' : 'cq-label'}`}>{folder ? folderLabel(folder) : 'Выбрать папку'}</span>
+        <span className={`truncate ${mobile ? '' : 'cq-label'}`}>{project ? project.name : folder ? folderLabel(folder) : view.items.length ? 'Без папки' : 'Выбрать папку'}</span>
         <ChevronDown size={11} className="shrink-0 opacity-60" />
       </button>
-      {folderMenu && <FolderPicker anchor={folderBtn} selected={folder} onClose={() => setFolderMenu(false)} onPick={async (path, picked) => {
+      {folderMenu && <FolderPicker anchor={folderBtn} selected={folder} selectedProject={view.projectId ?? null} onClose={() => setFolderMenu(false)} onPick={async (path, picked, projectId) => {
         setChangingFolder(true)
         try {
-          await setSessionFolder(view.sid, path)
+          await setSessionFolder(view.sid, path, projectId ?? null)
           setDocs((prev) => [...prev, ...picked.map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u }))].slice(0, 20))
         } finally {
           setChangingFolder(false)
@@ -624,7 +630,7 @@ export function Composer({ view }: { view: SessionView }) {
               {running && !hasContent ? (
                 <button
                   title="Остановить (Esc)"
-                  aria-label={queuedBadge ? `Остановить, в очереди: ${view.state.queued}` : undefined}
+                  aria-label={queuedBadge ? `Остановить, в очереди: ${view.state.queued}` : 'Остановить'}
                   onClick={() => stop(view.sid)}
                   className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-surface2 text-fg hover:bg-line"
                 >

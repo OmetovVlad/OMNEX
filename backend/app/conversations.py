@@ -9,6 +9,8 @@ import re
 import time
 import uuid
 
+from .skills import API_MENTION
+
 log = logging.getLogger(__name__)
 ENGINES = ("claude", "codex", "api")
 
@@ -53,19 +55,31 @@ class Conversations:
             except (OSError, ValueError, KeyError):
                 log.exception("Cannot read conversation %s", path)
 
-    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None):
+    def workspace(self, sid: str, create: bool = True) -> str:
+        """Рабочая папка простого чата (без папки проекта)."""
+        path = self.mgr.cfg.data_dir / "chats" / sid
+        if create:
+            path.mkdir(parents=True, exist_ok=True)
+        return str(path)
+
+    def project_id_for(self, folder: str | None) -> str | None:
+        """Проект, которому принадлежит папка (для чатов, созданных из нативных сессий)."""
+        projects = getattr(self.mgr, "projects", None)
+        project = projects.find_by_folder(folder) if projects and folder else None
+        return project["id"] if project else None
+
+    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None, project_id: str | None = None):
         if not re.fullmatch(r"[\w-]{1,128}", sid, flags=re.ASCII) or engine not in ENGINES:
             raise ValueError("Некорректная сессия или агент")
         folder = cwd or None
         if folder is None:
-            workspace = self.mgr.cfg.data_dir / "workspaces" / sid
-            workspace.mkdir(parents=True, exist_ok=True)
-            cwd = str(workspace)
+            cwd = self.workspace(sid)
         now = int(time.time() * 1000)
         accounts = dict(self.mgr.accounts.defaults)
         if child_sid:
             accounts[engine] = self.mgr.accounts.owner(child_sid, engine)
-        chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "engine": engine,
+        chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "projectId": project_id or None,
+            "engine": engine,
             "created": now, "updated": now, "title": "Новый чат", "accounts": accounts,
             "profile": accounts["claude"],
             "items": copy.deepcopy(items or []), "agents": {}})
@@ -112,14 +126,26 @@ class Conversations:
         worker = self.mgr.workers.get(sid)
         if worker and (worker.busy or not worker.queue.empty()):
             raise ValueError("Дождитесь окончания ответа перед первым переключением агента")
-        chat = self.create(sid, cwd, engine, items, sid)
+        chat = self.create(sid, cwd, engine, items, sid, project_id=self.project_id_for(cwd))
         if title:
             chat.data["title"] = title
             chat.save()
         return chat
 
+    def detach_project(self, project_id: str) -> int:
+        """Снять проект с чатов (папка чата остаётся): после удаления проекта."""
+        changed = 0
+        for chat in self.chats.values():
+            if chat.data.get("projectId") == project_id:
+                chat.data["projectId"] = None
+                if not chat.data.get("deleted"):
+                    chat.save()
+                changed += 1
+        return changed
+
     def session_list(self):
-        return [{"id": c.sid, "cwd": c.data["cwd"], "folder": c.data.get("folder", c.data["cwd"]), "title": c.data["title"],
+        return [{"id": c.sid, "cwd": c.data["cwd"], "folder": c.data.get("folder", c.data["cwd"]),
+                 "projectId": c.data.get("projectId") or None, "title": c.data["title"],
                  "created": c.data["created"], "updated": c.data["updated"],
                  "engine": c.engine, "engines": list(c.data["agents"]), "unified": True,
                  "accounts": c.account_ids(), "profile": c.account_ids()["claude"],
@@ -193,20 +219,83 @@ class Conversation:
             self.mgr.prefs.initialize(sid, engine)
         return agents[engine]["sid"]
 
-    def set_folder(self, folder: str | None):
+    def set_folder(self, folder: str | None, project_id: str | None = None):
         if self.items or self.busy or not self.queue.empty() or (self.task and not self.task.done()):
             raise ValueError("Папку можно выбрать до первого сообщения")
-        workspace = self.mgr.cfg.data_dir / "workspaces" / self.sid
-        if not folder:
-            workspace.mkdir(parents=True, exist_ok=True)
-        cwd = folder or str(workspace)
+        folder = folder or None
+        cwd = folder or self.store.workspace(self.sid)
         for engine, agent in self.data["agents"].items():
             if engine == "codex":
                 data = self.mgr.codex.get(agent["sid"])
                 data["cwd"] = cwd
                 self.mgr.codex.save(data)
-        self.data.update(cwd=cwd, folder=folder or None)
+            elif engine == "api":
+                data = self.mgr.api.get(agent["sid"])
+                if data is not None:
+                    data["cwd"] = cwd
+                    self.mgr.api.save(data)
+        self.data.update(cwd=cwd, folder=folder, projectId=project_id or None)
         self.save()
+
+    async def move(self, folder: str | None, project_id: str | None = None):
+        """Сменить папку (и проект) у чата, в котором уже есть сообщения.
+
+        Воркеры всех агентов останавливаются: они держат старую рабочую папку.
+        Codex и API продолжают собственную сессию в новой папке (Codex — тот же тред,
+        `exec resume <thread> -C <новая папка>`). Claude начинает новую нативную сессию
+        в новой папке: история перейдёт в неё при следующем сообщении механизмом общего чата
+        (cursor и seen_users сбрасываются, поэтому handoff включается целиком).
+        """
+        if self.busy or not self.queue.empty() or (self.task and not self.task.done()):
+            raise ValueError("Дождитесь окончания ответа, чтобы сменить папку")
+        folder = folder or None
+        project_id = project_id or None
+        cwd = folder or self.store.workspace(self.sid)
+        changed_folder = cwd != self.data["cwd"]
+        changed_project = (self.data.get("projectId") or None) != project_id
+        if not changed_folder:
+            if changed_project:
+                self.data["projectId"] = project_id
+                self.save()
+                self._publish_snapshot()
+            return
+        for agent in list(self.data["agents"].values()):
+            await self.mgr.close_worker(agent["sid"])
+        for engine, agent in list(self.data["agents"].items()):
+            child = agent["sid"]
+            if engine == "codex":
+                data = self.mgr.codex.get(child)
+                if data is not None:
+                    data["cwd"] = cwd
+                    self.mgr.codex.save(data)
+            elif engine == "api":
+                data = self.mgr.api.get(child)
+                if data is not None:
+                    data["cwd"] = cwd
+                    self.mgr.api.save(data)
+            else:
+                self._restart_claude(agent)
+        self.data.update(cwd=cwd, folder=folder, projectId=project_id)
+        self.save()
+        self._publish_snapshot()
+
+    def _restart_claude(self, agent: dict) -> None:
+        """Новая нативная сессия Claude в текущей папке чата; история уйдёт в неё при следующем ходе."""
+        old = agent["sid"]
+        prefs = dict(getattr(self.mgr.prefs, "data", {}).get(old) or {})
+        self.store.owners.pop(old, None)
+        new = str(uuid.uuid4())
+        agent.update(sid=new, cursor=0, seen_users=[])
+        agent.pop("state", None)
+        self.store.owners[new] = self
+        self.mgr.accounts.bind(new, self.data.get("accounts", {}).get("claude"))
+        self.mgr.prefs.initialize(new, "claude")
+        if prefs:
+            self.mgr.prefs.set(new, **{k: v for k, v in prefs.items() if k in ("model", "mode", "effort") and v is not None})
+
+    def _publish_snapshot(self) -> None:
+        self.mgr._publish(self.sid, self.snapshot())
+        self.mgr.publish_all({"type": "sessions_changed"})
 
     def save(self):
         self.data["running"] = self.busy
@@ -223,6 +312,7 @@ class Conversation:
     def snapshot(self):
         return {"type": "snapshot", "sid": self.sid, "cwd": self.data["cwd"],
                 "folder": self.data.get("folder", self.data["cwd"]),
+                "projectId": self.data.get("projectId") or None,
                 "items": copy.deepcopy(self.items), "engine": self.engine, "unified": True, "accounts": self.account_ids(),
                 "seq": self.seq, "state": self.state(),
                 "prefs": self.mgr.prefs.get(self.ensure_agent(self.engine))}
@@ -285,6 +375,7 @@ class Conversation:
 
     def send(self, text, images, files, engine, *, skill_mentions=None):
         child = self.ensure_agent(engine)
+        api_mentions = list(dict.fromkeys(API_MENTION.findall(text))) if engine == "api" else []
         media = [f"data:{i['media_type']};base64,{i['data']}" for i in images]
         if files:
             text += ("\n\n" if text else "") + "📎 Вложения (файлы на ПК):\n" + "\n".join(
@@ -292,14 +383,13 @@ class Conversation:
         index = len(self.items)
         item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text,
                 "images": len(images), "media": media, "engine": engine}
-        if engine == "codex" and skill_mentions:
+        if engine in ("codex", "api") and skill_mentions:
             item["skillMentions"] = skill_mentions
         self.add(item)
         if self.data["title"] == "Новый чат":
             self.data["title"] = text[:100] or "Вложения"
-        if index == 0:
-            self.data["updated"] = int(time.time() * 1000)
-        self._enqueue(child, engine, text, images, index)
+        self.data["updated"] = int(time.time() * 1000)
+        self._enqueue(child, engine, text, images, index, api_mentions)
         if index == 0:
             # Чат уже доступен в списке, даже если агент ещё не запустился.
             self.mgr.publish_all({"type": "sessions_changed"})
@@ -311,8 +401,8 @@ class Conversation:
         self.add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": note, "engine": engine})
         self._enqueue(child, engine, prompt, [], index)
 
-    def _enqueue(self, child, engine, text, images, index):
-        self.queue.put_nowait((child, engine, text, images, index))
+    def _enqueue(self, child, engine, text, images, index, api_mentions=None):
+        self.queue.put_nowait((child, engine, text, images, index, api_mentions))
         self.busy = True
         self.save()
         self.emit({"op": "state", **self.state()})
@@ -356,7 +446,7 @@ class Conversation:
     async def run(self):
         try:
             while not self.queue.empty():
-                child, engine, text, images, index = self.queue.get_nowait()
+                child, engine, text, images, index, api_mentions = self.queue.get_nowait()
                 self.stopped = False
                 if ready := self.mgr.cli_paused.get(engine):
                     # До окончания установки ход остаётся в очереди. «Стоп» отменяет только
@@ -397,7 +487,8 @@ class Conversation:
                             seen.add(encoded)
                 self.done = asyncio.get_running_loop().create_future()
                 try:
-                    await self.mgr.send(child, prompt, self.data["cwd"], attached, _native=True)
+                    await self.mgr.send(child, prompt, self.data["cwd"], attached, _native=True,
+                                        skill_mentions=api_mentions or None)
                     await self.done
                     if compact:
                         self.mgr.limit_waits.hits.pop(self.sid, None)  # сжатие истории само не продолжаем
@@ -438,7 +529,7 @@ class Conversation:
         if self.waiting_for_cli:
             self.waiting_for_cli.cancel()
         while not self.queue.empty():
-            _, engine, _, _, index = self.queue.get_nowait()
+            _, engine, _, _, index, _ = self.queue.get_nowait()
             self._cancel_message(index)
         if self.active_sid:
             await self.mgr.stop(self.active_sid, _native=True)

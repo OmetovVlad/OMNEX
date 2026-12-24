@@ -1,4 +1,4 @@
-import { Check, Pencil, Plus, RotateCw, Trash2 } from '../lib/icons'
+import { Check, EyeOff, Pencil, Plus, RotateCw, Trash2 } from '../lib/icons'
 import { useMemo, useState, type FormEvent } from 'react'
 import { api } from '../api'
 import { applyAccounts, setDefaultAccount, toast, useStore } from '../store'
@@ -38,6 +38,7 @@ export function Providers({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [modelId, setModelId] = useState('')
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key)
@@ -70,6 +71,22 @@ export function Providers({ onClose }: { onClose: () => void }) {
   const refresh = (account: AccountInfo) => run(account.id, async () => {
     applyAccounts(await api<AccountsState>(`/api/accounts/${account.id}/models`, { method: 'POST' }))
     toast('Список моделей обновлён')
+  })
+  const setManualModel = (account: AccountInfo, id: string, enabled: boolean) => run('manual-model', async () => {
+    applyAccounts(await api<AccountsState>(`/api/accounts/${account.id}/models/manual`, {
+      method: 'PUT',
+      json: { model_id: id, enabled },
+    }))
+    if (enabled) setModelId('')
+    toast(enabled ? 'Модель добавлена' : 'Модель убрана из добавленных вручную')
+  })
+  const toggleManualOnly = (account: AccountInfo) => run('manual-only', async () => {
+    const enabled = !(account.only_manual_models ?? false)
+    applyAccounts(await api<AccountsState>(`/api/accounts/${account.id}/models/manual-only`, {
+      method: 'PUT',
+      json: { enabled },
+    }))
+    toast(enabled ? 'Показываю только добавленные вручную' : 'Показываю все модели')
   })
   const remove = (account: AccountInfo) => {
     if (!window.confirm(`Удалить API-провайдер «${account.name}»? Чаты останутся, но этот агент в них станет недоступен.`)) return
@@ -146,7 +163,12 @@ export function Providers({ onClose }: { onClose: () => void }) {
                         meta={<>
                           <StatusDot tone={tone} /><span className={`shrink-0 ${tone === 'text-muted' ? '' : tone}`}>{text}</span>
                           <span className="text-faint">·</span>
-                          <button type="button" aria-expanded={expanded === a.id} className="shrink-0 hover:text-fg hover:underline" onClick={() => setExpanded(expanded === a.id ? null : a.id)}>
+                          <button type="button" aria-expanded={expanded === a.id} title="Управлять моделями" disabled={!!busy}
+                            className="shrink-0 hover:text-fg hover:underline" onClick={() => {
+                              setExpanded(expanded === a.id ? null : a.id)
+                              setModelId('')
+                              setError('')
+                            }}>
                             {models.length} {plural(models.length, 'модель', 'модели', 'моделей')}
                           </button>
                           <span className="min-w-0 truncate font-mono text-[11px] text-faint" title={a.base_url || undefined}>· {host(a.base_url)}</span>
@@ -165,14 +187,44 @@ export function Providers({ onClose }: { onClose: () => void }) {
                         </>}
                       >
                         {expanded === a.id && (
-                          <div className="mt-3 ml-11 max-h-48 overflow-y-auto rounded-xl border border-line bg-surface px-3 py-2 text-xs">
-                            {models.map((m) => (
-                              <div key={m.value} className="flex gap-3 py-[3px]">
-                                <span className="min-w-0 flex-1 truncate">{m.displayName}</span>
-                                {m.displayName !== m.value && <span className="meta shrink-0 truncate">{m.value}</span>}
+                          <div className="mt-3 space-y-3 md:ml-11">
+                            <form onSubmit={(e) => { e.preventDefault(); void setManualModel(a, modelId.trim(), true) }} className="space-y-1.5">
+                              <label htmlFor={`model-id-${a.id}`} className={fieldLabel}>ID модели</label>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input id={`model-id-${a.id}`} value={modelId} onChange={(e) => setModelId(e.target.value)}
+                                  required maxLength={256} placeholder="Например, openrouter/auto"
+                                  autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={!!busy}
+                                  className={`${input} min-w-32 flex-1 font-mono`} />
+                                <button className={primary} disabled={!!busy || !modelId.trim()}><Plus size={14} /> Добавить по ID</button>
                               </div>
-                            ))}
-                            {!models.length && <div className="text-faint">Список пуст — обновите его</div>}
+                              <p className="text-xs text-faint">Укажите точный ID из документации провайдера. Доступность проверится при первом запросе к модели.</p>
+                            </form>
+                            {models.length > 0 && (
+                              <div className="space-y-2">
+                                <button type="button" onClick={() => toggleManualOnly(a)}
+                                  className={`flex items-center gap-2 rounded-full border px-2 py-1 text-xs ${a.only_manual_models ? 'bg-surface2 text-fg border-accent' : 'border-line text-muted hover:bg-surface2 hover:text-fg'}`}>
+                                  <EyeOff size={12} className={a.only_manual_models ? 'text-accent' : 'text-muted'} />
+                                  <span>{a.only_manual_models ? 'Все модели' : 'Только вручную'}</span>
+                                </button>
+                                <div className="max-h-48 overflow-y-auto rounded-xl border border-line bg-surface px-3 py-2 text-xs">
+                                  {((a.only_manual_models ?? false) ? models.filter((m) => m.manual) : models).map((m) => (
+                                    <div key={m.value} className="flex min-h-7 items-center gap-2">
+                                      <div className="min-w-0 flex-1" title={m.value}>
+                                        <div className="truncate">{m.displayName}</div>
+                                        {m.displayName !== m.value && <div className="meta truncate">{m.value}</div>}
+                                      </div>
+                                      {m.manual && <>
+                                        <span className="text-faint">Вручную</span>
+                                        <button type="button" className={dangerIcon} disabled={!!busy}
+                                          aria-label={`Убрать вручную добавленную модель ${m.value}`}
+                                          onClick={() => { void setManualModel(a, m.value, false) }}><Trash2 size={13} /></button>
+                                      </>}
+                                    </div>
+                                  ))}
+                                  {(a.only_manual_models ?? false) && !models.some((m) => m.manual) && <div className="text-faint">Нет моделей, добавленных вручную</div>}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )}
                       </ListRow>
@@ -184,7 +236,7 @@ export function Providers({ onClose }: { onClose: () => void }) {
                 </div>}
               </section>
               <p className="px-1 text-xs leading-relaxed text-faint">
-                Модели работают с папкой проекта через инструменты: чтение, поиск, правки, команды и веб-страницы. Разрешения — по режиму чата, как у Claude. MCP и скиллы пока не подключаются.
+                Модели работают с папкой проекта через инструменты по разрешениям чата. Введите / в чате, чтобы выбрать локальный скилл Codex или Claude. Инструкции выбранного скилла отправляются провайдеру вместе с запросом.
               </p>
             </div>
           )}

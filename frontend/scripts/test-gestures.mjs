@@ -1,7 +1,7 @@
 // Жесты на телефоне: node scripts/test-gestures.mjs <token> <порт> <sid>
 import { chromium } from 'playwright-core'
 const [token, port, sid] = process.argv.slice(2)
-const b = await chromium.launch({ channel: 'msedge' })
+const b = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 const c = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
 await c.addInitScript((t) => sessionStorage.setItem('token', t), token)
 const p = await c.newPage()

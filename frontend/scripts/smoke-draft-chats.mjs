@@ -15,7 +15,7 @@ try {
     await page.route('https://telegram.org/**', route => route.abort())
     await page.goto(origin + '/test-login')
     const text = page.locator('textarea')
-    const folder = page.getByRole('button', { name: 'Папка сессии' })
+    const folder = page.getByRole('button', { name: 'Папка или проект сессии' })
     const nav = page.locator('aside.app-sidebar nav')
     const row = title => nav.locator('button').filter({ hasText: title })
     const tab = title => page.locator('.tab-pill').filter({ hasText: title })
@@ -28,7 +28,7 @@ try {
     }
     const send = () => page.getByRole('button', { name: 'Отправить', exact: true }).click()
     await text.waitFor()
-    const [{ path: cwd, name }] = await (await page.request.get(origin + '/api/projects')).json()
+    const [{ name, folders: [{ path: cwd }] }] = await (await page.request.get(origin + '/api/projects')).json()
     const create = async () => (await (await page.request.post(origin + '/api/sessions', { data: { cwd } })).json()).id
     const start = await create()
     const old = await create()
@@ -56,7 +56,7 @@ try {
 
     const plus = async () => {
       if (mobile) await page.getByTitle('Новый чат в этом проекте').click()
-      else await nav.getByTitle('Новая сессия в ' + name, { exact: true }).click()
+      else await nav.getByTitle(`Новая сессия в проекте «${name}»`, { exact: true }).click()
     }
     const newProjectChat = async () => {
       const prev = page.url()

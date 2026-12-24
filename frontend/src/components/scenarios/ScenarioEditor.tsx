@@ -4,6 +4,7 @@ import { api } from '../../api'
 import { Select } from '../Dropdown'
 import { Window, WindowBody } from '../Window'
 import { openScenarios, toast, useStore } from '../../store'
+import { baseName, foldPath } from '../../lib/format'
 import { deleteScenario, saveScenario, useScenarios } from '../../scenarios/store'
 import type { LinearInfo, LinearTeam, LinearTrigger, Scenario, Stand, Step, StepType } from '../../scenarios/types'
 import { PageHeader } from './RunView'
@@ -172,6 +173,7 @@ export function ScenarioEditor({ id }: { id: string }) {
 
 function EditorForm({ saved }: { saved: Scenario }) {
   const projects = useStore((s) => s.projects)
+  const knownFolders = useStore((s) => s.knownFolders)
   const meta = useStore((s) => s.meta)
   const accounts = useStore((s) => s.accounts)
   const [draft, setDraft] = useState<Scenario>(() => structuredClone(saved))
@@ -182,6 +184,25 @@ function EditorForm({ saved }: { saved: Scenario }) {
   const [fresh, setFresh] = useState<string | null>(null)
   // status — только для чтения и меняется сервером: в сравнении не участвует
   const dirty = useMemo(() => JSON.stringify({ ...draft, status: null }) !== JSON.stringify({ ...saved, status: null }), [draft, saved])
+  // папки проектов и подпапки PROJECT_ROOTS — подсказки для папки репозитория
+  const folderOptions = useMemo(() => {
+    const out: { value: string; label: string; hint?: string }[] = []
+    const add = (option: { value: string; label: string; hint?: string }) => {
+      if (option.value && !out.some((item) => foldPath(item.value) === foldPath(option.value))) out.push(option)
+    }
+    for (const project of projects.filter((item) => !item.hidden)) {
+      for (const folder of project.folders) {
+        add({
+          value: folder.path,
+          label: project.folders.length > 1 ? `${project.name} · ${baseName(folder.path)}` : project.name,
+          hint: folder.path,
+        })
+      }
+    }
+    for (const folder of knownFolders) add({ value: folder.path, label: folder.root ? folder.path : folder.name, hint: folder.root ? undefined : folder.path })
+    add({ value: draft.project.cwd, label: draft.project.cwd })
+    return out
+  }, [projects, knownFolders, draft.project.cwd])
   const linearUsed = !!draft.trigger || draft.steps.some((s) => s.type === 'linear')
   const linear = useLinear(draft.trigger?.team || undefined, linearUsed)
 
@@ -256,8 +277,7 @@ function EditorForm({ saved }: { saved: Scenario }) {
               <Section title="Проект и Git" hint="Агенты работают в отдельной рабочей копии (git worktree), основная папка не меняется">
                 <Field title="Папка репозитория">
                   <Select className={input} title="Проект" placeholder="Выберите папку…" value={draft.project.cwd} onChange={(cwd) => upProject({ cwd })}
-                    options={[...projects.map((p) => ({ value: p.path, label: p.root ? p.path : p.name, hint: p.root ? undefined : p.path })),
-                      ...(draft.project.cwd && !projects.some((p) => p.path === draft.project.cwd) ? [{ value: draft.project.cwd, label: draft.project.cwd }] : [])]} />
+                    options={folderOptions} />
                 </Field>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field title="Базовая ветка" hint="От неё создаются ветки задач"><input className={`${input} font-mono`} value={draft.project.base_branch} onChange={(e) => upProject({ base_branch: e.target.value.trim() })} /></Field>

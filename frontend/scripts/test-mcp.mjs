@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile })
@@ -19,7 +19,7 @@ try {
       else if (url.pathname === '/api/limits/codex') data = { limits: null }
       else if (url.pathname === '/api/jobs') data = { tasks: [], status: { state: 'idle' }, found: true }
       else if (url.pathname === '/api/meta') data = { models: [], codex_models: [], roots: [] }
-      else if (url.pathname === '/api/projects' || url.pathname === '/api/sessions') data = []
+      else if ((url.pathname === '/api/projects' || url.pathname === '/api/projects/known-folders' || url.pathname === '/api/sessions')) data = []
       else if (url.pathname === '/api/accounts') data = { accounts: [{ id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: null } }
       else if (url.pathname === '/api/skills') data = []
       else if (url.pathname.endsWith('/caps')) data = { commands: [], agents: [], mcp: [], context: { categories: [] } }

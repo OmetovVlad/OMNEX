@@ -33,6 +33,7 @@ await page.route('**/api/**', async route => {
     '/api/auth/me': { authenticated: true, totp: false },
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default' },
     '/api/projects': [],
+    '/api/projects/known-folders': [],
     '/api/accounts': { accounts: [{ id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: null } },
     '/api/sessions': sessions,
     '/api/jobs': { engine: 'codex', tasks: [], status: { state: 'idle', error: null, at: null }, found: true },
