@@ -159,9 +159,9 @@ def _move_workspace(cfg, refs: dict[str, list[tuple[str, Path, dict]]], claude_d
                 continue
             try:
                 new.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(old), str(new))
+                old.rename(new)  # не shutil.move: занятую папку он скопировал бы и наполовину удалил
             except OSError:
-                log.warning("Не удалось перенести рабочую папку %s", old, exc_info=True)
+                log.warning("Рабочая папка %s занята — чат продолжит работать в ней", old, exc_info=True)
                 continue
         elif not new.is_dir():
             continue  # ни старой, ни новой папки; если новая есть — её перенёс прерванный прошлый запуск
@@ -224,7 +224,7 @@ def migrate(cfg, *, claude_projects_dirs: list[Path] | None = None) -> dict:
     candidates: dict[str, str] = {}
     for kind, _, data in chats:
         folder = _folder_of(cfg, kind, data)
-        if not folder:
+        if not folder or data.get("items") == []:  # пустой чат, открытый без единого сообщения, — не повод для проекта
             continue
         key = norm_path(folder)
         if key in candidates:

@@ -547,7 +547,8 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
     .filter((project) => !project.hidden)
     .map((project) => {
       const items = listed.byProject.get(project.id) || []
-      const updated = Math.max(project.updatedAt || 0, items[0]?.updated || 0)
+      // Порядок — по последнему чату; у проекта без чатов — по времени создания, новый проект сверху.
+      const updated = items[0]?.updated || project.createdAt || 0
       return { project, key: `project:${project.id}`, items, updated }
     })
     .sort((a, b) => b.updated - a.updated), [projects, listed])

@@ -29,6 +29,9 @@ def read_json(path: Path):
     return json.loads(path.read_text("utf-8"))
 
 
+MESSAGE = {"kind": "user", "id": "u1", "text": "привет"}
+
+
 class MigrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -46,15 +49,15 @@ class MigrationTests(unittest.TestCase):
         self.cfg.path_allowed = lambda path: Config.path_allowed(self.cfg, path)
         # Разговоры: в папке, простой чат и старый без поля folder.
         write_json(self.data_dir / "conversations" / "c-alpha.json",
-                   {"id": "c-alpha", "cwd": str(self.alpha), "folder": str(self.alpha), "items": []})
+                   {"id": "c-alpha", "cwd": str(self.alpha), "folder": str(self.alpha), "items": [MESSAGE]})
         write_json(self.data_dir / "conversations" / f"{self.sid_simple}.json",
-                   {"id": self.sid_simple, "cwd": str(self.workspace), "folder": None, "items": []})
+                   {"id": self.sid_simple, "cwd": str(self.workspace), "folder": None, "items": [MESSAGE]})
         write_json(self.data_dir / "conversations" / "c-legacy.json",
-                   {"id": "c-legacy", "cwd": str(self.beta), "items": []})
+                   {"id": "c-legacy", "cwd": str(self.beta), "items": [MESSAGE]})
         write_json(self.data_dir / "codex" / "x-alpha.json",
-                   {"id": "x-alpha", "cwd": str(self.alpha), "items": []})
+                   {"id": "x-alpha", "cwd": str(self.alpha), "items": [MESSAGE]})
         write_json(self.data_dir / "codex" / "x-simple.json",
-                   {"id": "x-simple", "cwd": str(self.workspace), "items": []})
+                   {"id": "x-simple", "cwd": str(self.workspace), "items": [MESSAGE]})
         write_json(self.data_dir / "api_sessions" / "a-alpha.json",
                    {"id": "a-alpha", "cwd": str(self.alpha), "messages": []})
         write_json(self.data_dir / "hidden-projects.json",
@@ -147,7 +150,7 @@ class MigrationTests(unittest.TestCase):
         workspace = self.data_dir / "workspaces" / extra
         workspace.mkdir()
         write_json(self.data_dir / "conversations" / f"{extra}.json",
-                   {"id": extra, "cwd": str(workspace), "folder": None, "items": []})
+                   {"id": extra, "cwd": str(workspace), "folder": None, "items": [MESSAGE]})
         real = projects_migrate.save_json
 
         def locked(path, data):
@@ -193,7 +196,7 @@ class MigrationTests(unittest.TestCase):
         outside = self.root / "elsewhere"
         outside.mkdir()
         write_json(self.data_dir / "conversations" / "c-outside.json",
-                   {"id": "c-outside", "cwd": str(outside), "folder": str(outside), "items": []})
+                   {"id": "c-outside", "cwd": str(outside), "folder": str(outside), "items": [MESSAGE]})
         write_json(self.data_dir / "conversations" / "c-missing.json",
                    {"id": "c-missing", "cwd": str(self.projects_root / "gone"), "folder": str(self.projects_root / "gone")})
         self.run_migration()
@@ -208,9 +211,9 @@ class MigrationTests(unittest.TestCase):
         nested = container / "nested"
         nested.mkdir(parents=True)
         write_json(self.data_dir / "conversations" / "c-container.json",
-                   {"id": "c-container", "cwd": str(container), "folder": str(container), "items": []})
+                   {"id": "c-container", "cwd": str(container), "folder": str(container), "items": [MESSAGE]})
         write_json(self.data_dir / "conversations" / "c-nested.json",
-                   {"id": "c-nested", "cwd": str(nested), "folder": str(nested), "items": []})
+                   {"id": "c-nested", "cwd": str(nested), "folder": str(nested), "items": [MESSAGE]})
         self.run_migration()
         projects = Projects(self.cfg)
         names = sorted(p["name"] for p in projects.public())
@@ -229,12 +232,12 @@ class MigrationTests(unittest.TestCase):
             (folder / "docs").mkdir(parents=True)
             for name, path in ((folder.name, folder), (f"{folder.name}-docs", folder / "docs")):
                 write_json(self.data_dir / "conversations" / f"c-{name}.json",
-                           {"id": f"c-{name}", "cwd": str(path), "folder": str(path), "items": []})
+                           {"id": f"c-{name}", "cwd": str(path), "folder": str(path), "items": [MESSAGE]})
         (repo / ".git").mkdir()
         (worktree / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
         # общая папка над ними — без репозитория, она по-прежнему контейнер
         write_json(self.data_dir / "conversations" / "c-root.json",
-                   {"id": "c-root", "cwd": str(self.projects_root), "folder": str(self.projects_root), "items": []})
+                   {"id": "c-root", "cwd": str(self.projects_root), "folder": str(self.projects_root), "items": [MESSAGE]})
         self.run_migration()
         projects = Projects(self.cfg)
         for folder in (repo, worktree):
@@ -243,6 +246,19 @@ class MigrationTests(unittest.TestCase):
                                  projects.find_by_folder(str(path))["id"])
         self.assertIsNone(projects.find_by_folder(str(self.projects_root)))
         self.assertNotIn("projectId", read_json(self.data_dir / "conversations" / "c-root.json"))
+
+    def test_empty_chat_does_not_create_project(self):
+        # Чат открыли в папке, но ничего не написали: проект из него не нужен, а в чужой он попадает.
+        unused = self.root / "Projects" / "unused"
+        unused.mkdir(parents=True)
+        for name, folder in (("c-unused", unused), ("c-alpha-empty", self.alpha)):
+            write_json(self.data_dir / "conversations" / f"{name}.json",
+                       {"id": name, "cwd": str(folder), "folder": str(folder), "items": []})
+        self.run_migration()
+        projects = Projects(self.cfg)
+        self.assertIsNone(projects.find_by_folder(str(unused)))
+        self.assertEqual(read_json(self.data_dir / "conversations" / "c-alpha-empty.json")["projectId"],
+                         projects.find_by_folder(str(self.alpha))["id"])
 
     def test_same_folder_names_get_distinct_project_names(self):
         other = self.projects_root / "group"
