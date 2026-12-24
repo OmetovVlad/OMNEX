@@ -145,6 +145,26 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("projectId", read_json(self.data_dir / "conversations" / "c-outside.json"))
         self.assertNotIn("projectId", read_json(self.data_dir / "conversations" / "c-missing.json"))
 
+    def test_container_folder_is_not_a_project(self):
+        # Папка с другими проектами внутри — каталог проектов, а не проект: чаты в ней остаются с папкой.
+        container = self.projects_root / "container"
+        nested = container / "nested"
+        nested.mkdir(parents=True)
+        write_json(self.data_dir / "conversations" / "c-container.json",
+                   {"id": "c-container", "cwd": str(container), "folder": str(container), "items": []})
+        write_json(self.data_dir / "conversations" / "c-nested.json",
+                   {"id": "c-nested", "cwd": str(nested), "folder": str(nested), "items": []})
+        self.run_migration()
+        projects = Projects(self.cfg)
+        names = sorted(p["name"] for p in projects.public())
+        self.assertEqual(names, ["alpha", "beta", "nested"])
+        self.assertIsNone(projects.find_by_folder(str(container)))
+        chat = read_json(self.data_dir / "conversations" / "c-container.json")
+        self.assertEqual(chat["folder"], str(container))
+        self.assertNotIn("projectId", chat)
+        self.assertEqual(read_json(self.data_dir / "conversations" / "c-nested.json")["projectId"],
+                         projects.find_by_folder(str(nested))["id"])
+
     def test_same_folder_names_get_distinct_project_names(self):
         other = self.projects_root / "group"
         duplicate = other / "alpha"

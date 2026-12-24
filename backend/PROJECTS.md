@@ -46,7 +46,9 @@ backend/data/
   `sessinfo.is_internal_workspace` не считает `data/chats` внутренней. `Manager.projects`;
   WS `projects_changed`. DoD: `scripts/test_projects.py`.
 - [x] **2. Миграция (1 д).** `backend/app/projects_migrate.py`, однократно при старте без
-  `projects.json`: папки из чатов/codex/api → проекты; `projectId` всем чатам; `hidden-projects.json`
+  `projects.json`: папки из чатов/codex/api → проекты (папки-контейнеры, внутри которых лежат другие
+  папки-кандидаты, проектами не становятся — их чаты остаются чатами с папкой); `projectId` всем
+  чатам; `hidden-projects.json`
   → `hidden/hiddenAt` (запись `{path: null}` игнорируется); `data/workspaces/<sid>` простых чатов
   → `data/chats/<sid>` с обновлением `cwd` и переносом транскриптов Claude
   (`claude_agent_sdk._internal.sessions._sanitize_path`). Ничего не удаляем; при сбое переноса
@@ -88,7 +90,7 @@ backend/data/
 2. Старые `data/workspaces/<sid>` переносятся в `data/chats/<sid>`; при сбое — остаются на месте.
 3. Чат с папкой без проекта разрешён и показывается в «Чатах» с меткой папки.
 4. Скрытие «Без папки» (`hidden-projects.json`, `{path: null}`) не переносится.
-5. Названия секций: «Чаты» и «Проекты».
+5. Названия секций и порядок: «Проекты», под ними «Чаты».
 6. Проект не создаётся автоматически при выборе папки у чата.
 
 ## Объём

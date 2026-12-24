@@ -519,7 +519,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const jobsUnread = [...jobSids].some((id) => unread.has(id) && !running.has(id))
   const inJobs = page === 'jobs' || (page === 'chat' && !!current && jobSids.has(current))
 
-  // Секция «Чаты» — чаты без проекта (простой чат или чат с папкой), «Проекты» — чаты с projectId.
+  // Сверху секция «Проекты» (чаты с projectId), ниже — «Чаты»: простой чат или чат с папкой без проекта.
   // Скрытые проекты и их чаты из панели убраны; вернуть их можно в меню аккаунта.
   const projects = useStore((s) => s.projects)
   const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
@@ -719,10 +719,6 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
           )}
         </div>
         <nav aria-label="Чаты и проекты" className="shrink-0 px-2 pb-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
-          {standalone.length > 0 && <>
-            <div className="caption pt-3 pb-1.5">Чаты</div>
-            {standalone.map((s) => renderChat(s, !!sessionFolder(s)))}
-          </>}
           <div className="caption flex items-center justify-between pt-3 pb-1.5">
             <span>Проекты</span>
             <button
@@ -795,6 +791,10 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
               </div>
             )
           })}
+          {standalone.length > 0 && <>
+            <div className="caption pt-3 pb-1.5">Чаты</div>
+            {standalone.map((s) => renderChat(s, !!sessionFolder(s)))}
+          </>}
           {standalone.length === 0 && visible.length === 0 && (
             <div className="px-3 py-8 text-center text-sm text-faint">
               {query ? 'Ничего не найдено' : chatFilter === 'profile' ? `У ${filterLabel} чатов пока нет` : 'Чатов и проектов пока нет'}

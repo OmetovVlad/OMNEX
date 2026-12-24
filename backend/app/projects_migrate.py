@@ -154,6 +154,20 @@ def _move_workspace(cfg, refs: dict[str, list[tuple[str, Path, dict]]], claude_d
     return moves
 
 
+def _without_containers(candidates: dict[str, str]) -> dict[str, str]:
+    """Убирает папки-контейнеры: в них лежат другие папки-кандидаты, это каталог проектов, а не проект.
+
+    Чаты в такой папке остаются чатами с папкой без проекта.
+    """
+    paths = {key: Path(key) for key in candidates}
+    containers = {key for key, path in paths.items()
+                  if any(other != key and other_path.is_relative_to(path) for other, other_path in paths.items())}
+    if containers:
+        log.info("Папки-контейнеры остаются без проекта: %s",
+                 ", ".join(sorted(candidates[key] for key in containers)))
+    return {key: path for key, path in candidates.items() if key not in containers}
+
+
 def _apply_chat(cfg, kind: str, file: Path, data: dict, project_ids: dict[str, str], moves: dict[str, str]) -> bool:
     changed = False
     folder = _folder_of(cfg, kind, data)
@@ -196,6 +210,7 @@ def migrate(cfg, *, claude_projects_dirs: list[Path] | None = None) -> dict:
             continue
         if Path(folder).is_dir() and cfg.path_allowed(folder):
             candidates[key] = folder
+    candidates = _without_containers(candidates)
     # 2. Проект на каждую папку; имя — по папке, при совпадении с родителем.
     projects = Projects(cfg)
     taken = {item["name"] for item in projects.public()}

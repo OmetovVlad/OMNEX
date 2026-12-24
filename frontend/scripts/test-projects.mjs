@@ -1,4 +1,4 @@
-// Проекты и чаты в левой панели: секции «Чаты»/«Проекты», привязка чата к проекту и папке,
+// Проекты и чаты в левой панели: секции «Проекты»/«Чаты», привязка чата к проекту и папке,
 // создание и изменение проекта, новая сессия в проекте. Офлайн: API и WebSocket замоканы.
 // Usage: start `npx vite --port 5199 --strictPort`, then `TEST_ORIGIN=http://127.0.0.1:5199 node scripts/test-projects.mjs`.
 import assert from 'node:assert/strict'
@@ -158,6 +158,10 @@ try {
   await nav.getByText('Чат Beta', { exact: true }).waitFor()
   // Простой чат и чат без папки не имеют метки папки.
   assert.equal(await nav.locator('button', { hasText: 'Просто чат' }).getByText('Без папки').count(), 0)
+  // Порядок секций: все проекты выше чатов без проекта.
+  const navText = await nav.innerText()
+  assert(navText.indexOf('Чат Beta') < navText.indexOf('Чаты'))
+  assert(navText.indexOf('Чат Beta') < navText.indexOf('Просто чат'))
 
   // Привязка чата к проекту из меню «…»: папка становится основной папкой проекта.
   await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).click()
