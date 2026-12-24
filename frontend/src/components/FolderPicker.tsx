@@ -11,7 +11,7 @@ import { ProjectAvatar } from './ProjectAvatar'
 const coarse = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 
 /**
- * Выбор папки или проекта для пустого чата: «Без папки» — простой чат, проект — чат проекта
+ * Выбор папки или проекта для чата: «Без папки» — простой чат, проект — чат проекта
  * (папка проекта по умолчанию основная), папка — чат с папкой без проекта.
  */
 export function FolderPicker({ anchor, selected, selectedProject, onPick, onClose }: {

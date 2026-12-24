@@ -203,7 +203,7 @@ function ChatMenu({ session }: { session: SessionInfo }) {
           selected={folder}
           selectedProject={session.projectId ?? null}
           onClose={close}
-          onPick={async (path) => { await setSessionFolder(session.id, path, null) }}
+          onPick={async (path, _files, projectId) => { await setSessionFolder(session.id, path, projectId ?? null) }}
         />
       )}
     </>
