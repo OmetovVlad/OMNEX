@@ -225,6 +225,8 @@ try {
   await nav.getByRole('button', { name: 'Новый проект', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Новый проект' })
   await dialog.getByLabel('Название').fill('Gamma Project')
+  assert.equal(await dialog.locator('.explorer').count(), 0)
+  await dialog.getByRole('button', { name: 'Добавить папку…', exact: true }).click()
   const explorer = dialog.locator('.explorer')
   await explorer.getByRole('button', { name: new RegExp(GAMMA) }).first().click()
   await explorer.getByRole('button', { name: 'Добавить папку' }).click()
@@ -240,6 +242,9 @@ try {
   await page.getByRole('menuitem', { name: 'Настроить проект…' }).click()
   const edit = page.getByRole('dialog', { name: 'Проект «Alpha»' })
   await edit.getByLabel('Название').fill('Alpha Pro')
+  // Выбор папки не открыт сразу — только по кнопке «Добавить папку…».
+  assert.equal(await edit.locator('.explorer').count(), 0)
+  await edit.getByRole('button', { name: 'Добавить папку…', exact: true }).click()
   // Выбор папки открыт на основной папке проекта: выбираем вложенную папку Delta.
   const editExplorer = edit.locator('.explorer')
   await editExplorer.locator('[aria-label="Вложенные папки"]').getByRole('button', { name: 'Delta', exact: true }).click()
@@ -274,6 +279,7 @@ try {
   await page.getByRole('button', { name: 'Сессия в новом проекте', exact: true }).click()
   const newDialog = page.getByRole('dialog', { name: 'Новый проект' })
   await newDialog.getByLabel('Название').fill('Omega')
+  await newDialog.getByRole('button', { name: 'Добавить папку…', exact: true }).click()
   const omegaExplorer = newDialog.locator('.explorer')
   await omegaExplorer.getByRole('button', { name: /Omega/ }).first().click()
   await omegaExplorer.getByRole('button', { name: 'Добавить папку' }).click()

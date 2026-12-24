@@ -1,4 +1,4 @@
-import { Check, FolderOpen, Star, Trash2 } from '../lib/icons'
+import { Check, FolderOpen, Plus, Star, Trash2 } from '../lib/icons'
 import { useState } from 'react'
 import { foldPath } from '../lib/format'
 import { folderLabel, primaryFolder } from '../lib/sessions'
@@ -22,6 +22,8 @@ export function ProjectDialog() {
   const [name, setName] = useState(project?.name ?? '')
   const [folders, setFolders] = useState<string[]>(() => (project ? project.folders.map((folder) => folder.path) : []))
   const [primaryPath, setPrimaryPath] = useState<string | null>(project ? primaryFolder(project) : null)
+  // Выбор папки открывается по кнопке, а не сразу: окно проекта не должно пугать пустым проводником.
+  const [browse, setBrowse] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const close = () => closeProjectDialog()
@@ -160,24 +162,38 @@ export function ProjectDialog() {
                 </div>
               )
             })}
-            {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — выберите её ниже</div>}
+            {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — добавьте первую</div>}
           </div>
+          {!browse && (
+            <button type="button" disabled={busy} onClick={() => setBrowse(true)} title="Выбрать папку из разрешённых"
+              className={`${ghost} mt-2`}>
+              <Plus size={14} /> Добавить папку…
+            </button>
+          )}
         </div>
-        <div>
-          <div className="overflow-hidden rounded-xl border border-line">
-            <div className="h-[320px] min-h-0">
-              <FolderChooser
-                initialPath={folders[0] || undefined}
-                added={folders}
-                pickLabel="Добавить папку"
-                onPick={(path) => addFolder(path)}
-              />
+        {browse && (
+          <div>
+            <div className="overflow-hidden rounded-xl border border-line">
+              <div className="h-[320px] min-h-0">
+                <FolderChooser
+                  initialPath={folders[0] || undefined}
+                  added={folders}
+                  pickLabel="Добавить папку"
+                  onPick={(path) => { addFolder(path); setBrowse(false) }}
+                />
+              </div>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <p className="text-[11px] leading-relaxed text-faint">
+                Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.
+              </p>
+              <button type="button" className={ghost} onClick={() => setBrowse(false)}>Скрыть выбор</button>
             </div>
           </div>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-faint">
-            Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.
-          </p>
-        </div>
+        )}
+        {!browse && <p className="text-[11px] leading-relaxed text-faint">
+          Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.
+        </p>}
         <div className="flex items-center gap-2 border-t border-line pt-3">
           <button className={primary} disabled={busy || !folders.length} onClick={() => void save()}>
             <Check size={15} /> {project ? 'Сохранить' : 'Создать проект'}
