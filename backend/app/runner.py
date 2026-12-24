@@ -23,6 +23,7 @@ from .config import PERMISSION_MODES, Config
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
 from .conversations import Conversations
+from .projects import Projects
 from .activity import Activity
 from .agents import Registry
 from .claude_agents import ClaudeAgents, Loader as ClaudeAgentsLoader
@@ -618,6 +619,8 @@ class Manager:
         self.limits_by: dict[str, dict] = data
         self.conns: set[Conn] = set()
         self.subs: dict[str, set[Conn]] = {}
+        # Проекты с папками должны быть загружены до чатов: чаты ссылаются на projectId.
+        self.projects = Projects(cfg, on_change=lambda items: self.publish_all({"type": "projects_changed", "items": items}))
         self.conversations = Conversations(self)
         self.activity = Activity(self)
         self.agents = Registry(self, cfg.data_dir / "agents")

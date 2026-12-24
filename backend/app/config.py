@@ -68,7 +68,9 @@ class Config:
     def path_allowed(self, path: str | None) -> bool:
         if not path:
             return False
-        return path_in_roots(path, (*self.project_roots, str(self.data_dir / "workspaces")))
+        # workspaces — старые простые чаты и рабочие каталоги сценариев, chats — новые простые чаты
+        return path_in_roots(path, (*self.project_roots, str(self.data_dir / "workspaces"),
+                                     str(self.data_dir / "chats")))
 
 
 def load_config() -> Config:
