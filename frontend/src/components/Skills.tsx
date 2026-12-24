@@ -2,7 +2,7 @@ import { AlertTriangle, Bot, Building2, ChevronRight, FolderOpen, Loader2, Menu,
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { baseName, foldPath } from '../lib/format'
-import { sessionFolder } from '../lib/sessions'
+import { cliEngine, sessionFolder } from '../lib/sessions'
 import { toast, toggleSidebar, useStore } from '../store'
 import { SkillEditor, type Skill } from './SkillEditor'
 import { AgentEditor } from './AgentEditor'
@@ -55,7 +55,7 @@ function Row({ name, description, onClick, readOnly, prefix = '/', note }: { nam
 /** Разделы «Скиллы» и «Агенты» в левой панели: свои скиллы и скиллы организации; субагенты Claude и роли Codex. */
 export function Skills({ mode = 'skills' }: { mode?: 'skills' | 'agents' }) {
   const sessions = useStore((s) => s.sessions)
-  const engine = useStore((s) => s.engine)
+  const engine = cliEngine(useStore((s) => s.engine))
   const [all, setAll] = useState<All | null>(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')

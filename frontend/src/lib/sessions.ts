@@ -83,7 +83,7 @@ export function chatSessions(sessions: SessionInfo[], jobs: Job[], jobsLoaded: b
 }
 
 /** The selected account only limits history when its filter is enabled. */
-export function visibleSessions(sessions: SessionInfo[], filter: 'all' | 'profile', engine: Engine, account: string | null, current: string | null = null) {
+export function visibleSessions(sessions: SessionInfo[], filter: 'all' | 'profile', engine: AgentEngine, account: string | null, current: string | null = null) {
   return sessions.filter((session) => {
     if (filter === 'all' || session.id === current) return true
     const owner = session.engine || 'claude'

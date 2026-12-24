@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Select } from './Dropdown'
 import { api } from '../api'
 import { baseName, foldPath, when } from '../lib/format'
+import { cliEngine } from '../lib/sessions'
 import { loadJobs, select, toast, toggleSidebar, useStore } from '../store'
 import type { Engine, Job, Schedule } from '../types'
 import { MODES } from './Composer'
@@ -360,7 +361,7 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
 }
 
 export function Jobs() {
-  const current = useStore((s) => s.engine)
+  const current = cliEngine(useStore((s) => s.engine))
   const all = useStore((s) => s.jobs)
   const meta = useStore((s) => s.meta)
   // фильтр не запоминаем: страница всегда открывается со всеми заданиями обоих агентов

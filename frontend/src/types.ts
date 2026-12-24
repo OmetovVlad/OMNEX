@@ -51,7 +51,7 @@ export type Engine = 'claude' | 'codex'
 /** Агент чата: CLI-движки и сторонние API-провайдеры. */
 export type AgentEngine = Engine | 'api'
 
-export type AccountIds = Record<Engine, string | null> & { api?: string | null }
+export type AccountIds = Record<AgentEngine, string | null>
 export type AccountInfo = {
   id: string; engine: AgentEngine; name: string; email: string | null
   /** Только у API-провайдеров. */

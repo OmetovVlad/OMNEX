@@ -165,7 +165,7 @@ export default function App() {
 
   useEffect(() => {
     const running = view?.state.running
-    document.title = running ? `✻ ${view?.engine === 'codex' ? 'Codex' : 'Claude'} работает…` : 'OMNEX'
+    document.title = running ? `✻ ${view?.engine === 'codex' ? 'Codex' : view?.engine === 'api' ? 'API' : 'Claude'} работает…` : 'OMNEX'
   }, [view?.state.running, view?.engine])
 
   if (auth === 'unknown') return <div className="flex h-full items-center justify-center text-4xl text-accent"><span className="spin-star">✻</span></div>

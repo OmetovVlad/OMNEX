@@ -23,8 +23,14 @@ let seq = 0
 const chat = (id, title, folder, projectId) => ({
   id, title, cwd: folder || `C:/omnex/data/chats/${id}`, folder, projectId, engine: 'claude', unified: true,
   engines: ['claude'], updated: old, created: old, branch: null,
-  accounts: { claude: 'c1', codex: null }, profile: 'c1', running: false,
+  accounts: { claude: 'c1', codex: null, api: null }, profile: 'c1', running: false,
 })
+const accounts = [
+  { id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true },
+  { id: 'a1', engine: 'api', name: 'OpenRouter', email: null, kind: 'api', status: 'ok', isDefault: false,
+    base_url: 'https://openrouter.ai/api/v1', models: [] },
+]
+const defaultAccount = { claude: 'c1', codex: null, api: null }
 const sessions = [
   { ...chat('c1', 'Работа в доп. папке', A2, 'alpha'), hasMessages: true },
   chat('c2', 'Заметки в папке', NOTES, null),
@@ -100,7 +106,8 @@ await page.route('**/api/**', async (route) => {
   if (path === '/api/sessions' && method === 'POST') {
     const projectItem = body.projectId ? project(body.projectId) : null
     const folder = body.cwd || (projectItem ? primaryOf(projectItem) : null)
-    const created = { ...chat(`s${++seq}`, 'Новый чат', folder, body.projectId || null), engine: body.engine || 'claude', updated: Date.now() }
+    const created = { ...chat(`s${++seq}`, 'Новый чат', folder, body.projectId || null), engine: body.engine || 'claude', updated: Date.now(),
+      accounts: { claude: 'c1', codex: null, api: body.engine === 'api' ? 'a1' : null } }
     sessions.unshift(created)
     record('createSession', body)
     return route.fulfill({ json: { id: created.id, cwd: created.cwd, folder: created.folder, projectId: created.projectId, accounts: created.accounts, profile: 'c1', engine: created.engine } })
@@ -115,6 +122,12 @@ await page.route('**/api/**', async (route) => {
     session.projectId = projectItem ? projectItem.id : null
     record('bindSession', { id: session.id, ...body })
     return route.fulfill({ json: snapshot(session) })
+  }
+  if (path === '/api/accounts/default' && method === 'POST') {
+    defaultAccount[body.engine] = body.id
+    for (const account of accounts) if (account.engine === body.engine) account.isDefault = account.id === body.id
+    record('defaultAccount', body)
+    return route.fulfill({ json: { accounts, defaultAccount } })
   }
   // --- проводник: разрешённые папки и содержимое каталогов ---
   if (path === '/api/fs/roots') {
@@ -139,7 +152,7 @@ await page.route('**/api/**', async (route) => {
     '/api/argus': { supported: false },
     '/api/scenarios': { scenarios: [], templates: [], runs: [] },
     '/api/activity': { agents: [], feed: [] },
-    '/api/accounts': { accounts: [{ id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: null } },
+    '/api/accounts': { accounts, defaultAccount },
     '/api/sessions': sessions,
     '/api/jobs': { tasks: [], status: { state: 'idle' }, found: true },
     '/api/limits/codex': { limits: null },
@@ -341,6 +354,19 @@ try {
     const button = document.querySelector('button[aria-label="Папка или проект сессии"]')
     return !!button && !button.disabled
   })
+
+  // API-провайдеры видны в списке «Аккаунт по умолчанию»; выбор делает их агентом новых чатов.
+  await page.locator('button[title^="Claude ·"]').click()
+  const pickDefault = page.waitForResponse((r) => r.url().endsWith('/api/accounts/default') && r.request().method() === 'POST')
+  await page.getByRole('menuitem', { name: /^OpenRouter/ }).click()
+  assert.equal((await pickDefault).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'defaultAccount', engine: 'api', id: 'a1' })
+  await page.waitForFunction(() => localStorage.getItem('engine') === 'api')
+  await page.locator('button[title^="API · OpenRouter"]').waitFor()
+  const createApi = page.waitForResponse((r) => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')
+  await page.locator('aside').getByRole('button', { name: 'Новая сессия', exact: true }).click()
+  assert.equal((await createApi).request().postDataJSON().engine, 'api')
+  await page.getByRole('button', { name: 'Агент для следующего сообщения' }).getByText('OpenRouter', { exact: true }).waitFor()
 
   assert.deepEqual(errors, [])
   console.log('projects: ok')

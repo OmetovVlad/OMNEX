@@ -51,7 +51,7 @@ type Store = {
   accountsOpen: boolean
   providersOpen: boolean
   chatFilter: 'all' | 'profile'
-  engine: Engine // движок для новых чатов
+  engine: AgentEngine // агент для новых чатов: Claude, Codex или API-провайдер
 }
 
 const IDLE: RunState = { running: false, queued: 0, model: null, started: null }
@@ -66,6 +66,12 @@ function savedActivity(): { running: Set<string>; unread: Set<string> } {
   } catch {
     return { running: new Set(), unread: new Set() }
   }
+}
+
+/** Агент для новых чатов из прошлой сессии: Claude, Codex или API-провайдер. */
+function savedEngine(): AgentEngine {
+  const saved = localStorage.getItem('engine')
+  return saved === 'codex' || saved === 'api' ? saved : 'claude'
 }
 
 export const useStore = create<Store>(() => ({
@@ -95,12 +101,12 @@ export const useStore = create<Store>(() => ({
   limits: {},
   codexLimitRevision: {},
   accounts: [],
-  defaultAccount: { claude: null, codex: null },
+  defaultAccount: { claude: null, codex: null, api: null },
   accountLogins: {},
   accountsOpen: false,
   providersOpen: false,
   chatFilter: localStorage.getItem('chatFilter') === 'profile' ? 'profile' : 'all',
-  engine: localStorage.getItem('engine') === 'codex' ? 'codex' : 'claude',
+  engine: savedEngine(),
 }))
 
 const set = useStore.setState
@@ -370,7 +376,7 @@ function handle(m: any) {
           [m.sid]: { sid: m.sid, cwd: m.cwd, folder: m.folder, projectId: m.projectId ?? null, items: [...m.items, ...pending], seq: m.seq, state: m.state, prefs: m.prefs, loaded: true, engine: m.engine, unified: m.unified, accounts: m.accounts ?? get().views[m.sid]?.accounts },
         },
       })
-      if (m.sid === get().current && m.engine && m.engine !== 'api') {
+      if (m.sid === get().current && m.engine && m.engine !== get().engine) {
         localStorage.setItem('engine', m.engine)
         set({ engine: m.engine })
       }
@@ -472,10 +478,9 @@ export function select(sid: string | null) {
   if (prev) focusAgent(prev, null)
   if (prev && prev !== sid) send({ op: 'unsubscribe', sid: prev })
   const session = get().sessions.find((s) => s.id === sid)
-  const engine = sid ? get().views[sid]?.engine || session?.engine : null
-  const cli = engine && engine !== 'api' ? engine : null // API-чат не меняет движок для новых чатов
-  if (cli) localStorage.setItem('engine', cli)
-  set({ current: sid, sidebar: false, page: 'chat', ...(cli ? { engine: cli } : {}) })
+  const engine = (sid ? get().views[sid]?.engine || session?.engine : null) || null
+  if (engine) localStorage.setItem('engine', engine)
+  set({ current: sid, sidebar: false, page: 'chat', ...(engine ? { engine } : {}) })
   if (sid) {
     if (!get().views[sid]) {
       set({
@@ -672,7 +677,11 @@ window.addEventListener('hashchange', selectFromHash)
 
 // ---------- аккаунты ----------
 export function applyAccounts({ accounts, defaultAccount }: AccountsState) {
-  set({ accounts, defaultAccount })
+  // API-провайдер удалён — новых чатов без него не создать, возвращаемся к Claude.
+  const hasApi = !!defaultAccount.api && accounts.some((a) => a.id === defaultAccount.api && a.engine === 'api')
+  const fallback = get().engine === 'api' && !hasApi
+  if (fallback) localStorage.setItem('engine', 'claude')
+  set({ accounts, defaultAccount, ...(fallback ? { engine: 'claude' as AgentEngine } : {}) })
 }
 
 export async function refreshAccounts() {
@@ -718,7 +727,7 @@ export function setChatFilter(f: 'all' | 'profile') {
   set({ chatFilter: f })
 }
 
-export function setEngine(e: Engine) {
+export function setEngine(e: AgentEngine) {
   localStorage.setItem('engine', e)
   set({ engine: e, sidebar: false })
   // Existing conversations keep their assistant; choosing an account opens a new-chat screen.

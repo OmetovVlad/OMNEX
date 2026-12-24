@@ -1,7 +1,7 @@
 import { AlarmClock, ChevronDown, Clock, FolderOpen, FolderPlus, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupChatItems } from '../lib/chat-items'
-import { cliEngine, folderLabel, primaryFolder, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { folderLabel, primaryFolder, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
 import { foldPath, when } from '../lib/format'
 import { deleteSession, newSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
 import type { Item, Job, Project, SessionInfo, SessionView } from '../types'
@@ -193,7 +193,7 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
   const running = useStore((s) => s.running)
   const unread = useStore((s) => s.unread)
   const chatFilter = useStore((s) => s.chatFilter)
-  const engine = cliEngine(view.engine)
+  const engine = view.engine || 'claude'
   const account = useStore((s) => s.defaultAccount[engine])
   const bar = useRef<HTMLDivElement>(null)
   const key = view.projectId ? `project:${view.projectId}` : (cwd ? foldPath(cwd) : '') || 'no-folder'

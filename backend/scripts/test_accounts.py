@@ -64,7 +64,7 @@ class MigrationTests(Sandbox):
         self.assertEqual((token.kind, token.name, token.token, token.email),
                          ("token", "Второй", "secret-token", "second@example.com"))
         self.assertEqual(len(store.items), 2, "профиль без токена не может работать и не переносится")
-        self.assertEqual(store.defaults, {"claude": "c_legacy_2", "codex": None})
+        self.assertEqual(store.defaults, {"claude": "c_legacy_2", "codex": None, "api": None})
         self.assertEqual(store.sessions, {"s1": "c_system", "s2": "c_legacy_2", "s3": "c_legacy_2"})
         limits = json.loads((self.data / "limits.json").read_text("utf-8"))
         self.assertEqual(limits, {"c_system": {"windows": {"a": 1}}, "c_legacy_2": {"windows": {"b": 2}}})
@@ -124,6 +124,21 @@ class ApiModelTests(Sandbox):
             restored.set_api_model(account.id, model_id, False)
             asyncio.run(restored.refresh_api(account.id))
             self.assertEqual([m["value"] for m in model_list(Accounts(self.data).require(account.id))], ["catalog-model"])
+
+    def test_api_provider_can_be_default(self):
+        store = Accounts(self.data)
+        with patch("app.providers.fetch_models", return_value=[{"value": "catalog-model"}]):
+            first = asyncio.run(store.create_api("Tooken Club", "https://tooken.test/v1", "token-1"))
+            second = asyncio.run(store.create_api("OpenRouter", "https://openrouter.ai/api/v1", "token-2"))
+        # Первый добавленный провайдер становится основным, затем его можно сменить.
+        self.assertEqual(store.defaults["api"], first.id)
+        store.set_default("api", second.id)
+        self.assertEqual(store.defaults["api"], second.id)
+        public = store.public()
+        self.assertEqual(public["defaultAccount"]["api"], second.id)
+        self.assertTrue(next(a for a in public["accounts"] if a["id"] == second.id)["isDefault"])
+        self.assertFalse(next(a for a in public["accounts"] if a["id"] == first.id)["isDefault"])
+        self.assertEqual(Accounts(self.data).defaults["api"], second.id)
 
     def test_manual_model_rejects_invalid_ids_and_non_api_accounts(self):
         store = Accounts(self.data)

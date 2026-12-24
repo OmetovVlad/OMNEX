@@ -19,7 +19,7 @@ import { foldPath, plural, timeAgo } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
 import { openUpdate, useUpdate } from '../update'
 import { useAnyRunning, useWaitingCount } from '../scenarios/store'
-import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, primaryFolder, sessionFolder, visibleSessions } from '../lib/sessions'
+import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, primaryFolder, sessionFolder, visibleSessions } from '../lib/sessions'
 import { closeTool, deleteSession, logout, newSession, openProjectDialog, removeProject, renameSession, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, setSessionFolder, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
 import { FolderPicker } from './FolderPicker'
 
@@ -301,13 +301,14 @@ function AccountMenu() {
             {removedProjects.length === 0 && <div className="px-4 py-3 text-sm text-faint md:px-3 md:py-2">Удалённых проектов нет</div>}
           </> : <>
           <MenuLabel>Аккаунт по умолчанию</MenuLabel>
-          {ENGINES.flatMap((provider) => {
-            // Аккаунт без завершённого входа выбрать нельзя; он виден только в «Аккаунтах».
-            const choices = accounts.filter((a) => a.engine === provider && (a.status === 'ok' || a.isDefault))
-            if (!choices.length) return [<MenuItem key={provider} icon={<AccountAvatar name={ENGINE_NAME[provider]} size={22} />} label={ENGINE_NAME[provider]}
+          {AGENT_ENGINES.flatMap((provider) => {
+            // Аккаунт без завершённого входа выбрать нельзя; API-провайдеры видны как есть.
+            const choices = accounts.filter((a) => a.engine === provider && (provider === 'api' || a.status === 'ok' || a.isDefault))
+            if (!choices.length) return provider === 'api' ? [] : [<MenuItem key={provider} icon={<AccountAvatar name={ENGINE_NAME[provider]} size={22} />} label={ENGINE_NAME[provider]}
               selected={engine === provider} onClick={() => { setEngine(provider); setOpen(false) }} />]
-            return choices.map((a) => <MenuItem key={a.id} icon={<AccountAvatar name={accountLabel(a)} size={22} />} label={accountLabel(a)} hint={ENGINE_NAME[provider]}
-              selected={engine === provider && a.isDefault} right={<AccountUsage account={a} compact />} onClick={() => {
+            return choices.map((a) => <MenuItem key={a.id} icon={<AccountAvatar name={accountLabel(a)} size={22} />} label={accountLabel(a)}
+              hint={provider === 'api' ? a.base_url?.replace(/^https?:\/\//, '') || 'API-провайдер' : ENGINE_NAME[provider]}
+              selected={engine === provider && a.isDefault} right={provider === 'api' ? undefined : <AccountUsage account={a} compact />} onClick={() => {
                 setOpen(false)
                 setDefaultAccount(provider, a.id).then(() => setEngine(provider)).catch((e) => toast(e.message))
               }} />)
