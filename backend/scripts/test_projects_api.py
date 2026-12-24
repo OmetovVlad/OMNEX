@@ -1,4 +1,5 @@
 """HTTP API проектов: CRUD, папки, основная папка, скрытие, удаление и отвязка чатов."""
+import json
 import os
 import sys
 import tempfile
@@ -118,7 +119,7 @@ class ProjectsApiTests(unittest.TestCase):
         chat.save()
         codex_file = self.data_dir / "codex" / "x-a.json"
         codex_file.parent.mkdir(parents=True, exist_ok=True)
-        codex_file.write_text('{"id": "x-a", "cwd": "%s", "projectId": "%s", "items": []}' % (self.a, project["id"]),
+        codex_file.write_text(json.dumps({"id": "x-a", "cwd": str(self.a), "projectId": project["id"], "items": []}),
                               encoding="utf-8")
         response = self.client.delete(f"/api/projects/{project['id']}")
         self.assertEqual(response.status_code, 200)
@@ -127,7 +128,6 @@ class ProjectsApiTests(unittest.TestCase):
         self.assertIsNone(chat.data["projectId"])
         self.assertEqual(chat.data["folder"], str(self.a))
         self.assertIsNone(self.mgr.conversations.get("chat-a").data["projectId"])
-        import json
         self.assertIsNone(json.loads(codex_file.read_text("utf-8"))["projectId"])
 
     def test_known_folders_scan(self):

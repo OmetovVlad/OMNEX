@@ -1,4 +1,5 @@
 """Проекты: хранилище, папки, основная папка, скрытие и проверка путей."""
+import json
 import sys
 import tempfile
 import unittest
@@ -144,9 +145,9 @@ class ProjectsTests(unittest.TestCase):
         path = self.data_dir / "projects.json"
         path.write_text("{не json", encoding="utf-8")
         self.assertEqual(Projects(self.cfg).public(), [])
-        path.write_text('{"version": 1, "projects": [{"id": "p1", "name": "Alpha", "folders": '
-                        '[{"path": "%s"}, {"path": "%s", "primary": true}, {"path": "%s", "primary": true}]}]}'
-                        % (self.a, self.b, self.c), encoding="utf-8")
+        folders = [{"path": str(self.a)}, {"path": str(self.b), "primary": True}, {"path": str(self.c), "primary": True}]
+        path.write_text(json.dumps({"version": 1, "projects": [{"id": "p1", "name": "Alpha", "folders": folders}]}),
+                        encoding="utf-8")
         loaded = Projects(self.cfg).get("p1")
         self.assertEqual(sum(1 for f in loaded["folders"] if f["primary"]), 1)
         self.assertEqual(self.projects_primary(loaded), str(self.b))

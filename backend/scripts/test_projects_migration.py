@@ -5,11 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import Config
 from app.projects import Projects
+from app import projects_migrate
 from app.projects_migrate import migrate, needs_migration
+from app.runner import Manager
 
 try:
     from claude_agent_sdk._internal.sessions import _sanitize_path
@@ -118,6 +121,60 @@ class MigrationTests(unittest.TestCase):
         self.assertFalse(self.old_transcript.exists())
         # Простые чаты остались доступны движкам.
         self.assertTrue(self.cfg.path_allowed(str(chats_dir)))
+
+    def test_transcript_follows_when_native_session_id_differs_from_chat_id(self):
+        # У общего чата нативная сессия Claude имеет собственный id (см. Conversation.ensure_agent).
+        native = "22222222-2222-2222-2222-222222222222"
+        path = self.data_dir / "conversations" / f"{self.sid_simple}.json"
+        write_json(path, {**read_json(path), "agents": {"claude": {"sid": native, "cursor": 0, "seen_users": []}}})
+        (self.old_transcript / f"{native}.jsonl").write_text("{}\n", encoding="utf-8")
+        self.run_migration()
+        moved = self.claude_projects / _sanitize_path(str(self.data_dir / "chats" / self.sid_simple))
+        self.assertTrue((moved / f"{native}.jsonl").is_file())
+        self.assertFalse(self.old_transcript.exists())
+
+    def test_session_continues_in_new_folder_when_transcript_names_the_old_one(self):
+        self.run_migration()
+        new = str(self.data_dir / "chats" / self.sid_simple)
+        # в самом транскрипте осталась папка до переезда — запускать движок в ней нельзя
+        self.assertEqual(Manager._session_cwd(SimpleNamespace(cwd=str(self.workspace)), new), new)
+        # существующая папка сессии по-прежнему важнее переданной
+        self.assertEqual(Manager._session_cwd(SimpleNamespace(cwd=str(self.alpha)), new), str(self.alpha))
+        self.assertEqual(Manager._session_cwd(None, new), new)
+
+    def test_interrupted_migration_is_finished_on_next_start(self):
+        extra = "33333333-3333-3333-3333-333333333333"
+        workspace = self.data_dir / "workspaces" / extra
+        workspace.mkdir()
+        write_json(self.data_dir / "conversations" / f"{extra}.json",
+                   {"id": extra, "cwd": str(workspace), "folder": None, "items": []})
+        real = projects_migrate.save_json
+
+        def locked(path, data):
+            if Path(path).name == f"{self.sid_simple}.json":
+                raise PermissionError("файл занят")
+            real(path, data)
+
+        with patch.object(projects_migrate, "save_json", locked):
+            first = self.run_migration()
+        self.assertEqual(first["failed"], 1)
+        # один занятый файл не мешает остальным, а переход остаётся незаконченным
+        self.assertEqual(read_json(self.data_dir / "conversations" / f"{extra}.json")["cwd"],
+                         str(self.data_dir / "chats" / extra))
+        self.assertTrue(needs_migration(self.cfg))
+        second = self.run_migration()
+        self.assertEqual(second["failed"], 0)
+        self.assertEqual(read_json(self.data_dir / "conversations" / f"{self.sid_simple}.json")["cwd"],
+                         str(self.data_dir / "chats" / self.sid_simple))
+        self.assertFalse(needs_migration(self.cfg))
+        self.assertEqual(sorted(p["name"] for p in Projects(self.cfg).public()), ["alpha", "beta"])
+
+    def test_empty_data_is_migrated_once(self):
+        for file in self.data_dir.glob("*/*.json"):
+            file.unlink()
+        self.run_migration()
+        self.assertFalse(needs_migration(self.cfg))
+        self.assertEqual(Projects(self.cfg).public(), [])
 
     def test_second_run_is_noop_and_chat_files_with_project_id_are_kept(self):
         first = self.run_migration()

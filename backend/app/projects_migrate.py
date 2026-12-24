@@ -3,6 +3,9 @@
 Запускается при старте, пока нет `data/projects.json`. Ничего не удаляет: папки, история и
 нативные сессии остаются на диске; файлы чатов получают `projectId`, простые чаты переезжают
 из `data/workspaces/<sid>` в `data/chats/<sid>` вместе с транскриптами Claude.
+
+Пока переход не закончен, рядом лежит `projects-migration.json`: если процесс прервали или файл
+чата не удалось записать, следующий старт повторит переход с того же места.
 """
 from __future__ import annotations
 
@@ -24,8 +27,13 @@ def projects_file(cfg) -> Path:
     return Path(cfg.data_dir) / "projects.json"
 
 
+def marker_file(cfg) -> Path:
+    """Отметка незаконченного перехода."""
+    return Path(cfg.data_dir) / "projects-migration.json"
+
+
 def needs_migration(cfg) -> bool:
-    return not projects_file(cfg).exists()
+    return not projects_file(cfg).exists() or marker_file(cfg).exists()
 
 
 def _is_managed(cfg, path: str) -> bool:
@@ -102,6 +110,13 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
 
 
+def _claude_sids(name: str, data: dict) -> list[str]:
+    """Нативные сессии Claude этого чата: у общего чата id сессии свой, не равный id чата."""
+    agent = (data.get("agents") or {}).get("claude") if isinstance(data.get("agents"), dict) else None
+    sids = [agent.get("sid") if isinstance(agent, dict) else None, data.get("id") or name]
+    return list(dict.fromkeys(str(sid) for sid in sids if sid))
+
+
 def _move_claude_transcript(sid: str, old_cwd: str, new_cwd: str, dirs: list[Path]) -> bool:
     moved = False
     for projects_dir in dirs:
@@ -136,21 +151,24 @@ def _move_workspace(cfg, refs: dict[str, list[tuple[str, Path, dict]]], claude_d
     moves: dict[str, str] = {}
     for name, records in refs.items():
         old, new = workspaces / name, chats / name
-        if not old.is_dir() or _is_link(old):
-            continue
-        if new.exists():
-            log.warning("Папка %s уже существует — оставляю рабочую папку на месте", new)
-            continue
-        try:
-            new.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(old), str(new))
-        except OSError:
-            log.warning("Не удалось перенести рабочую папку %s", old, exc_info=True)
-            continue
+        if old.is_dir():
+            if _is_link(old):
+                continue
+            if new.exists():
+                log.warning("Папка %s уже существует — оставляю рабочую папку на месте", new)
+                continue
+            try:
+                new.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(old), str(new))
+            except OSError:
+                log.warning("Не удалось перенести рабочую папку %s", old, exc_info=True)
+                continue
+        elif not new.is_dir():
+            continue  # ни старой, ни новой папки; если новая есть — её перенёс прерванный прошлый запуск
         moves[norm_path(str(old))] = str(new)
         for _, _, data in records:
-            sid = str(data.get("id") or name)
-            _move_claude_transcript(sid, str(old), str(new), claude_dirs)
+            for sid in _claude_sids(name, data):
+                _move_claude_transcript(sid, str(old), str(new), claude_dirs)
     return moves
 
 
@@ -198,6 +216,7 @@ def migrate(cfg, *, claude_projects_dirs: list[Path] | None = None) -> dict:
     """
     if not needs_migration(cfg):
         return {"migrated": False}
+    save_json(marker_file(cfg), {"version": 1})
     chats = _read_chats(cfg)
     # 1. Папки-кандидаты: существуют, разрешены и не служебные.
     candidates: dict[str, str] = {}
@@ -217,6 +236,10 @@ def migrate(cfg, *, claude_projects_dirs: list[Path] | None = None) -> dict:
     hidden = _hidden_map(cfg)
     project_ids: dict[str, str] = {}
     for key, path in candidates.items():
+        existing = projects.find_by_folder(path)
+        if existing:  # создан прерванным прошлым запуском
+            project_ids[key] = existing["id"]
+            continue
         try:
             project = projects.create(_unique_name(projects, path, taken), [path])
         except ValueError as exc:
@@ -237,18 +260,26 @@ def migrate(cfg, *, claude_projects_dirs: list[Path] | None = None) -> dict:
         if folder is not None or not cwd:
             continue
         path = Path(norm_path(cwd))
-        if path.parent == Path(norm_path(str(workspaces))) and path.name != "scenarios" and path.is_dir():
+        if path.parent == Path(norm_path(str(workspaces))) and path.name != "scenarios":
             refs.setdefault(path.name, []).append((kind, file, data))
     moves = _move_workspace(cfg, refs, claude_projects_dirs if claude_projects_dirs is not None else _claude_dirs(cfg))
     # 4. projectId и новые cwd в файлах чатов.
-    updated = 0
+    updated = failed = 0
     for kind, file, data in chats:
-        if _apply_chat(cfg, kind, file, data, project_ids, moves):
-            updated += 1
-    return {"migrated": True, "projects": len(project_ids), "chats": updated, "moved": len(moves)}
+        try:
+            if _apply_chat(cfg, kind, file, data, project_ids, moves):
+                updated += 1
+        except OSError:
+            failed += 1
+            log.warning("Не удалось обновить чат %s — повторю при следующем старте", file, exc_info=True)
+    if not failed:
+        if not projects_file(cfg).exists():
+            projects.save()  # переносить было нечего: отмечаем, что переход выполнен
+        marker_file(cfg).unlink(missing_ok=True)
+    return {"migrated": True, "projects": len(project_ids), "chats": updated, "moved": len(moves), "failed": failed}
 
 
 def log_summary(result: dict) -> None:
     if result.get("migrated"):
-        log.info("Миграция проектов: создано проектов %s, обновлено чатов %s, перенесено папок %s",
-                 result.get("projects"), result.get("chats"), result.get("moved"))
+        log.info("Миграция проектов: создано проектов %s, обновлено чатов %s, перенесено папок %s, ошибок %s",
+                 result.get("projects"), result.get("chats"), result.get("moved"), result.get("failed", 0))

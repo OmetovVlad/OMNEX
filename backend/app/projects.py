@@ -117,6 +117,10 @@ class Projects:
             "updatedAt": record.get("updatedAt") if isinstance(record.get("updatedAt"), int) else now,
         }
 
+    def save(self) -> None:
+        with self.lock:
+            self._write()
+
     def _write(self) -> None:
         save_json(self.path, {"version": 1, "projects": self.items})
 

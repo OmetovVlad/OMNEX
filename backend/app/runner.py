@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 import uuid
@@ -714,6 +715,17 @@ class Manager:
             return ()
         return (cwd,)
 
+    @staticmethod
+    def _session_cwd(info: sdk.SDKSessionInfo | None, cwd: str | None) -> str | None:
+        """Рабочая папка нативной сессии Claude.
+
+        В транскрипте записана папка, где сессия началась. Простые чаты переехали из data/workspaces
+        в data/chats, и старой папки уже нет — тогда верна папка из данных чата.
+        """
+        if info is None or not info.cwd:
+            return cwd
+        return cwd if cwd and not os.path.isdir(info.cwd) else info.cwd
+
     async def start_accounts(self) -> None:
         await asyncio.to_thread(self.accounts.repair)
         await self.accounts.discover()
@@ -940,8 +952,7 @@ class Manager:
             self.publish_all({"type": "sessions_changed"})
         if worker is None:
             info = await asyncio.to_thread(sessinfo.get_session_info, sid)
-            if info is not None:
-                cwd = info.cwd
+            cwd = self._session_cwd(info, cwd)
             if not cwd or not self.cfg.path_allowed(cwd):
                 raise ValueError("Папка проекта не разрешена")
             base, ctx = ([], None) if info is None else (lambda r: (r[0], r[2]))(await asyncio.to_thread(self._load_full, sid))
@@ -1053,7 +1064,7 @@ class Manager:
         if worker is not None and worker.client is not None and worker.account.id == account.id:
             return _merge_project_caps(await _collect_caps(worker.client), skill_folders)
         info = await asyncio.to_thread(sessinfo.get_session_info, sid)
-        cwd = info.cwd if info else cwd
+        cwd = self._session_cwd(info, cwd)
         if not cwd or not self.cfg.path_allowed(cwd):
             raise ValueError("Папка проекта не разрешена")
         await asyncio.to_thread(self.accounts.prepare, account)
