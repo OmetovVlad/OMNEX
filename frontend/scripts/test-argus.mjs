@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core'
 
 const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })
 page.setDefaultTimeout(6000)
 const errors = []
@@ -90,7 +90,7 @@ await page.route('**/api/**', async (route) => {
   const data = {
     '/api/auth/me': { authenticated: true, totp: false },
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default', host: 'OMETOV-PC' },
-    '/api/projects': [], '/api/projects/hidden': [],
+    '/api/projects': [], '/api/projects/known-folders': [], '/api/projects/hidden': [],
     '/api/accounts': { accounts: [], defaultAccount: { claude: null, codex: null } },
     '/api/sessions': [session], '/api/jobs': { tasks: [], status: { state: 'idle' }, found: true }, '/api/addons': [],
   }[url.pathname]

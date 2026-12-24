@@ -1,4 +1,4 @@
-import type { AccountInfo, AgentEngine, Engine, HiddenProject, Job, JobLink, SessionInfo } from '../types'
+import type { AccountInfo, AgentEngine, Engine, HiddenProject, Job, JobLink, Project, SessionInfo } from '../types'
 import { baseName, foldPath } from './format'
 
 export const ENGINES = ['claude', 'codex'] as const
@@ -20,6 +20,36 @@ export function folderLabel(folder: string | null) {
 
 /** Ключ проекта в левой панели: папка (на Windows без учёта регистра); чаты без папки — одна группа. */
 export const projectKey = (folder: string | null | undefined) => (folder ? foldPath(folder) : '') || 'no-folder'
+
+/** Основная папка проекта (первая помеченная; если меток нет — первая в списке). */
+export function primaryFolder(project: Project): string | null {
+  return (project.folders.find((folder) => folder.primary) || project.folders[0])?.path ?? null
+}
+
+/** Папки проекта, основная первой. */
+export function projectFolders(project: Project): string[] {
+  const primary = primaryFolder(project)
+  return [...(primary ? [primary] : []), ...project.folders.map((folder) => folder.path).filter((path) => path !== primary)]
+}
+
+/** Проект чата по projectId; для старых чатов без projectId — по папке. */
+export function projectOfSession(session: Pick<SessionInfo, 'projectId' | 'cwd' | 'folder'> | null | undefined, projects: Project[]) {
+  if (!session) return null
+  if (session.projectId) return projects.find((project) => project.id === session.projectId) ?? null
+  const folder = sessionFolder(session)
+  if (!folder) return null
+  const key = foldPath(folder)
+  return projects.find((project) => project.folders.some((item) => foldPath(item.path) === key)) ?? null
+}
+
+/**
+ * Скрытые проекты в старом формате «папка → момент скрытия»: чаты, не менявшиеся после скрытия,
+ * в панели не показываются, а новые чаты в той же папке появляются как обычно.
+ */
+export function hiddenFromProjects(projects: Project[]): HiddenProject[] {
+  return projects.filter((project) => project.hidden).flatMap((project) =>
+    project.folders.map((folder) => ({ path: folder.path, at: project.hiddenAt || 0 })))
+}
 
 /**
  * Проверка «чат убран из панели вместе с проектом». Скрыто только то, что не менялось
@@ -53,7 +83,7 @@ export function chatSessions(sessions: SessionInfo[], jobs: Job[], jobsLoaded: b
 }
 
 /** The selected account only limits history when its filter is enabled. */
-export function visibleSessions(sessions: SessionInfo[], filter: 'all' | 'profile', engine: Engine, account: string | null, current: string | null = null) {
+export function visibleSessions(sessions: SessionInfo[], filter: 'all' | 'profile', engine: AgentEngine, account: string | null, current: string | null = null) {
   return sessions.filter((session) => {
     if (filter === 'all' || session.id === current) return true
     const owner = session.engine || 'claude'

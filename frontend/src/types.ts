@@ -33,6 +33,8 @@ export type Prefs = { model: string | null; mode: string; effort: string | null 
 
 export type SessionInfo = {
   folder?: string | null
+  /** Проект чата (data/projects.json); null — чат без проекта. */
+  projectId?: string | null
   unified?: boolean; engines?: AgentEngine[]
   id: string; title: string; cwd: string; updated: number; created: number | null
   branch: string | null; running: boolean; profile?: string | null; accounts?: AccountIds; engine?: AgentEngine
@@ -49,7 +51,7 @@ export type Engine = 'claude' | 'codex'
 /** Агент чата: CLI-движки и сторонние API-провайдеры. */
 export type AgentEngine = Engine | 'api'
 
-export type AccountIds = Record<Engine, string | null> & { api?: string | null }
+export type AccountIds = Record<AgentEngine, string | null>
 export type AccountInfo = {
   id: string; engine: AgentEngine; name: string; email: string | null
   /** Только у API-провайдеров. */
@@ -87,14 +89,22 @@ export type Job = {
   retry?: { at: number; attempt: number } | null
 }
 
-export type Project = { path: string; name: string; root: boolean }
-/** Проект, убранный из левой панели: path null — группа «Без папки», at — момент удаления (мс). */
+export type ProjectFolder = { path: string; primary: boolean }
+/** Проект с одной или несколькими папками (data/projects.json). Файлы на диске не удаляются. */
+export type Project = {
+  id: string; name: string; folders: ProjectFolder[]
+  hidden: boolean; hiddenAt: number | null; createdAt: number; updatedAt: number
+}
+/** Папка из PROJECT_ROOTS и её подпапки — подсказки в выборе папки (старый плоский скан). */
+export type KnownFolder = { path: string; name: string; root: boolean }
+/** Скрытая папка для старой проверки «чат убран из панели»: path null — группа «Без папки», at — момент скрытия (мс). */
 export type HiddenProject = { path: string | null; at: number }
 export type ModelInfo = { value: string; displayName: string; description?: string; resolvedModel?: string; supportedEffortLevels?: string[]; vision?: boolean | null; context?: number | null; manual?: boolean }
 export type Meta = { models: ModelInfo[]; codex_models?: ModelInfo[]; codex_modes?: string[]; efforts: string[]; modes: string[]; default_model: string | null; default_mode: string; roots: string[]; supports_delegation?: boolean; host?: string; terminal?: boolean; terminal_telegram?: boolean }
 
 export type SessionView = {
   folder?: string | null
+  projectId?: string | null
   unified?: boolean
   accounts?: AccountIds
   sid: string

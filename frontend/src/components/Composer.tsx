@@ -111,6 +111,9 @@ export function Composer({ view }: { view: SessionView }) {
   const [changingFolder, setChangingFolder] = useState(false)
   const folderBtn = useRef<HTMLButtonElement>(null)
   const folder = sessionFolder(view)
+  const projects = useStore((s) => s.projects)
+  const project = view.projectId ? projects.find((item) => item.id === view.projectId) : undefined
+  const folderTitle = project ? `${project.name} · ${folder || ''}` : folder || 'Выбрать папку или проект'
   const supportsDelegation = useStore((s) => s.meta?.supports_delegation)
   const teamCwd = supportsDelegation && folder ? folder : null
   const teamSize = useTeamSize(teamCwd)
@@ -443,18 +446,19 @@ export function Composer({ view }: { view: SessionView }) {
           <div className="flex items-center gap-1 px-3.5 pb-1.5 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
             {/* на телефоне чипы — одна строка с прокруткой, отправка закреплена справа */}
             <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] max-md:pr-10 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-44px),transparent_calc(100%-12px))] md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-            {view.loaded && view.items.length === 0 && <>
-            <button ref={folderBtn} type="button" aria-label="Папка сессии" aria-haspopup="menu" aria-expanded={folderMenu}
-              disabled={changingFolder || conn !== 'online'} title={folder || 'Выбрать папку для сессии'} onClick={() => setFolderMenu(!folderMenu)}
+            {view.loaded && <>
+            <button ref={folderBtn} type="button" aria-label="Папка или проект сессии" aria-haspopup="menu" aria-expanded={folderMenu}
+              disabled={changingFolder || conn !== 'online' || view.state.running}
+              title={view.state.running ? 'Дождитесь окончания ответа, чтобы сменить папку' : folderTitle} onClick={() => setFolderMenu(!folderMenu)}
               className="flex h-9 min-w-0 max-w-[11rem] items-center gap-1 rounded-full border border-line px-2.5 text-xs text-muted hover:bg-surface2 hover:text-fg disabled:opacity-50 md:h-7">
               {changingFolder ? <Loader2 size={14} className="shrink-0 animate-spin" /> : <FolderOpen size={14} className="shrink-0" />}
-              <span className="cq-label truncate">{folder ? folderLabel(folder) : 'Выбрать папку'}</span>
+              <span className="cq-label truncate">{project ? project.name : folder ? folderLabel(folder) : view.items.length ? 'Без папки' : 'Выбрать папку'}</span>
               <ChevronDown size={11} className="shrink-0 opacity-60" />
             </button>
-            {folderMenu && <FolderPicker anchor={folderBtn} selected={folder} onClose={() => setFolderMenu(false)} onPick={async (path, picked) => {
+            {folderMenu && <FolderPicker anchor={folderBtn} selected={folder} selectedProject={view.projectId ?? null} onClose={() => setFolderMenu(false)} onPick={async (path, picked, projectId) => {
               setChangingFolder(true)
               try {
-                await setSessionFolder(view.sid, path)
+                await setSessionFolder(view.sid, path, projectId ?? null)
                 setDocs((prev) => [...prev, ...picked.map((u) => ({ id: crypto.randomUUID(), name: u.name, size: u.size, uploaded: u }))].slice(0, 20))
               } finally {
                 setChangingFolder(false)
@@ -592,6 +596,7 @@ export function Composer({ view }: { view: SessionView }) {
               {running && !hasContent ? (
                 <button
                   title="Остановить (Esc)"
+                  aria-label="Остановить"
                   onClick={() => stop(view.sid)}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-surface2 text-fg hover:bg-line"
                 >
@@ -600,6 +605,7 @@ export function Composer({ view }: { view: SessionView }) {
               ) : (
                 <button
                   title={running ? 'Поставить в очередь (Enter)' : 'Отправить (Enter) · Shift+Enter — новая строка'}
+                  aria-label={running ? 'Поставить в очередь' : 'Отправить'}
                   disabled={switching || changingFolder || uploading || !hasContent || conn !== 'online'}
                   onClick={submit}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-accent text-on-accent transition-colors hover:bg-accent-hi disabled:bg-surface2 disabled:text-faint"

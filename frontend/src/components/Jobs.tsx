@@ -3,7 +3,8 @@ import { Window } from './Window'
 import { useState } from 'react'
 import { Select } from './Dropdown'
 import { api } from '../api'
-import { baseName, when } from '../lib/format'
+import { baseName, foldPath, when } from '../lib/format'
+import { cliEngine } from '../lib/sessions'
 import { loadJobs, select, toast, toggleSidebar, useStore } from '../store'
 import type { Engine, Job, Schedule } from '../types'
 import { MODES } from './Composer'
@@ -117,6 +118,7 @@ type Draft = Pick<Job, 'name' | 'prompt' | 'cwd' | 'schedule' | 'enabled' | 'mod
 
 function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
   const projects = useStore((s) => s.projects)
+  const knownFolders = useStore((s) => s.knownFolders)
   const meta = useStore((s) => s.meta)
   const accounts = useStore((s) => s.accounts)
   const [d, setD] = useState<Draft>(job)
@@ -186,7 +188,12 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
               placeholder="Выберите папку…"
               value={d.cwd}
               onChange={(cwd) => up({ cwd })}
-              options={projects.map((p) => ({ value: p.path, label: p.root ? p.path : p.name, hint: p.root ? undefined : p.path }))}
+              options={[
+                ...projects.filter((p) => !p.hidden).flatMap((p) => p.folders.map((f) => ({
+                  value: f.path, label: p.name, hint: p.folders.length > 1 ? f.path : (f.path === p.name ? undefined : f.path),
+                }))),
+                ...knownFolders.map((p) => ({ value: p.path, label: p.root ? p.path : p.name, hint: p.root ? undefined : p.path })),
+              ].filter((option, index, all) => all.findIndex((x) => foldPath(x.value) === foldPath(option.value)) === index)}
             />
           </div>
           <div>
@@ -354,7 +361,7 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
 }
 
 export function Jobs() {
-  const current = useStore((s) => s.engine)
+  const current = cliEngine(useStore((s) => s.engine))
   const all = useStore((s) => s.jobs)
   const meta = useStore((s) => s.meta)
   // фильтр не запоминаем: страница всегда открывается со всеми заданиями обоих агентов

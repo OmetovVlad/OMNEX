@@ -13,7 +13,7 @@ const sent = (id, files, caption) => ({ kind: 'tool', id, name: SEND, input: { p
   result: { text: JSON.stringify({ status: 'sent', files, ...(caption ? { caption } : {}) }), is_error: false } })
 const bash = id => ({ kind: 'tool', id, name: 'Bash', input: { command: 'python render.py' }, result: { text: 'ok', is_error: false } })
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile })

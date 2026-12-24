@@ -7,8 +7,8 @@ import type { Attachment } from './lib/images'
 import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus, openUpdate } from './update'
-import { chatSessions, folderLabel, jobKey, projectKey, removedChecker, sessionFolder } from './lib/sessions'
-import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
+import { chatSessions, hiddenFromProjects, jobKey, projectKey, sessionFolder } from './lib/sessions'
+import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, KnownFolder, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
 import { applyServerPrefs } from './lib/synced'
 import { handleScenariosMessage, loadScenarios, parseScenarioHash, routeHash, setScenarioRoute } from './scenarios/store'
 import type { ScenarioRoute } from './scenarios/types'
@@ -22,8 +22,11 @@ type Store = {
   totp: boolean
   conn: Conn
   meta: Meta | null
-  projects: Project[]
-  hiddenProjects: HiddenProject[] // убранные из левой панели
+  projects: Project[] // проекты с папками (data/projects.json)
+  knownFolders: KnownFolder[] // папки из PROJECT_ROOTS — подсказки в выборе папки
+  hiddenProjects: HiddenProject[] // скрытые проекты в старом формате «папка → момент скрытия»
+  // окно проекта: id null — новый проект; sessionId — пустой чат, который привяжется к созданному проекту
+  projectDialog: { id: string | null; sessionId?: string | null } | null
   sessions: SessionInfo[]
   running: Set<string>
   unread: Set<string>
@@ -48,7 +51,7 @@ type Store = {
   accountsOpen: boolean
   providersOpen: boolean
   chatFilter: 'all' | 'profile'
-  engine: Engine // движок для новых чатов
+  engine: AgentEngine // агент для новых чатов: Claude, Codex или API-провайдер
 }
 
 const IDLE: RunState = { running: false, queued: 0, model: null, started: null }
@@ -65,13 +68,21 @@ function savedActivity(): { running: Set<string>; unread: Set<string> } {
   }
 }
 
+/** Агент для новых чатов из прошлой сессии: Claude, Codex или API-провайдер. */
+function savedEngine(): AgentEngine {
+  const saved = localStorage.getItem('engine')
+  return saved === 'codex' || saved === 'api' ? saved : 'claude'
+}
+
 export const useStore = create<Store>(() => ({
   auth: 'unknown',
   totp: false,
   conn: 'offline',
   meta: null,
   projects: [],
+  knownFolders: [],
   hiddenProjects: [],
+  projectDialog: null,
   sessions: [],
   ...savedActivity(),
   current: null,
@@ -90,12 +101,12 @@ export const useStore = create<Store>(() => ({
   limits: {},
   codexLimitRevision: {},
   accounts: [],
-  defaultAccount: { claude: null, codex: null },
+  defaultAccount: { claude: null, codex: null, api: null },
   accountLogins: {},
   accountsOpen: false,
   providersOpen: false,
   chatFilter: localStorage.getItem('chatFilter') === 'profile' ? 'profile' : 'all',
-  engine: localStorage.getItem('engine') === 'codex' ? 'codex' : 'claude',
+  engine: savedEngine(),
 }))
 
 const set = useStore.setState
@@ -192,19 +203,23 @@ async function start() {
   refreshAccounts().catch((e) => {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   })
-  // Отдельно от остального: без этого списка панель просто показывает все проекты.
-  api<HiddenProject[]>('/api/projects/hidden').then((hiddenProjects) => set({ hiddenProjects })).catch(() => {})
   try {
-    const [meta, projects] = await Promise.all([
-      api<Meta>('/api/meta'), api<Project[]>('/api/projects'),
+    const [meta, projects, knownFolders] = await Promise.all([
+      api<Meta>('/api/meta'), api<Project[]>('/api/projects'), api<KnownFolder[]>('/api/projects/known-folders'),
     ])
-    set({ meta, projects })
+    set({ meta, knownFolders })
+    applyProjects(projects)
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   }
   void loadScenarios()
   await Promise.all([refreshSessions(), loadJobs()])
   selectFromHash()
+}
+
+/** Проекты с сервера: список и производный список скрытых папок для старой проверки «убрано из панели». */
+export function applyProjects(projects: Project[]) {
+  set({ projects, hiddenProjects: hiddenFromProjects(projects) })
 }
 
 export async function refreshSessions() {
@@ -332,7 +347,7 @@ function handle(m: any) {
       set({ running, unread, limits: m.limits ?? {} })
       if (m.accounts && m.defaultAccount) applyAccounts(m)
       if (m.accountLogins) set({ accountLogins: Object.fromEntries(m.accountLogins.map((login: AccountLogin) => [login.id, login])) })
-      if (Array.isArray(m.hiddenProjects)) set({ hiddenProjects: m.hiddenProjects })
+      if (Array.isArray(m.projects)) applyProjects(m.projects)
       if (m.uiPrefs && typeof m.uiPrefs === 'object') applyServerPrefs(m.uiPrefs, true)
       loadOffice()  // после переподключения могли пропустить события офиса
       void loadScenarios()
@@ -350,15 +365,18 @@ function handle(m: any) {
     case 'hidden_projects':
       set({ hiddenProjects: m.items })
       break
+    case 'projects_changed':
+      if (Array.isArray(m.items)) applyProjects(m.items)
+      break
     case 'snapshot': {
       const pending = (get().views[m.sid]?.items || []).filter((x) => x.kind === 'user' && x.pending)
       set({
         views: {
           ...get().views,
-          [m.sid]: { sid: m.sid, cwd: m.cwd, folder: m.folder, items: [...m.items, ...pending], seq: m.seq, state: m.state, prefs: m.prefs, loaded: true, engine: m.engine, unified: m.unified, accounts: m.accounts ?? get().views[m.sid]?.accounts },
+          [m.sid]: { sid: m.sid, cwd: m.cwd, folder: m.folder, projectId: m.projectId ?? null, items: [...m.items, ...pending], seq: m.seq, state: m.state, prefs: m.prefs, loaded: true, engine: m.engine, unified: m.unified, accounts: m.accounts ?? get().views[m.sid]?.accounts },
         },
       })
-      if (m.sid === get().current && m.engine && m.engine !== 'api') {
+      if (m.sid === get().current && m.engine && m.engine !== get().engine) {
         localStorage.setItem('engine', m.engine)
         set({ engine: m.engine })
       }
@@ -460,16 +478,15 @@ export function select(sid: string | null) {
   if (prev) focusAgent(prev, null)
   if (prev && prev !== sid) send({ op: 'unsubscribe', sid: prev })
   const session = get().sessions.find((s) => s.id === sid)
-  const engine = sid ? get().views[sid]?.engine || session?.engine : null
-  const cli = engine && engine !== 'api' ? engine : null // API-чат не меняет движок для новых чатов
-  if (cli) localStorage.setItem('engine', cli)
-  set({ current: sid, sidebar: false, page: 'chat', ...(cli ? { engine: cli } : {}) })
+  const engine = (sid ? get().views[sid]?.engine || session?.engine : null) || null
+  if (engine) localStorage.setItem('engine', engine)
+  set({ current: sid, sidebar: false, page: 'chat', ...(engine ? { engine } : {}) })
   if (sid) {
     if (!get().views[sid]) {
       set({
         views: {
           ...get().views,
-          [sid]: { sid, cwd: get().drafts[sid] ?? session?.cwd ?? null, folder: sessionFolder(session), items: [], seq: 0, state: IDLE, prefs: { model: null, mode: 'default', effort: null }, loaded: false, engine: engine || get().engine },
+          [sid]: { sid, cwd: get().drafts[sid] ?? session?.cwd ?? null, folder: sessionFolder(session), projectId: session?.projectId ?? null, items: [], seq: 0, state: IDLE, prefs: { model: null, mode: 'default', effort: null }, loaded: false, engine: engine || get().engine },
         },
       })
     }
@@ -660,7 +677,11 @@ window.addEventListener('hashchange', selectFromHash)
 
 // ---------- аккаунты ----------
 export function applyAccounts({ accounts, defaultAccount }: AccountsState) {
-  set({ accounts, defaultAccount })
+  // API-провайдер удалён — новых чатов без него не создать, возвращаемся к Claude.
+  const hasApi = !!defaultAccount.api && accounts.some((a) => a.id === defaultAccount.api && a.engine === 'api')
+  const fallback = get().engine === 'api' && !hasApi
+  if (fallback) localStorage.setItem('engine', 'claude')
+  set({ accounts, defaultAccount, ...(fallback ? { engine: 'claude' as AgentEngine } : {}) })
 }
 
 export async function refreshAccounts() {
@@ -706,7 +727,7 @@ export function setChatFilter(f: 'all' | 'profile') {
   set({ chatFilter: f })
 }
 
-export function setEngine(e: Engine) {
+export function setEngine(e: AgentEngine) {
   localStorage.setItem('engine', e)
   set({ engine: e, sidebar: false })
   // Existing conversations keep their assistant; choosing an account opens a new-chat screen.
@@ -721,19 +742,51 @@ export async function switchAgent(sid: string, engine: AgentEngine) {
   await refreshSessions()
 }
 
-export async function newSession(folder: string | null = null, engine: AgentEngine = get().engine, files: Uploaded[] = []) {
-  const { id, cwd, accounts } = await api<{ id: string; cwd: string; accounts: AccountIds }>('/api/sessions', { method: 'POST', json: { cwd: folder, engine } })
+export async function newSession(folder: string | null = null, engine: AgentEngine = get().engine, files: Uploaded[] = [], projectId: string | null = null) {
+  const { id, cwd, accounts, projectId: createdProject } = await api<{ id: string; cwd: string; accounts: AccountIds; projectId?: string | null }>(
+    '/api/sessions', { method: 'POST', json: { cwd: folder, engine, projectId } })
   saveSessionFiles(id, files)
   set({ drafts: { ...get().drafts, [id]: cwd } })
-  set({ views: { ...get().views, [id]: { sid: id, cwd, folder, accounts, items: [], seq: 0, state: IDLE, prefs: { model: null, mode: engine === 'codex' ? 'acceptEdits' : 'default', effort: null }, loaded: false, engine } } })
+  set({ views: { ...get().views, [id]: { sid: id, cwd, folder, projectId: createdProject ?? projectId, accounts, items: [], seq: 0, state: IDLE, prefs: { model: null, mode: engine === 'codex' ? 'acceptEdits' : 'default', effort: null }, loaded: false, engine } } })
   select(id)
 }
 
-export async function setSessionFolder(sid: string, cwd: string | null) {
-  const snapshot = await api<SessionView & { type: 'snapshot' }>(`/api/sessions/${sid}/folder`, { method: 'PATCH', json: { cwd } })
+/** Предупреждение перед сменой папки у чата с сообщениями: у Claude нативная сессия начинается заново. */
+function folderChangeWarning(sid: string, cwd?: string | null, projectId?: string | null): string | null {
+  const s = get()
+  const view = s.views[sid]
+  if (!view || !view.items.length) return null
+  const engines = s.sessions.find((session) => session.id === sid)?.engines || [view.engine || 'claude']
+  const sameFolder = cwd === undefined || (cwd || null) === (view.folder ?? null)
+  const sameProject = projectId === undefined || (projectId || null) === (view.projectId ?? null)
+  if (sameFolder && sameProject) return null
+  const parts: string[] = []
+  if (engines.includes('claude')) parts.push('Claude начнёт новую нативную сессию в новой папке — история чата перейдёт в неё при следующем сообщении.')
+  if (engines.includes('codex')) parts.push('Codex продолжит текущий тред в новой папке.')
+  if (engines.includes('api')) parts.push('API-агент продолжит этот чат в новой папке.')
+  return `Сменить папку у чата с сообщениями?\n\n${parts.join('\n')}`
+}
+
+/** Сменить папку и/или проект чата. У пустого — сразу, у чата с сообщениями — с переносом сессии (после подтверждения). */
+export async function setSessionFolder(sid: string, cwd?: string | null, projectId?: string | null) {
+  // Смена папки у чата с сообщениями необратимо начинает новую нативную сессию Claude — спрашиваем пользователя.
+  const warning = folderChangeWarning(sid, cwd, projectId)
+  if (warning && !confirm(warning)) return
+  const body: Record<string, unknown> = {}
+  if (cwd !== undefined) body.cwd = cwd
+  if (projectId !== undefined) body.projectId = projectId
+  const snapshot = await api<SessionView & { type: 'snapshot' }>(`/api/sessions/${sid}/folder`, { method: 'PATCH', json: body })
   invalidateCaps()
   handle(snapshot)
-  set({ drafts: { ...get().drafts, [sid]: snapshot.cwd! } })
+  const drafts = { ...get().drafts }
+  if (get().sessions.some((session) => session.id === sid)) delete drafts[sid]
+  else drafts[sid] = snapshot.cwd!
+  set({ drafts })
+  set((s) => ({
+    sessions: s.sessions.map((session) => session.id === sid
+      ? { ...session, cwd: snapshot.cwd ?? session.cwd, folder: snapshot.folder ?? null, projectId: snapshot.projectId ?? null }
+      : session),
+  }))
 }
 
 export function sendMessage(sid: string, text: string, images: Attachment[] = [], files: Uploaded[] = [], skillMentions: string[] = []): boolean {
@@ -797,36 +850,90 @@ export async function deleteSession(sid: string) {
   if (get().current === sid) select(null)
 }
 
-// ---------- проекты в левой панели ----------
-async function setProjectHidden(path: string | null, hidden: boolean, at?: number) {
-  set({ hiddenProjects: await api<HiddenProject[]>('/api/projects/hidden', { method: 'POST', json: { path, hidden, at } }) })
+// ---------- проекты ----------
+function replaceProject(project: Project) {
+  const exists = get().projects.some((item) => item.id === project.id)
+  applyProjects(exists
+    ? get().projects.map((item) => (item.id === project.id ? project : item))
+    : [...get().projects, project])
 }
 
-/** Убрать проект из левой панели. Папка и чаты на диске остаются; новые чаты в папке снова появятся. */
-export async function removeProject(path: string | null) {
-  const key = projectKey(path)
+export function openProjectDialog(id: string | null = null, sessionId: string | null = null) {
+  set({ projectDialog: { id, sessionId }, sidebar: false })
+}
+
+export function closeProjectDialog() {
+  set({ projectDialog: null })
+}
+
+export async function createProject(name: string, folders: string[]): Promise<Project> {
+  const project = await api<Project>('/api/projects', { method: 'POST', json: { name: name.trim() || null, folders } })
+  replaceProject(project)
+  return project
+}
+
+export async function renameProject(id: string, name: string): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}`, { method: 'PATCH', json: { name } })
+  replaceProject(project)
+  return project
+}
+
+export async function addProjectFolder(id: string, path: string): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}/folders`, { method: 'POST', json: { path } })
+  replaceProject(project)
+  return project
+}
+
+export async function removeProjectFolder(id: string, path: string): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}/folders?path=${encodeURIComponent(path)}`, { method: 'DELETE' })
+  replaceProject(project)
+  return project
+}
+
+export async function setProjectPrimary(id: string, path: string): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}/primary`, { method: 'POST', json: { path } })
+  replaceProject(project)
+  return project
+}
+
+/** Удалить проект (папки и чаты на диске остаются, чаты становятся обычными с папкой). */
+export async function deleteProject(id: string) {
+  await api(`/api/projects/${id}`, { method: 'DELETE' })
+  applyProjects(get().projects.filter((project) => project.id !== id))
+  await refreshSessions()
+}
+
+async function setProjectHidden(id: string, hidden: boolean, at?: number): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}/hidden`, { method: 'POST', json: { hidden, at } })
+  replaceProject(project)
+  return project
+}
+
+/** Убрать проект из левой панели. Папки и чаты на диске остаются; проект можно вернуть из меню аккаунта. */
+export async function removeProject(id: string) {
+  const project = get().projects.find((item) => item.id === id)
+  if (!project) return
   const chats = () => chatSessions(get().sessions, get().jobs, get().jobsLoaded) // без чатов запусков заданий
-  if (chats().some((s) => get().running.has(s.id) && projectKey(sessionFolder(s)) === key)) {
+  if (chats().some((s) => get().running.has(s.id) && (s.projectId === id || project.folders.some((f) => projectKey(f.path) === projectKey(sessionFolder(s)))))) {
     toast('В проекте работает чат — дождитесь окончания ответа')
     return
   }
-  const previous = get().hiddenProjects.find((project) => projectKey(project.path) === key)
-  await setProjectHidden(path, true)
-  // Открытый чат удалённого проекта закрываем, чтобы он не висел без места в списке.
+  await setProjectHidden(id, true)
+  // Открытый чат скрытого проекта закрываем, чтобы он не висел без места в списке.
   const current = chats().find((s) => s.id === get().current)
-  if (current && removedChecker(get().hiddenProjects)(current)) select(null)
-  toast(`«${folderLabel(path)}» убран из списка`, {
+  if (current && current.projectId === id) select(null)
+  toast(`«${project.name}» убран из списка`, {
     label: 'Вернуть',
     run: () => {
-      setProjectHidden(path, !!previous, previous?.at).catch((e) => toast(e.message))
+      setProjectHidden(id, false).catch((e) => toast(e.message))
     },
   })
 }
 
-/** Вернуть в панель чаты удалённого проекта. */
-export async function restoreProject(path: string | null) {
-  await setProjectHidden(path, false)
-  toast(`«${folderLabel(path)}» снова в списке`)
+/** Вернуть скрытый проект в панель. */
+export async function restoreProject(id: string) {
+  const project = await setProjectHidden(id, false)
+  toast(`«${project.name}» снова в списке`)
 }
 
 /** Картинка в просмотрщике. local — путь на ПК (грузится через /api/file), path — что скачивать. */

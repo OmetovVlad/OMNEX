@@ -12,6 +12,8 @@ from pathlib import Path
 import psutil
 from fastapi import HTTPException
 
+from .config import norm_path
+
 PREVIEW_LIMIT = 256 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}
@@ -21,10 +23,25 @@ TEXT_EXTENSIONS = {'.txt', '.md', '.json', '.yaml', '.yml', '.toml', '.ini', '.l
     '.java', '.c', '.cpp', '.h', '.cs', '.rb', '.php', '.vue', '.svelte', '.properties', '.gitignore'}
 
 
-def checked_path(cfg, value: str) -> Path:
+def _is_root_ancestor(cfg, path: Path) -> bool:
+    """Папка не разрешена сама, но содержит разрешённые PROJECT_ROOTS — нужна как путь к ним
+    (например, /home/user над /home/user/Projects). Показывать её содержимое можно только
+    цепочкой к разрешённым папкам, без соседних файлов и чужих каталогов."""
+    roots = cfg.project_roots
+    if '*' in roots:
+        return False
+    p = Path(norm_path(str(path)))
+    return any(Path(norm_path(root)).is_relative_to(p) and Path(norm_path(root)) != p for root in roots)
+
+
+def _browsable(cfg, path: Path) -> bool:
+    return cfg.path_allowed(str(path)) or _is_root_ancestor(cfg, path)
+
+
+def checked_path(cfg, value: str, *, ancestors: bool = False) -> Path:
     try:
         path = Path(os.path.expandvars(value)).expanduser().resolve()
-        if not cfg.path_allowed(str(path)):
+        if not cfg.path_allowed(str(path)) and not (ancestors and _is_root_ancestor(cfg, path)):
             raise HTTPException(403, 'Путь недоступен')
         info = path.stat()
         if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
@@ -105,7 +122,7 @@ def roots(cfg) -> dict:
 
 
 def listing(cfg, value: str, hidden: bool = False) -> dict:
-    path = checked_path(cfg, value)
+    path = checked_path(cfg, value, ancestors=True)
     if not path.is_dir():
         raise HTTPException(400, 'Указанный путь — файл. Выберите его родительскую папку.')
     entries, skipped = [], 0
@@ -113,7 +130,7 @@ def listing(cfg, value: str, hidden: bool = False) -> dict:
         with os.scandir(path) as iterator:
             for entry in iterator:
                 try:
-                    if not cfg.path_allowed(entry.path):
+                    if not _browsable(cfg, Path(entry.path)):
                         continue
                     info = entry.stat()
                     if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
@@ -133,13 +150,14 @@ def listing(cfg, value: str, hidden: bool = False) -> dict:
     except OSError:
         raise HTTPException(400, 'Не удалось прочитать папку') from None
     entries.sort(key=lambda item: (not item['dir'], item['name'].lower()))
-    parent = str(path.parent) if path.parent != path and cfg.path_allowed(str(path.parent)) else None
-    return {'path': str(path), 'parent': parent, 'entries': entries[:3000], 'truncated': len(entries) > 3000,
+    parent = str(path.parent) if path.parent != path and _browsable(cfg, path.parent) else None
+    return {'path': str(path), 'parent': parent, 'allowed': cfg.path_allowed(str(path)),
+            'entries': entries[:3000], 'truncated': len(entries) > 3000,
             'hidden_count': skipped, 'total': len(entries)}
 
 
 def resolve(cfg, value: str) -> dict:
-    path = checked_path(cfg, value)
+    path = checked_path(cfg, value, ancestors=True)
     if path.is_file() and not cfg.path_allowed(str(path.parent)):
         raise HTTPException(403, 'Родительская папка недоступна')
     return {'path': str(path), 'dir': path.is_dir(), 'parent': str(path.parent)}

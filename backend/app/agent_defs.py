@@ -79,6 +79,15 @@ def _project_dir(cwd: str, engine: str) -> Path:
     return Path(cwd) / (".claude" if engine == "claude" else ".codex") / "agents"
 
 
+def _cwds(cwd: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Папки, в которых ищем проектных агентов: одна папка или все папки проекта."""
+    if not cwd:
+        return []
+    if isinstance(cwd, (list, tuple, set)):
+        return [str(c) for c in cwd if c]
+    return [str(cwd)]
+
+
 def _dir(scope: str, cwd: str | None, engine: str) -> Path:
     _engine(engine)
     if scope == "user":
@@ -382,15 +391,20 @@ def link_codex_homes(homes: list[Path] | None = None) -> list[str]:
 
 # ---------- общее API ----------
 
-def list_defs(cwd: str | None, engine: str = "claude") -> list[dict]:
-    """Личные и (если указан cwd) проектные агенты движка."""
+def list_defs(cwd: str | list[str] | tuple[str, ...] | None, engine: str = "claude") -> list[dict]:
+    """Личные и (если указан cwd или папки проекта) проектные агенты движка."""
     _engine(engine)
     read = _claude_list if engine == "claude" else _codex_list
     out = read(_user_dir(engine), "user")
-    if cwd:
-        project = read(_project_dir(cwd, engine), "project")
+    seen: set[str] = set()
+    for folder in _cwds(cwd):
+        key = os.path.normcase(os.path.realpath(folder))
+        if key in seen:
+            continue
+        seen.add(key)
+        project = read(_project_dir(folder, engine), "project")
         if engine == "codex":
-            ok = trusted(cwd)
+            ok = trusted(folder)
             for a in project:
                 a["trusted"] = ok
         out += project
@@ -478,7 +492,7 @@ def delete(engine: str, scope: str, cwd: str | None, name: str) -> None:
         Path(current["path"]).unlink()
 
 
-def session_roles(cwd: str | None) -> list[dict]:
+def session_roles(cwd: str | list[str] | tuple[str, ...] | None) -> list[dict]:
     """Роли Codex для панели возможностей сессии: свои (проект важнее личных) и встроенные."""
     roles: dict[str, dict] = {}
     for a in list_defs(cwd, "codex"):

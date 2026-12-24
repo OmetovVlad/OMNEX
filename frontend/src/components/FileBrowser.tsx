@@ -12,6 +12,8 @@ export function FileBrowser(props: {
   mode: ExplorerMode
   title: string
   initialPath?: string
+  /** Подпись кнопки выбора папки (по умолчанию — про сессию). */
+  pickLabel?: string
   onClose: () => void
   onPickFiles?: (files: Uploaded[]) => void
   onPickFolder?: (path: string, files?: Uploaded[]) => void | Promise<void>

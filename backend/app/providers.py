@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from . import api_tools, skills
+from .config import norm_path
 
 if TYPE_CHECKING:
     from .runner import Manager
@@ -435,11 +436,16 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
     return {"text": "".join(text), "reasoning": "".join(reasoning), "tool_calls": calls_out, "usage": usage}
 
 
-def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider: str = "") -> str:
+def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider: str = "",
+                  folders: list[str] | tuple[str, ...] | None = None) -> str:
     names = ", ".join(t["name"] for t in tools or [])
     shell = ("Windows; команды — через Bash (Git Bash) или PowerShell" if os.name == "nt" else "Unix; команды — через Bash")
     base = (f"Ты — ИИ-агент в веб-приложении для работы с проектами. Рабочая папка проекта: {cwd}\n"
             f"Система: {shell}. Сегодня {time.strftime('%Y-%m-%d')}.\n")
+    extra = [folder for folder in (folders or ()) if folder and norm_path(folder) != norm_path(cwd)]
+    if extra:
+        # проект из нескольких папок: остальные тоже доступны, относительные пути — от рабочей папки
+        base += f"Другие папки этого проекта (тоже доступны): {', '.join(extra)}\n"
     if model:
         # Без этого модели, обученные на чужих диалогах, по набору инструментов «узнают» себя
         # как Claude и называют чужое имя.
@@ -453,8 +459,8 @@ def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider:
         "Работай с проектом сам через инструменты: не проси пользователя прислать файлы — найди и прочитай их "
         "(Glob, Grep, Read). Для чтения и поиска не используй команды оболочки. Перед правкой файла прочитай его; "
         "правь через Edit (точный уникальный фрагмент) или Write. Пути — абсолютные или относительно рабочей папки. "
-        "Если инструмент вернул ошибку, исправь вызов и продолжай. Многошаговую работу веди по плану через TodoWrite. "
-        "Когда задача выполнена, кратко сообщи результат. Отвечай на языке пользователя.")
+        "Если инструмент вернул ошибку, исправь вызов и продолжай. Многошаговую работу веди по плану через TodoWrite: перед финальным ответом обязательно обнови план — отметь выполненные пункты completed, а неактуальные убери. "
+        "Когда задача выполнена, кратко сообщи результат. Если вёл план через TodoWrite, к финальному ответу незавершённых пунктов остаться не должно. Отвечай на языке пользователя.")
 
 
 # --- агент чата ---
@@ -575,12 +581,25 @@ class ApiWorker:
         self.cwd = cwd
         return cwd
 
+    def _folders(self, cwd: str) -> tuple[str, ...]:
+        """Все папки проекта (рабочая папка первой) или только рабочая папка."""
+        getter = getattr(self.mgr, "session_folders", None)
+        folders = tuple(getter(self.sid)) if getter else ()
+        return (cwd, *[f for f in folders if norm_path(f) != norm_path(cwd)])
+
+    def _skill_folders(self, cwd: str) -> list[str]:
+        """Папки для проектных скиллов; у простого чата пусто — только личные."""
+        getter = getattr(self.mgr, "session_skill_folders", None)
+        return list(getter(self.sid)) if getter else [cwd]
+
     async def _turn(self, text: str, images: list[dict], skill_mentions: list[str] | None = None) -> None:
         self.account = account = self.mgr.account_for(self.sid, "api")
         model, info = self._model(account)
         self.model = model
         self._emit({"op": "state", **self.state()})
         cwd = self._current_cwd()
+        folders = self._folders(cwd)
+        skill_folders = self._skill_folders(cwd)
         started = time.monotonic()
         self.cancel = threading.Event()
         self.calls = []
@@ -599,7 +618,7 @@ class ApiWorker:
         turn: list[dict] = [{"role": "user", "content": (text or "(изображение)") + note}]
         skill_context = ""
         if skill_mentions:
-            catalog = await asyncio.to_thread(skills.api_skills, cwd, skill_mentions)
+            catalog = await asyncio.to_thread(skills.api_skills, skill_folders, skill_mentions)
             selected = [{"name": name, "path": catalog[name]["path"], "instructions": catalog[name]["body"]}
                         for name in skill_mentions if name in catalog]
             if selected:
@@ -631,7 +650,7 @@ class ApiWorker:
                 user_message = messages[turn_start]
                 messages[turn_start] = {**user_message, "content": user_message["content"] + skill_context}
             return await asyncio.to_thread(stream_step, proto, account.base_url or "", account.token or "", model,
-                                           system_prompt(cwd, tl, model, account.name), messages, imgs, turn_start, tl,
+                                           system_prompt(cwd, tl, model, account.name, folders), messages, imgs, turn_start, tl,
                                            self.cancel, emit, self.calls)
 
         def close_streams() -> None:
@@ -673,7 +692,7 @@ class ApiWorker:
                 if not step["tool_calls"] or self.cancel.is_set():
                     break
                 for call in step["tool_calls"]:
-                    content, is_error = await self._run_tool(call, cwd)
+                    content, is_error = await self._run_tool(call, cwd, folders)
                     turn.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"],
                                  "content": content, "is_error": is_error})
                 if self.cancel.is_set():
@@ -711,14 +730,20 @@ class ApiWorker:
                    "is_error": stopped, "usage": total or None, "subtype": "success", "errors": None})
 
     # --- инструменты и разрешения ---
-    def _decision(self, name: str, args: dict, cwd: str) -> str:
+    @staticmethod
+    def _extra_roots(folders: tuple[str, ...], cwd: str) -> tuple[str, ...]:
+        """Остальные папки проекта, кроме рабочей."""
+        return tuple(f for f in folders if norm_path(f) != norm_path(cwd))
+
+    def _decision(self, name: str, args: dict, cwd: str, folders: tuple[str, ...] = ()) -> str:
         """allow / ask / deny по режиму разрешений чата."""
         mode = self.mgr.prefs.get(self.sid)["mode"]
         if mode == "bypassPermissions" or name in self.always:
             return "allow"
         uploads = str(self.mgr.cfg.data_dir / "uploads")
         path = api_tools.target_path(name, args, cwd)
-        in_project = path is None or api_tools.inside(cwd, path, (uploads,))
+        # проект из нескольких папок: все его папки и загрузки — «в проекте»
+        in_project = path is None or api_tools.inside(cwd, path, (*self._extra_roots(folders, cwd), uploads))
         if name in api_tools.READ_TOOLS:
             return "allow" if in_project else "ask"
         if mode == "plan":
@@ -727,15 +752,15 @@ class ApiWorker:
             return "allow" if mode == "acceptEdits" and in_project else "ask"
         return "ask"
 
-    async def _run_tool(self, call: dict, cwd: str) -> tuple[str, bool]:
+    async def _run_tool(self, call: dict, cwd: str, folders: tuple[str, ...] = ()) -> tuple[str, bool]:
         name, args = call["name"], call["input"] if isinstance(call["input"], dict) else {}
         item = self._add({"kind": "tool", "id": call["id"], "name": name, "input": args, "result": None})
         if "_invalid_json" in args:
             result = ("Аргументы инструмента — некорректный JSON. Повторите вызов с правильным JSON.", True)
         else:
-            decision = self._decision(name, args, cwd)
+            decision = self._decision(name, args, cwd, folders)
             if decision == "ask":
-                decision, message = await self._ask(name, args, call["id"], cwd)
+                decision, message = await self._ask(name, args, call["id"], cwd, folders)
             else:
                 message = None
             if decision == "deny":
@@ -749,13 +774,13 @@ class ApiWorker:
         self._patch(item["id"], result={"text": result[0], "is_error": result[1]})
         return result
 
-    async def _ask(self, name: str, args: dict, call_id: str, cwd: str) -> tuple[str, str | None]:
+    async def _ask(self, name: str, args: dict, call_id: str, cwd: str, folders: tuple[str, ...] = ()) -> tuple[str, str | None]:
         token = secrets.token_urlsafe(9)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         path = api_tools.target_path(name, args, cwd)
         title = {"Bash": "Выполнить команду", "PowerShell": "Выполнить команду PowerShell", "Write": "Записать файл",
                  "Edit": "Изменить файл", "WebFetch": "Открыть страницу"}.get(name, f"Использовать {name}")
-        reason = None if path is None or api_tools.inside(cwd, path) else "Путь вне папки проекта"
+        reason = None if path is None or api_tools.inside(cwd, path, self._extra_roots(folders, cwd)) else "Путь вне папки проекта"
         item = self._add({"kind": "permission", "id": f"perm:{token}", "token": token, "tool": name, "input": args,
                           "tool_use_id": call_id, "title": title, "reason": reason,
                           "description": args.get("description") or None, "can_always": True, "state": "pending"})

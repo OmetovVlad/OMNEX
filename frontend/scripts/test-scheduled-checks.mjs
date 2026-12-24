@@ -17,7 +17,7 @@ const items = [
   ]).flat(),
 ]
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 try {
   for (const mobile of [false, true]) {
     const viewport = mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 }

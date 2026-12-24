@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
 page.setDefaultTimeout(5000)
 const errors = []
@@ -45,7 +45,12 @@ await page.route('**/api/**', async (route) => {
     '/api/auth/me': { authenticated: true, totp: false },
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default' },
     '/api/projects': [],
+    '/api/projects/known-folders': [],
     '/api/projects/hidden': [],
+    '/api/addons': [],
+    '/api/argus': { supported: false },
+    '/api/scenarios': { scenarios: [], templates: [], runs: [] },
+    '/api/activity': { agents: [], feed: [] },
     '/api/accounts': { accounts: [], defaultAccount: { claude: null, codex: null } },
     '/api/sessions': sessions,
     '/api/jobs': { tasks: [], status: { state: 'idle' }, found: true },
@@ -70,7 +75,7 @@ await page.routeWebSocket('**/api/ws', (ws) => {
 
 try {
   await page.goto(process.env.TEST_ORIGIN || 'http://localhost:5173')
-  const nav = page.getByRole('navigation', { name: 'Проекты и чаты' })
+  const nav = page.getByRole('navigation', { name: 'Чаты и проекты' })
   const toggle = nav.getByRole('button', { name: 'Субагенты чата «История проекта»' })
   const delegated = nav.getByRole('button', { name: 'Проверка проекта', exact: true })
   const nested = nav.getByRole('button', { name: 'Проверка тестов', exact: true })
