@@ -17,6 +17,8 @@ type Props = {
   mode?: ExplorerMode
   title?: string
   initialPath?: string
+  /** Подпись кнопки выбора папки (по умолчанию — про сессию). */
+  pickLabel?: string
   openRequest?: { path: string } | null
   onClose?: () => void
   onPickFiles?: (files: Uploaded[]) => void
@@ -31,7 +33,7 @@ function EntryIcon({ entry, size = 18 }: { entry: Pick<Entry, 'name' | 'dir'>; s
 }
 const date = (value: number) => value ? new Date(value * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 
-export function FileExplorer({ mode = 'browse', title, initialPath, openRequest, onClose, onPickFiles, onPickFolder }: Props) {
+export function FileExplorer({ mode = 'browse', title, initialPath, pickLabel, openRequest, onClose, onPickFiles, onPickFolder }: Props) {
   const pc = usePcName()
   const engine = useStore((s) => s.engine)
   const sessions = useStore((s) => s.sessions)
@@ -386,7 +388,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
     <footer className="flex shrink-0 items-center gap-3 border-t border-line/60 bg-surface px-3 py-2.5 safe-bottom md:px-4">
       <div className="min-w-0 flex-1"><div className="truncate text-xs text-muted">{mode === 'files' ? picked.size ? `Выбрано файлов: ${picked.size} · ${fileSize([...picked.values()].reduce((sum, e) => sum + e.size, 0))}` : 'Выберите файлы для сообщения' : currentSelection ? currentSelection.name : ready ? `Элементов: ${shown.length}${query ? ` из ${listing.entries.length}` : ''}` : 'Рабочий компьютер'}</div><div className="mt-1 truncate text-[10px] text-faint" title={targetFolder || ''}>{mode === 'files' ? 'Папки открываются двойным щелчком; на телефоне — касанием' : ready ? `${engine === 'codex' ? 'Codex' : 'Claude'} · ${targetFolder}` : 'Выберите диск или папку'}</div></div>
       {mode === 'files' ? <button className="explorer-primary" disabled={!picked.size} onClick={() => onPickFiles?.([...picked.values()].map(({ path, name, size }) => ({ path, name, size })))}>Прикрепить{picked.size ? ` (${picked.size})` : ''}</button>
-        : <button className="explorer-primary flex items-center gap-2" disabled={!ready || starting} onClick={startSession}>{starting ? <Loader2 size={15} className="animate-spin" /> : selectedFile ? <FileText size={15} /> : <FolderOpen size={15} />}<span>{starting ? 'Открываю…' : selectedFile ? 'Сессия с файлом' : currentSelection?.dir ? 'Сессия в папке' : 'Сессия здесь'}</span></button>}
+        : <button className="explorer-primary flex items-center gap-2" disabled={!ready || starting} onClick={startSession}>{starting ? <Loader2 size={15} className="animate-spin" /> : selectedFile ? <FileText size={15} /> : <FolderOpen size={15} />}<span>{starting ? 'Открываю…' : pickLabel ? pickLabel : selectedFile ? 'Сессия с файлом' : currentSelection?.dir ? 'Сессия в папке' : 'Сессия здесь'}</span></button>}
     </footer>
   </div>
 }

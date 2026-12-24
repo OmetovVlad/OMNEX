@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 
 const base = process.argv[2] || 'http://127.0.0.1:4173'
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile })
@@ -23,7 +23,8 @@ try {
       switch (url.pathname) {
         case '/api/auth/me': data = { authenticated: true, totp: false }; break
         case '/api/meta': data = { models: [], codex_models: [], modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'], roots: [] }; break
-        case '/api/projects': data = []; break
+        case '/api/projects':
+        case '/api/projects/known-folders': data = []; break
         case '/api/accounts': data = { accounts: [{ id: 'c1', engine: 'claude', name: 'Test', email: null, kind: 'system', status: 'ok', isDefault: true }, { id: 'c2', engine: 'claude', name: 'Second', email: null, kind: 'managed', status: 'ok', isDefault: false }, { id: 'x1', engine: 'codex', name: 'Codex', email: 'codex@example.com', kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: 'x1' } }; break
         case '/api/jobs': data = { tasks: [], status: { state: 'idle' }, found: true }; break
         case '/api/limits/codex': data = { limits: null }; break

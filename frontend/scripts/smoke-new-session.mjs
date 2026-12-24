@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge', headless: true })
 const runId = Date.now()
 try {
   for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
@@ -13,7 +13,7 @@ try {
     await page.goto('http://127.0.0.1:8792/test-login')
     await page.locator('textarea').waitFor()
     const projects = await (await page.request.get('http://127.0.0.1:8792/api/projects')).json()
-    const project = projects[0].path
+    const project = projects[0].folders[0].path
 
     const create = async engine => {
       await page.getByRole('button', { name: 'Агент для следующего сообщения' }).click()
@@ -23,8 +23,8 @@ try {
       const previousUrl = page.url()
       await page.getByRole('button', { name: 'Новая сессия', exact: true }).click()
       await page.waitForURL(url => url.href !== previousUrl)
-      await page.getByRole('button', { name: 'Папка сессии' }).filter({ hasText: 'Выбрать папку' }).waitFor()
-      assert.equal(await page.getByRole('button', { name: 'Папка сессии' }).textContent(), 'Выбрать папку')
+      await page.getByRole('button', { name: 'Папка или проект сессии' }).filter({ hasText: 'Выбрать папку' }).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Папка или проект сессии' }).textContent(), 'Выбрать папку')
       assert.equal(await page.getByRole('menu').count(), 0)
       return page.url().split('/s/')[1]
     }
@@ -34,7 +34,7 @@ try {
       const text = page.locator('textarea')
       const message = `Unassigned ${engine} ${viewport.width} ${runId}`
       await text.fill(message)
-      await page.getByRole('button', { name: 'Папка сессии' }).click()
+      await page.getByRole('button', { name: 'Папка или проект сессии' }).click()
       await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).waitFor()
       assert.equal(await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).getAttribute('aria-checked'), 'true')
       // A project can be selected and removed without changing the chat or its text.
@@ -44,29 +44,29 @@ try {
       await page.waitForFunction(() => !document.querySelector('[aria-label="Папка сессии"]')?.hasAttribute('disabled'))
       assert.equal(await text.inputValue(), message)
       assert(page.url().endsWith(sid))
-      await page.getByRole('button', { name: 'Папка сессии' }).click()
+      await page.getByRole('button', { name: 'Папка или проект сессии' }).click()
       await page.getByRole('textbox', { name: 'Поиск папки' }).fill('no-matching-project')
       await page.getByText('Ничего не найдено', { exact: true }).waitFor()
       await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).click()
-      await page.getByRole('button', { name: 'Папка сессии' }).filter({ hasText: 'Выбрать папку' }).waitFor()
+      await page.getByRole('button', { name: 'Папка или проект сессии' }).filter({ hasText: 'Выбрать папку' }).waitFor()
       assert.equal(await text.inputValue(), message)
       await page.reload()
-      await page.getByRole('button', { name: 'Папка сессии' }).waitFor()
+      await page.getByRole('button', { name: 'Папка или проект сессии' }).waitFor()
       assert.equal(await text.inputValue(), message)
       await page.getByRole('button', { name: 'Отправить', exact: true }).click()
       await page.getByText('reply completed', { exact: true }).waitFor()
-      assert.equal(await page.getByRole('button', { name: 'Папка сессии' }).count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Папка или проект сессии' }).count(), 0)
       const list = await (await page.request.get('http://127.0.0.1:8792/api/sessions')).json()
       const saved = list.find(session => session.id === sid)
       assert.equal(saved.folder, null)
       assert.equal(saved.engine, engine)
-      assert(saved.cwd.includes('workspaces'))
+      assert(saved.cwd.includes('chats'))
       const locked = await page.request.patch(`http://127.0.0.1:8792/api/sessions/${sid}/folder`, { data: { cwd: project } })
       assert.equal(locked.status(), 400)
       await page.reload()
       await page.getByText('reply completed', { exact: true }).waitFor()
       if (viewport.width < 768) await page.locator('header button').first().click()
-      await page.locator('nav').getByText('Без папки', { exact: true }).waitFor()
+      await page.locator('nav').getByText(message, { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
       if (viewport.width < 768) await page.locator('aside.app-sidebar').getByRole('button').filter({ hasText: message }).click()
     }

@@ -14,17 +14,18 @@ import { Login } from './components/Login'
 import { Marketplace } from './components/Marketplace'
 import { AddonSettings } from './components/AddonSettings'
 import { Appearance } from './components/Appearance'
+import { ProjectDialog } from './components/ProjectDialog'
 import { contentWidthCss, PERCENT, setWidthPercent, useAppearance } from './lib/appearance'
 import { loadAddons } from './lib/addons'
 import { loadArgus } from './lib/argus'
 import { Sidebar } from './components/Sidebar'
 import { UpdateDialog } from './components/UpdateDialog'
 import { baseName, foldPath, timeAgo } from './lib/format'
-import { listedSessions, sessionFolder, visibleSessions } from './lib/sessions'
+import { listedSessions, primaryFolder, sessionFolder, visibleSessions } from './lib/sessions'
 import { initTelegram, setBackButton } from './lib/telegram'
 import { applyTheme, watchSystemTheme } from './lib/theme'
 import { closeWindow, useWindows } from './lib/windows'
-import { checkAuth, closeLightbox, closeToast, closeTool, newSession, toast, toggleAccounts, toggleProviders, toggleSidebar, useStore } from './store'
+import { checkAuth, closeLightbox, closeProjectDialog, closeToast, closeTool, newSession, toast, toggleAccounts, toggleProviders, toggleSidebar, useStore } from './store'
 import { ResizeHandle } from './components/ResizeHandle'
 import { resetPanelSize, setPanelSize, useLayout } from './lib/layout-store'
 import { useElementSize } from './lib/use-element-size'
@@ -38,17 +39,29 @@ const Scenarios = lazy(() => import('./components/scenarios/Scenarios'))
 function Welcome({ onNew }: { onNew: () => void }) {
   const sessions = useStore((s) => s.sessions)
   const hiddenProjects = useStore((s) => s.hiddenProjects)
+  const projects = useStore((s) => s.projects)
   const engine = useStore((s) => s.engine)
   const chatFilter = useStore((s) => s.chatFilter)
   const account = useStore((s) => s.defaultAccount[engine])
   const recent = useMemo(() => {
-    const out: { cwd: string; updated: number }[] = []
-    for (const s of visibleSessions(listedSessions(sessions, hiddenProjects), chatFilter, engine, account)) {
-      const cwd = sessionFolder(s)
-      if (cwd && !out.some((x) => foldPath(x.cwd) === foldPath(cwd))) out.push({ cwd, updated: s.updated })
+    const visible = visibleSessions(listedSessions(sessions, hiddenProjects), chatFilter, engine, account)
+    const out: { key: string; label: string; folder: string | null; projectId: string | null; updated: number }[] = []
+    // сначала проекты с их недавними чатами
+    for (const project of projects.filter((item) => !item.hidden)) {
+      const items = visible.filter((s) => s.projectId === project.id)
+      const updated = Math.max(project.updatedAt || 0, items[0]?.updated || 0)
+      out.push({ key: project.id, label: project.name, folder: primaryFolder(project), projectId: project.id, updated })
     }
-    return out.slice(0, 6)
-  }, [sessions, hiddenProjects, chatFilter, engine, account])
+    // затем папки чатов вне проекта
+    for (const s of visible) {
+      const cwd = sessionFolder(s)
+      if (!cwd || s.projectId) continue
+      if (!out.some((x) => x.folder && foldPath(x.folder) === foldPath(cwd))) {
+        out.push({ key: `folder:${cwd}`, label: baseName(cwd), folder: cwd, projectId: null, updated: s.updated })
+      }
+    }
+    return out.sort((a, b) => b.updated - a.updated).slice(0, 6)
+  }, [sessions, hiddenProjects, projects, chatFilter, engine, account])
   return (
     <div className="flex h-full flex-1 flex-col">
       <header className="pt-safe flex h-12 shrink-0 items-center px-2 md:hidden">
@@ -77,13 +90,13 @@ function Welcome({ onNew }: { onNew: () => void }) {
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {recent.map((r) => (
                 <button
-                  key={r.cwd}
-                  onClick={() => newSession(r.cwd).catch((e) => toast(e.message))}
+                  key={r.key}
+                  onClick={() => newSession(r.folder, undefined, [], r.projectId).catch((e) => toast(e.message))}
                   className="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-left hover:border-faint/60 hover:bg-surface2"
                 >
-                  <ProjectAvatar name={baseName(r.cwd)} size={26} />
+                  <ProjectAvatar name={r.label} size={26} />
                   <span className="min-w-0">
-                    <span className="block truncate text-[13px] font-medium">{baseName(r.cwd)}</span>
+                    <span className="block truncate text-[13px] font-medium">{r.label}</span>
                     <span className="meta block">{timeAgo(r.updated)}</span>
                   </span>
                 </button>
@@ -118,6 +131,7 @@ export default function App() {
   const sidebar = useStore((s) => s.sidebar)
   const accountsOpen = useStore((s) => s.accountsOpen)
   const providersOpen = useStore((s) => s.providersOpen)
+  const projectDialog = useStore((s) => s.projectDialog)
   const marketplaceOpen = useWindows((s) => !!s.open.marketplace)
   const updateOpen = useWindows((s) => !!s.open.update)
   const addonSettingsOpen = useWindows((s) => !!s.open['addon-settings'])
@@ -137,6 +151,7 @@ export default function App() {
   // системная кнопка «Назад» в Telegram закрывает открытую панель
   useEffect(() => {
     if (lightbox) setBackButton(closeLightbox)
+    else if (projectDialog) setBackButton(closeProjectDialog)
     else if (providersOpen) setBackButton(() => toggleProviders(false))
     else if (accountsOpen) setBackButton(() => toggleAccounts(false))
     else if (updateOpen) setBackButton(() => closeWindow('update'))
@@ -146,7 +161,7 @@ export default function App() {
     else if (sidebar) setBackButton(() => toggleSidebar(false))
     else if (activeTool) setBackButton(closeTool)
     else setBackButton(null)
-  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, activeTool])
+  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, activeTool, projectDialog])
 
   useEffect(() => {
     const running = view?.state.running
@@ -169,6 +184,7 @@ export default function App() {
       {addonSettingsOpen && <AddonSettings />}
       {updateOpen && <UpdateDialog />}
       {appearanceOpen && <Appearance />}
+      {projectDialog && <ProjectDialog key={projectDialog.id || 'new'} />}
       {gitOpen && <Suspense fallback={null}><GitClient /></Suspense>}
       <main ref={main} className="app-main flex min-w-0 flex-1">
         {page === 'jobs' ? <Jobs /> : page === 'scenarios' ? <Suspense fallback={null}><Scenarios /></Suspense> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}

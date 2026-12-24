@@ -1,0 +1,239 @@
+// Проекты и чаты в левой панели: секции «Чаты»/«Проекты», привязка чата к проекту и папке,
+// создание и изменение проекта, новая сессия в проекте. Офлайн: API и WebSocket замоканы.
+// Usage: start `npx vite --port 5199 --strictPort`, then `TEST_ORIGIN=http://127.0.0.1:5199 node scripts/test-projects.mjs`.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+
+const origin = process.env.TEST_ORIGIN || 'http://127.0.0.1:5199'
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge', headless: true })
+const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+page.setDefaultTimeout(5000)
+const errors = []
+page.on('pageerror', (error) => errors.push(error.message))
+
+const A1 = 'D:/Projects/Alpha'
+const A2 = 'D:/Projects/AlphaDocs'
+const B1 = 'D:/Projects/Beta'
+const NOTES = 'D:/Projects/Notes'
+const GAMMA = 'D:/Projects/Gamma'
+const DELTA = 'D:/Projects/Delta'
+const old = Date.now() - 60_000
+let seq = 0
+const chat = (id, title, folder, projectId) => ({
+  id, title, cwd: folder || `C:/omnex/data/chats/${id}`, folder, projectId, engine: 'claude', unified: true,
+  engines: ['claude'], updated: old, created: old, branch: null,
+  accounts: { claude: 'c1', codex: null }, profile: 'c1', running: false,
+})
+const sessions = [
+  chat('c1', 'Работа в доп. папке', A2, 'alpha'),
+  chat('c2', 'Заметки в папке', NOTES, null),
+  chat('c3', 'Просто чат', null, null),
+  chat('c4', 'Чат Beta', B1, 'beta'),
+]
+const projects = [
+  { id: 'alpha', name: 'Alpha', folders: [{ path: A1, primary: true }, { path: A2, primary: false }], hidden: false, hiddenAt: null, createdAt: 1, updatedAt: 1 },
+  { id: 'beta', name: 'Beta', folders: [{ path: B1, primary: true }], hidden: false, hiddenAt: null, createdAt: 1, updatedAt: 1 },
+]
+const project = (id) => projects.find((item) => item.id === id)
+const primaryOf = (item) => (item.folders.find((folder) => folder.primary) || item.folders[0]).path
+const calls = []
+const record = (name, body) => calls.push({ call: name, ...body })
+const newProject = (name, folders) => {
+  const paths = folders.filter(Boolean)
+  return {
+    id: `p${++seq}`, name: name || paths[0].split('/').pop(),
+    folders: paths.map((path, index) => ({ path, primary: index === 0 })),
+    hidden: false, hiddenAt: null, createdAt: Date.now(), updatedAt: Date.now(),
+  }
+}
+const snapshot = (session) => ({
+  type: 'snapshot', sid: session.id, cwd: session.cwd, folder: session.folder, projectId: session.projectId ?? null,
+  engine: session.engine, unified: true, accounts: session.accounts, seq: 0, items: [],
+  prefs: { model: null, mode: 'default', effort: null }, state: { running: false, queued: 0, model: null, started: null },
+})
+let socket
+
+await page.route('**/api/**', async (route) => {
+  const request = route.request()
+  const url = new URL(request.url())
+  const path = url.pathname
+  const method = request.method()
+  const body = request.postData() ? request.postDataJSON() : undefined
+  // --- проекты ---
+  if (path === '/api/projects' && method === 'POST') {
+    const created = newProject(body.name, body.folders)
+    projects.push(created)
+    record('createProject', body)
+    return route.fulfill({ json: created })
+  }
+  const folderEdit = path.match(/^\/api\/projects\/([^/]+)\/(folders|primary|hidden)$/)
+  if (folderEdit) {
+    const item = project(folderEdit[1])
+    if (folderEdit[2] === 'folders' && method === 'POST') {
+      item.folders.push({ path: body.path, primary: false })
+      record('addFolder', body)
+    } else if (folderEdit[2] === 'folders' && method === 'DELETE') {
+      item.folders = item.folders.filter((folder) => folder.path !== url.searchParams.get('path'))
+      record('removeFolder', { path: url.searchParams.get('path') })
+    } else if (folderEdit[2] === 'primary') {
+      for (const folder of item.folders) folder.primary = folder.path === body.path
+      record('setPrimary', body)
+    } else if (folderEdit[2] === 'hidden') {
+      item.hidden = !!body.hidden
+      item.hiddenAt = item.hidden ? (body.at ?? Date.now()) : null
+      record('hidden', body)
+    }
+    item.updatedAt = Date.now()
+    return route.fulfill({ json: item })
+  }
+  const projectEdit = path.match(/^\/api\/projects\/([^/]+)$/)
+  if (projectEdit && method === 'PATCH') {
+    const item = project(projectEdit[1])
+    item.name = body.name
+    record('renameProject', body)
+    return route.fulfill({ json: item })
+  }
+  // --- сессии ---
+  if (path === '/api/sessions' && method === 'POST') {
+    const projectItem = body.projectId ? project(body.projectId) : null
+    const folder = body.cwd || (projectItem ? primaryOf(projectItem) : null)
+    const created = { ...chat(`s${++seq}`, 'Новый чат', folder, body.projectId || null), engine: body.engine || 'claude', updated: Date.now() }
+    sessions.unshift(created)
+    record('createSession', body)
+    return route.fulfill({ json: { id: created.id, cwd: created.cwd, folder: created.folder, projectId: created.projectId, accounts: created.accounts, profile: 'c1', engine: created.engine } })
+  }
+  const bind = path.match(/^\/api\/sessions\/([^/]+)\/folder$/)
+  if (bind && method === 'PATCH') {
+    const session = sessions.find((item) => item.id === bind[1])
+    const projectItem = body.projectId ? project(body.projectId) : null
+    const folder = 'cwd' in body ? (body.cwd || null) : session.folder
+    session.folder = folder
+    session.cwd = folder || `C:/omnex/data/chats/${session.id}`
+    session.projectId = projectItem ? projectItem.id : null
+    record('bindSession', { id: session.id, ...body })
+    return route.fulfill({ json: snapshot(session) })
+  }
+  const data = {
+    '/api/auth/me': { authenticated: true, totp: false },
+    '/api/meta': { models: [], efforts: [], modes: [], roots: ['D:/Projects'], default_model: null, default_mode: 'default' },
+    '/api/projects': projects,
+    '/api/projects/known-folders': [{ path: GAMMA, name: 'Gamma', root: false }, { path: DELTA, name: 'Delta', root: false }],
+    '/api/addons': [],
+    '/api/argus': { supported: false },
+    '/api/scenarios': { scenarios: [], templates: [], runs: [] },
+    '/api/activity': { agents: [], feed: [] },
+    '/api/accounts': { accounts: [{ id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: null } },
+    '/api/sessions': sessions,
+    '/api/jobs': { tasks: [], status: { state: 'idle' }, found: true },
+    '/api/limits/codex': { limits: null },
+  }[path]
+  assert.notEqual(data, undefined, `Unexpected API request: ${method} ${path}`)
+  return route.fulfill({ json: data })
+})
+await page.routeWebSocket('**/api/ws', (ws) => {
+  socket = ws
+  ws.onMessage((raw) => {
+    const message = JSON.parse(String(raw))
+    if (message.op !== 'subscribe') return
+    const session = sessions.find((item) => item.id === message.sid) || chat(message.sid, 'Новый чат', null, null)
+    ws.send(JSON.stringify(snapshot(session)))
+  })
+  ws.send(JSON.stringify({ type: 'hello', running: [] }))
+})
+
+try {
+  await page.goto(`${origin}/?projects-test=1`)
+  const nav = page.getByRole('navigation', { name: 'Чаты и проекты' })
+  await nav.getByText('Проекты', { exact: true }).waitFor()
+
+  // Секция «Чаты»: простой чат и чат с папкой без проекта (с меткой папки).
+  await nav.getByText('Чаты', { exact: true }).waitFor()
+  await nav.getByText('Просто чат', { exact: true }).waitFor()
+  await nav.getByText('Заметки в папке', { exact: true }).waitFor()
+  await nav.getByText('Notes', { exact: true }).waitFor()
+  // Секция «Проекты»: проект с двумя папками; чат во второй папке помечен её именем.
+  await nav.getByText('Alpha', { exact: true }).waitFor()
+  await nav.getByText('Работа в доп. папке', { exact: true }).waitFor()
+  await nav.getByText('AlphaDocs', { exact: true }).waitFor()
+  await nav.getByText('Чат Beta', { exact: true }).waitFor()
+  // Простой чат и чат без папки не имеют метки папки.
+  assert.equal(await nav.locator('button', { hasText: 'Просто чат' }).getByText('Без папки').count(), 0)
+
+  // Привязка чата к проекту из меню «…»: папка становится основной папкой проекта.
+  await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Привязать к проекту…' }).click()
+  const bindProject = page.waitForResponse((r) => r.url().endsWith('/api/sessions/c2/folder') && r.request().method() === 'PATCH')
+  await page.getByRole('menuitem', { name: /^Alpha/ }).click()
+  assert.equal((await bindProject).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: 'c2', cwd: A1, projectId: 'alpha' })
+  // Чат переехал в проект Alpha и показывается в его группе (между Alpha и Beta).
+  await page.waitForFunction(() => {
+    const nav = document.querySelector('nav[aria-label="Чаты и проекты"]')
+    const text = nav ? nav.innerText : ''
+    return text.indexOf('Заметки в папке') > text.indexOf('Alpha') && text.indexOf('Заметки в папке') < text.indexOf('Beta')
+  })
+
+  // Привязка папки (без проекта) из меню «…».
+  await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Привязать папку…' }).click()
+  const bindFolder = page.waitForResponse((r) => r.url().endsWith('/api/sessions/c2/folder') && r.request().method() === 'PATCH')
+  await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).click()
+  assert.equal((await bindFolder).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: 'c2', cwd: null, projectId: null })
+  // Чат вернулся в секцию «Чаты».
+  await nav.getByText('Чаты', { exact: true }).waitFor()
+  await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).waitFor()
+
+  // Новая сессия в проекте: POST /api/sessions с основной папкой и projectId.
+  const createSession = page.waitForResponse((r) => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')
+  await nav.getByRole('button', { name: 'Новая сессия в проекте «Alpha»', exact: true }).click()
+  assert.equal((await createSession).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'createSession', cwd: A1, engine: 'claude', projectId: 'alpha' })
+  // У пустого чата виден выбор папки/проекта с именем проекта.
+  const folderBtn = page.getByRole('button', { name: 'Папка или проект сессии' })
+  await folderBtn.waitFor()
+  await folderBtn.getByText('Alpha', { exact: true }).waitFor()
+  // Можно выбрать «Без папки» — чат станет простым.
+  await folderBtn.click()
+  const unbind = page.waitForResponse((r) => r.url().includes('/api/sessions/') && r.url().endsWith('/folder') && r.request().method() === 'PATCH')
+  await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).click()
+  assert.equal((await unbind).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: sessions[0].id, cwd: null, projectId: null })
+  await folderBtn.getByText('Выбрать папку', { exact: true }).waitFor()
+
+  // Новый проект из кнопки «+» над списком проектов.
+  await nav.getByRole('button', { name: 'Новый проект', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Новый проект' })
+  await dialog.getByLabel('Название').fill('Gamma Project')
+  await dialog.getByPlaceholder('Путь к папке на ПК…').fill(GAMMA)
+  await dialog.getByRole('button', { name: 'Добавить' }).click()
+  await dialog.getByText('Gamma', { exact: true }).waitFor()
+  const createProject = page.waitForResponse((r) => r.url().endsWith('/api/projects') && r.request().method() === 'POST')
+  await dialog.getByRole('button', { name: 'Создать проект' }).click()
+  assert.equal((await createProject).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'createProject', name: 'Gamma Project', folders: [GAMMA] })
+  await nav.getByText('Gamma Project', { exact: true }).waitFor()
+
+  // Изменение проекта: название, новая папка и назначение её основной.
+  await nav.getByRole('button', { name: 'Действия с проектом Alpha', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Настроить проект…' }).click()
+  const edit = page.getByRole('dialog', { name: 'Проект «Alpha»' })
+  await edit.getByLabel('Название').fill('Alpha Pro')
+  await edit.getByPlaceholder('Путь к папке на ПК…').fill(DELTA)
+  await edit.getByRole('button', { name: 'Добавить' }).click()
+  const deltaRow = edit.locator('div.flex.items-center.gap-2.rounded-xl.border').filter({ hasText: DELTA })
+  await deltaRow.getByRole('button', { name: 'Основная' }).click()
+  const save = page.waitForResponse((r) => r.url().includes('/api/projects/') && r.request().method() !== 'GET' && r.url().endsWith('/primary'))
+  await edit.getByRole('button', { name: 'Сохранить' }).click()
+  assert.equal((await save).status(), 200)
+    assert.deepEqual(calls.filter((call) => ['renameProject', 'addFolder', 'setPrimary'].includes(call.call)).map((call) => call.call),
+    ['renameProject', 'addFolder', 'setPrimary'])
+  assert.deepEqual(calls.at(-1), { call: 'setPrimary', path: DELTA })
+  await nav.getByText('Alpha Pro', { exact: true }).waitFor()
+
+  // В «Избранном» проекта больше нет — и в списке чатов тоже.
+  assert.deepEqual(errors, [])
+  console.log('projects: ok')
+} finally {
+  await browser.close()
+}

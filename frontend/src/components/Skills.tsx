@@ -343,8 +343,9 @@ function TeamView() {
   const current = useStore((s) => s.current)
   const roots = useStore((s) => s.meta?.roots)
   const views = useStore((s) => s.views)
-  const known = useStore((s) => s.projects)
-  // сначала папка открытого чата, затем недавние чаты, затем все папки проектов
+  const knownProjects = useStore((s) => s.projects)
+  const knownFolders = useStore((s) => s.knownFolders)
+  // сначала папка открытого чата, затем недавние чаты, затем папки проектов и корни PROJECT_ROOTS
   const projects = useMemo(() => {
     const out: string[] = []
     const add = (folder: string | null | undefined) => {
@@ -353,9 +354,10 @@ function TeamView() {
     add(sessionFolder(sessions.find((s) => s.id === current)))
     for (const v of Object.values(views)) add(sessionFolder(v))
     for (const s of sessions) if (!s.job) add(sessionFolder(s))
-    for (const p of known) if (!p.root) add(p.path)
+    for (const p of knownProjects) for (const f of p.folders) add(f.path)
+    for (const p of knownFolders) if (!p.root) add(p.path)
     return out
-  }, [sessions, current, views, known])
+  }, [sessions, current, views, knownProjects, knownFolders])
   const [cwd, setCwd] = useState<string | null>(null)
   const selected = cwd ?? projects[0] ?? null
   return (

@@ -22,7 +22,7 @@ const fixtures = [
   tool('change', 'Изменение файлов', 'update D:/Projects/claude-web/frontend/scripts/test-tool-output.mjs'),
 ]
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile })

@@ -4,7 +4,7 @@ import { groupChatItems } from '../lib/chat-items'
 import { cliEngine, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
 import { foldPath, when } from '../lib/format'
 import { deleteSession, newSession, openJobs, renameSession, select, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
-import type { Item, Job, SessionView } from '../types'
+import type { Item, Job, SessionInfo, SessionView } from '../types'
 import { Dropdown, MenuItem } from './Dropdown'
 import { Composer } from './Composer'
 import { ProjectAvatar } from './ProjectAvatar'
@@ -39,6 +39,16 @@ const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колд
 function draftFolderKey(path: string, view?: SessionView) {
   const folder = view ? sessionFolder(view) : path
   return (folder ? foldPath(folder) : '') || 'no-folder'
+}
+
+/** Ключ вкладки чата: проект целиком или папка чата вне проекта. */
+function tabKey(session: Pick<SessionInfo, 'projectId' | 'folder' | 'cwd'>) {
+  return session.projectId ? `project:${session.projectId}` : projectKey(sessionFolder(session))
+}
+
+/** То же для черновика новой сессии (у неё ещё нет строки в списке сессий). */
+function draftProjectKey(path: string, view?: SessionView) {
+  return view?.projectId ? `project:${view.projectId}` : draftFolderKey(path, view)
 }
 
 function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
@@ -186,15 +196,15 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
   const engine = cliEngine(view.engine)
   const account = useStore((s) => s.defaultAccount[engine])
   const bar = useRef<HTMLDivElement>(null)
-  const key = (cwd ? foldPath(cwd) : '') || 'no-folder'
+  const key = view.projectId ? `project:${view.projectId}` : (cwd ? foldPath(cwd) : '') || 'no-folder'
   const tabs = useMemo(() => {
     const draftTabs = Object.entries(drafts)
-      .filter(([id, c]) => draftFolderKey(c, views[id]) === key && (chatFilter === 'all' || id === view.sid ||
+      .filter(([id, c]) => draftProjectKey(c, views[id]) === key && (chatFilter === 'all' || id === view.sid ||
         ((views[id]?.engine || 'claude') === engine && (views[id]?.accounts?.[engine] ?? null) === account)) && !sessions.some((x) => x.id === id))
       .map(([id]) => ({ id, title: 'Новый чат', engine: views[id]?.engine }))
     const removed = removedChecker(hiddenProjects) // чаты проекта, убранного из списка, — кроме открытого
     const list = visibleSessions(sessions, chatFilter, engine, account, view.sid)
-      .filter((x) => projectKey(sessionFolder(x)) === key && (x.id === view.sid || !removed(x)))
+      .filter((x) => tabKey(x) === key && (x.id === view.sid || !removed(x)))
       .map((x) => ({ id: x.id, title: x.title, engine: x.engine }))
     return [...draftTabs, ...list]
   }, [sessions, hiddenProjects, drafts, key, engine, view.sid, views, chatFilter, account])
@@ -206,9 +216,9 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
 
   const create = () => {
     // уже есть пустой черновик в этом проекте — открываем его, а не плодим новые
-    const draft = Object.entries(drafts).find(([id, c]) => draftFolderKey(c, views[id]) === key && (views[id]?.engine || 'claude') === (view.engine || 'claude') && !sessions.some((x) => x.id === id))
+    const draft = Object.entries(drafts).find(([id, c]) => draftProjectKey(c, views[id]) === key && (views[id]?.engine || 'claude') === (view.engine || 'claude') && !sessions.some((x) => x.id === id))
     if (draft) select(draft[0])
-    else newSession(cwd, view.engine).catch((e) => toast(e.message))
+    else newSession(cwd, view.engine, [], view.projectId ?? null).catch((e) => toast(e.message))
   }
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">

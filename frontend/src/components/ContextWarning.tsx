@@ -81,7 +81,7 @@ function Warning({ view, cwd }: { view: SessionView; cwd: string | null }) {
             <Shrink size={12} /> {view.state.compacting ? 'Сжимаю…' : 'Сжать (/compact)'}
           </button>
           {cwd && (
-            <button onClick={() => newSession(cwd, view.engine).catch((e) => toast(e.message))} className="flex items-center gap-1 rounded-md bg-surface2 px-2 py-1 hover:bg-line">
+            <button onClick={() => newSession(cwd, view.engine, [], view.projectId ?? null).catch((e) => toast(e.message))} className="flex items-center gap-1 rounded-md bg-surface2 px-2 py-1 hover:bg-line">
               <Plus size={12} /> Новая сессия в этом проекте
             </button>
           )}
