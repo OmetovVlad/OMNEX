@@ -25,7 +25,8 @@ type Store = {
   projects: Project[] // проекты с папками (data/projects.json)
   knownFolders: KnownFolder[] // папки из PROJECT_ROOTS — подсказки в выборе папки
   hiddenProjects: HiddenProject[] // скрытые проекты в старом формате «папка → момент скрытия»
-  projectDialog: { id: string | null } | null // окно проекта: id null — новый проект
+  // окно проекта: id null — новый проект; sessionId — пустой чат, который привяжется к созданному проекту
+  projectDialog: { id: string | null; sessionId?: string | null } | null
   sessions: SessionInfo[]
   running: Set<string>
   unread: Set<string>
@@ -829,8 +830,8 @@ function replaceProject(project: Project) {
     : [...get().projects, project])
 }
 
-export function openProjectDialog(id: string | null = null) {
-  set({ projectDialog: { id }, sidebar: false })
+export function openProjectDialog(id: string | null = null, sessionId: string | null = null) {
+  set({ projectDialog: { id, sessionId }, sidebar: false })
 }
 
 export function closeProjectDialog() {

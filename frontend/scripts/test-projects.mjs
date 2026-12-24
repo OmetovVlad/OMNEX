@@ -17,6 +17,7 @@ const B1 = 'D:/Projects/Beta'
 const NOTES = 'D:/Projects/Notes'
 const GAMMA = 'D:/Projects/Gamma'
 const DELTA = 'D:/Projects/Delta'
+const OMEGA = 'D:/Projects/Omega'
 const old = Date.now() - 60_000
 let seq = 0
 const chat = (id, title, folder, projectId) => ({
@@ -117,14 +118,14 @@ await page.route('**/api/**', async (route) => {
   // --- проводник: разрешённые папки и содержимое каталогов ---
   if (path === '/api/fs/roots') {
     return route.fulfill({ json: { drives: [], places: [
-      { name: 'Gamma', path: GAMMA }, { name: 'Delta', path: DELTA }, { name: 'Alpha', path: A1 },
+      { name: 'Gamma', path: GAMMA }, { name: 'Delta', path: DELTA }, { name: 'Alpha', path: A1 }, { name: 'Omega', path: OMEGA },
     ] } })
   }
   if (path === '/api/fs/list') {
     const target = url.searchParams.get('path') || ''
     const entries = {
       [A1]: [{ name: 'Delta', path: DELTA, dir: true, size: 0, mtime: 0, hidden: false }],
-      [GAMMA]: [], [DELTA]: [], [A2]: [], [B1]: [], [NOTES]: [],
+      [GAMMA]: [], [DELTA]: [], [OMEGA]: [], [A2]: [], [B1]: [], [NOTES]: [],
     }[target] || []
     return route.fulfill({ json: { path: target, parent: null, entries, truncated: false, hidden_count: 0 } })
   }
@@ -252,6 +253,39 @@ try {
     ['renameProject', 'addFolder', 'setPrimary'])
   assert.deepEqual(calls.at(-1), { call: 'setPrimary', path: DELTA })
   await nav.getByText('Alpha Pro', { exact: true }).waitFor()
+
+  // Новый простой чат: в центре явно сказано «Обычный чат» и есть плитки привязки.
+  await page.getByRole('button', { name: 'Новая сессия', exact: true }).click()
+  await page.getByRole('heading', { name: /Обычный чат/ }).waitFor()
+  await page.getByRole('button', { name: 'Сессия в существующем проекте', exact: true }).waitFor()
+  // Плитка «Сессия в существующем проекте» открывает выбор проектов и привязывает пустой чат.
+  await page.getByRole('button', { name: 'Сессия в существующем проекте', exact: true }).click()
+  await page.getByRole('menuitem', { name: /^Beta/ }).waitFor()
+  const bindPlain = page.waitForResponse((r) => r.url().includes('/api/sessions/') && r.url().endsWith('/folder') && r.request().method() === 'PATCH')
+  await page.getByRole('menuitem', { name: /^Beta/ }).click()
+  assert.equal((await bindPlain).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: sessions[0].id, cwd: B1, projectId: 'beta' })
+  await page.getByRole('heading', { name: /Чат в проекте «Beta»/ }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Сессия в существующем проекте', exact: true }).count(), 0)
+
+  // «Сессия в новом проекте»: создаём проект и сразу получаем чат в нём.
+  await page.getByRole('button', { name: 'Новая сессия', exact: true }).click()
+  await page.getByRole('heading', { name: /Обычный чат/ }).waitFor()
+  await page.getByRole('button', { name: 'Сессия в новом проекте', exact: true }).click()
+  const newDialog = page.getByRole('dialog', { name: 'Новый проект' })
+  await newDialog.getByLabel('Название').fill('Omega')
+  const omegaExplorer = newDialog.locator('.explorer')
+  await omegaExplorer.getByRole('button', { name: 'Рабочий ПК' }).first().click()
+  await omegaExplorer.getByRole('button', { name: /Omega/ }).first().click()
+  await omegaExplorer.getByRole('button', { name: 'Добавить папку' }).click()
+  const createOmega = page.waitForResponse((r) => r.url().endsWith('/api/projects') && r.request().method() === 'POST')
+  const bindNew = page.waitForResponse((r) => r.url().includes('/api/sessions/') && r.url().endsWith('/folder') && r.request().method() === 'PATCH')
+  await newDialog.getByRole('button', { name: 'Создать проект' }).click()
+  const omega = await (await createOmega).json()
+  assert.equal((await bindNew).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: sessions[0].id, cwd: OMEGA, projectId: omega.id })
+  await nav.getByText('Omega', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: /Чат в проекте «Omega»/ }).waitFor()
 
   // В «Избранном» проекта больше нет — и в списке чатов тоже.
   assert.deepEqual(errors, [])

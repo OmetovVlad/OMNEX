@@ -2,7 +2,7 @@ import { Check, FolderOpen, Star, Trash2 } from '../lib/icons'
 import { useState } from 'react'
 import { foldPath } from '../lib/format'
 import { folderLabel, primaryFolder } from '../lib/sessions'
-import { addProjectFolder, closeProjectDialog, createProject, deleteProject, removeProjectFolder, renameProject, setProjectPrimary, toast, useStore } from '../store'
+import { addProjectFolder, closeProjectDialog, createProject, deleteProject, removeProjectFolder, renameProject, setProjectPrimary, setSessionFolder, toast, useStore } from '../store'
 
 import { errorBox, ghost, input, primary } from './Accounts'
 import { FileExplorer } from './FileExplorer'
@@ -12,6 +12,8 @@ import { Window, WindowBody } from './Window'
  * Окно проекта: название и папки (одна основная). Папка добавляется в проводнике — том же, что и
  * в панели «Рабочий ПК»; видны только разрешённые папки. Для нового проекта папки ещё не сохранены —
  * кнопка «Создать проект» записывает проект в data/projects.json. Файлы на диске не удаляются.
+ * Если окно открыто для пустого чата (dialog.sessionId), после создания проекта чат сразу
+ * привязывается к его основной папке.
  */
 export function ProjectDialog() {
   const dialog = useStore((s) => s.projectDialog)
@@ -53,6 +55,16 @@ export function ProjectDialog() {
       if (!project) {
         if (!folders.length) throw new Error('Добавьте хотя бы одну папку')
         const created = await createProject(name, folders)
+        if (dialog?.sessionId) {
+          const primary = primaryFolder(created)
+          try {
+            if (primary) await setSessionFolder(dialog.sessionId, primary, created.id)
+          } catch (e: any) {
+            toast(e?.message || 'Проект создан, но чат не удалось привязать')
+            close()
+            return
+          }
+        }
         close()
         toast(`Проект «${created.name}» создан`)
         return
