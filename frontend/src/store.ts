@@ -340,7 +340,7 @@ function handle(m: any) {
       set({ running, unread, limits: m.limits ?? {} })
       if (m.accounts && m.defaultAccount) applyAccounts(m)
       if (m.accountLogins) set({ accountLogins: Object.fromEntries(m.accountLogins.map((login: AccountLogin) => [login.id, login])) })
-      if (Array.isArray(m.hiddenProjects)) set({ hiddenProjects: m.hiddenProjects })
+      if (Array.isArray(m.projects)) applyProjects(m.projects)
       if (m.uiPrefs && typeof m.uiPrefs === 'object') applyServerPrefs(m.uiPrefs, true)
       loadOffice()  // после переподключения могли пропустить события офиса
       void loadScenarios()

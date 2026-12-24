@@ -33,7 +33,6 @@ from .codex_app import codex_modes
 from .browser import Browser, BrowserError
 from .chat_files import IMAGE_TYPES, AUDIO_TYPES, VIDEO_TYPES
 from .delegation import Call as DelegationCall, Team as DelegationTeam
-from .hidden_projects import HiddenProjects
 from .projects_migrate import log_summary, migrate as migrate_projects, needs_migration
 from .webapp_tasks import RETRY_REASONS, RETRY_SCOPES, WebAppTasks
 from .runner import Conn, Manager
@@ -52,7 +51,6 @@ if needs_migration(cfg):
     except Exception:
         log.exception("Не удалось перенести данные к проектам — работаем на старых данных")
 mgr = Manager(cfg, ENV_PATH)
-hidden_projects = HiddenProjects(cfg.data_dir)
 ui_prefs.configure(cfg.data_dir, mgr.publish_all)
 addons.configure(cfg.data_dir)
 argus.configure(cfg.data_dir)
@@ -426,33 +424,6 @@ async def project_hide(project_id: str, body: ProjectHidden) -> dict:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
-
-# Старый контракт скрытых проектов по пути — остаётся до обновления левой панели.
-class ProjectVisibility(BaseModel):
-    path: str | None = None  # None — группа «Без папки»
-    hidden: bool
-    at: int | None = None  # вернуть прежний момент удаления (отмена повторного удаления)
-
-
-@app.get("/api/projects/hidden", dependencies=[Depends(require_auth)])
-async def projects_hidden() -> list[dict]:
-    """Проекты, убранные из левой панели, и момент удаления каждого."""
-    return hidden_projects.public()
-
-
-@app.post("/api/projects/hidden", dependencies=[Depends(require_auth)])
-async def projects_hide(body: ProjectVisibility) -> list[dict]:
-    # Папки может уже не быть на диске — такой проект тоже можно убрать из списка.
-    if body.path and not cfg.path_allowed(body.path):
-        raise HTTPException(403, "Папка не разрешена")
-    try:
-        items = await asyncio.to_thread(hidden_projects.set, body.path, body.hidden, body.at)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-    except OSError:
-        raise HTTPException(500, "Не удалось сохранить список проектов") from None
-    mgr.publish_all({"type": "hidden_projects", "items": items})
-    return items
 
 def _session_dict(s: sdk.SDKSessionInfo, running: set[str], accounts: dict) -> dict:
     return {"id": s.session_id, "title": s.custom_title or s.summary or s.first_prompt or "Без названия",
@@ -1621,7 +1592,8 @@ async def ws(websocket: WebSocket) -> None:
     try:
         conn.queue.put_nowait({"type": "hello", "running": sorted(mgr.running()), "limits": mgr.limits_by,
                               "accountLogins": [job.public() for job in mgr.accounts.jobs.values()],
-                              "hiddenProjects": hidden_projects.public(), "uiPrefs": ui_prefs.public(), "build": build_id(),
+                              "projects": mgr.projects.public(),
+                              "uiPrefs": ui_prefs.public(), "build": build_id(),
                               **mgr.accounts.public()})
         conn.queue.put_nowait(updater.public())
         updater.check_on_open()
