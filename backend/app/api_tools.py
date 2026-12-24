@@ -65,7 +65,7 @@ def definitions() -> list[dict]:
                                 "replace_all": {"type": "boolean"}}, ["file_path", "old_string", "new_string"])},
         {"name": "WebFetch", "description": "Загрузить веб-страницу по URL и вернуть её текст.",
          "parameters": _schema({"url": {"type": "string"}}, ["url"])},
-        {"name": "TodoWrite", "description": "План работы для многошаговых задач: передайте весь список целиком при каждом изменении.",
+        {"name": "TodoWrite", "description": "План работы для многошаговых задач: передайте весь список целиком при каждом изменении; перед финальным ответом отметьте выполненные пункты completed, а неактуальные уберите.",
          "parameters": _schema({"todos": {"type": "array", "items": _schema({
              "content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]},
              "activeForm": {"type": "string"}}, ["content", "status"])}}, ["todos"])},
