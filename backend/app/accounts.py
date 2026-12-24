@@ -255,11 +255,14 @@ def kill_process(pid: int) -> None:
 
 
 def cli_run(account: Account, *args: str, cli_path: str | None = None) -> subprocess.CompletedProcess:
-    command = account.command(*args, cli_path=cli_path)
+    return run_cli_command(account, account.command(*args, cli_path=cli_path), timeout=20)
+
+
+def run_cli_command(account: Account, command: list[str], *, timeout: float) -> subprocess.CompletedProcess:
     proc = subprocess.Popen(command, env=account.process_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     try:
-        stdout, stderr = proc.communicate(timeout=20)
+        stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_process(proc.pid)
         if proc.poll() is None:

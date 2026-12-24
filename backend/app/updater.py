@@ -23,7 +23,10 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .cli_updates import CliUpdates
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +80,11 @@ def build_id(dist: Path | None = None) -> str | None:
 
 
 class Updater:
-    def __init__(self, publish: Callable[[dict], None], busy: Callable[[], bool], root: Path = ROOT):
+    def __init__(self, publish: Callable[[dict], None], busy: Callable[[], bool], root: Path = ROOT,
+                 *, cli: CliUpdates | None = None):
         self.publish, self.busy, self.root = publish, busy, root
+        self.cli = cli
+        self.cli_target: str | None = None
         self.frontend = root / "frontend"
         self.pending = root / "backend" / PENDING.name
         self.branch = (os.getenv("UPDATE_BRANCH") or "main").strip()
@@ -197,8 +203,16 @@ class Updater:
         # Версию ZIP-архива узнать нельзя: предлагаем обновиться до последней.
         return {"sha": head, "short": head[:7] if head else None, "behind": None, "ahead": 0, "commits": commits, "zip": True}
 
+    async def _check_omnex(self) -> None:
+        try:
+            self.latest = await asyncio.to_thread(self._check_sync)
+        except Exception as exc:
+            log.warning("Проверка обновлений OMNEX: %s", exc)
+            self.latest = None
+            self.error = f"Не удалось проверить обновления OMNEX. {explain(exc)}"
+
     async def check(self, force: bool = False) -> dict:
-        if not self.enabled and not force:
+        if (not self.enabled and not force) or self.state == "checking":
             return self.public()
         async with self._lock:
             if self.updating:
@@ -208,20 +222,20 @@ class Updater:
             self.state, self.error = "checking", None
             self.emit()
             try:
-                self.latest = await asyncio.to_thread(self._check_sync)
+                if self.cli:
+                    await asyncio.gather(self._check_omnex(), self.cli.check())
+                else:
+                    await self._check_omnex()
                 self.checked = time.time()
+            finally:
                 self.state = "idle"
-            except Exception as exc:  # нет сети, GitHub недоступен — не критично
-                log.warning("Проверка обновлений: %s", exc)
-                self.state, self.error = "idle", f"Не удалось проверить обновления: {explain(exc)}"
-            self.emit()
+                self.emit()
             return self.public()
 
     async def loop(self) -> None:
         await asyncio.sleep(30)  # не мешаем старту
         while True:
-            if self.enabled:
-                await self.check(force=True)
+            await self.check()
             await asyncio.sleep(CHECK_EVERY)
 
     def check_on_open(self) -> None:
@@ -235,7 +249,9 @@ class Updater:
         return bool(latest.get("zip") and latest.get("sha")) or bool(latest.get("behind"))
 
     def public(self) -> dict:
-        return {"type": "update", "state": self.state, "step": self.step, "error": self.error, "log": self.log_tail,
+        return {"type": "update", "state": "updating" if self.cli_target else self.state,
+                "target": self.cli_target or "omnex", "cli": dict(self.cli.status) if self.cli else {},
+                "step": self.step, "error": self.error, "log": self.log_tail,
                 "current": self.current(), "latest": self.latest, "available": self.available(),
                 "checked": self.checked, "enabled": self.enabled, "build": build_id(self.frontend / "dist"),
                 "repo": self.repo()}
@@ -250,17 +266,31 @@ class Updater:
 
     @property
     def updating(self) -> bool:
-        return self.state in ("updating", "restarting")
+        return self.cli_target is not None or self.state in ("updating", "restarting")
 
-    async def apply(self) -> None:
+    async def apply(self, target: str = "omnex") -> None:
         async with self._lock:
             if self.updating:
                 raise UpdateError("Обновление уже идёт")
             if self.busy():
                 raise UpdateError("Сейчас работают агенты. Дождитесь окончания ответов и обновите.")
+            if target != "omnex":
+                if not self.cli or not self.cli.status.get(target, {}).get("available"):
+                    raise UpdateError("Нет доступного обновления CLI. Проверьте версии ещё раз.")
+                self.cli_target = target
+                self.emit()
+                self._task = asyncio.create_task(self._run_cli(target))
+                return
             self.state, self.error, self.log_tail, self.step = "updating", None, "", "Подготовка"
             self.emit()
             self._task = asyncio.create_task(self._run())
+
+    async def _run_cli(self, engine: str) -> None:
+        try:
+            await self.cli.install(engine)
+        finally:
+            self.cli_target = None
+            self.emit()
 
     def _set_step(self, text: str) -> None:
         self.step = text

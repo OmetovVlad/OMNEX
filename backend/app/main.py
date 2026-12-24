@@ -28,6 +28,9 @@ from .config import ENV_PATH, PERMISSION_MODES, load_config
 from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets, ui_prefs
 from . import argus
 from .accounts import cli_binary
+from .cli_updates import CliUpdates
+from .limit_resets import ResetError
+from .limit_waits import MANUAL_NOTE
 from .codex import codex_models
 from .codex_app import codex_modes
 from .browser import Browser, BrowserError
@@ -36,6 +39,7 @@ from .delegation import Call as DelegationCall, Team as DelegationTeam
 from .hidden_projects import HiddenProjects
 from .webapp_tasks import RETRY_REASONS, RETRY_SCOPES, WebAppTasks
 from .runner import Conn, Manager
+from .storage import Storage, StorageError
 from .scenarios import api as scenarios_api
 from .scenarios.engine import Scenarios
 from .terminal import TerminalAccess
@@ -53,7 +57,6 @@ theme_assets.configure(cfg.data_dir)
 mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
 browser = Browser(cfg)
 mgr.browser = browser
-updater = Updater(lambda msg: mgr.publish_all(msg), lambda: bool(mgr.running()))
 browser.agent_busy = lambda sid: bool((worker := mgr.workers.get(sid)) and (worker.busy or not worker.queue.empty()))
 # Claude and Codex of one shared chat use the chat's window; other sessions and job runs get their own.
 browser.lane_of = lambda sid: chat.sid if (chat := mgr.conversations.owners.get(sid)) else sid
@@ -88,6 +91,7 @@ jobs = {engine: WebAppTasks(cfg, mgr, engine) for engine in ("claude", "codex")}
 # Сценарии: конвейеры агентов (Linear → ветка → review-loop → «ОК» → публикация), см. SCENARIOS.md.
 scenarios = Scenarios(cfg, mgr)
 scenarios_api.configure(scenarios)
+mgr.limit_waits.skip = lambda sid: any(t.owns(sid) for t in jobs.values()) or scenarios.session_link(sid) is not None
 limiter = auth.LoginLimiter()
 totp = auth.TotpVerifier(cfg.totp_secret) if cfg.totp_secret else None
 terminal = TerminalAccess()
@@ -109,7 +113,7 @@ def cached_models() -> list[dict]:
         return FALLBACK_MODELS
 
 
-async def refresh_models() -> None:
+async def refresh_models() -> bool:
     """Список моделей берём у самого Claude Code — тот же, что в Desktop (/model)."""
     try:
         account = mgr.accounts.for_engine("claude")
@@ -122,13 +126,22 @@ async def refresh_models() -> None:
         if models:
             MODELS_CACHE.write_text(json.dumps(models, ensure_ascii=False, indent=1), "utf-8")
             log.info("Модели Claude Code: %s", ", ".join(m["value"] for m in models))
+            return True
     except Exception as e:
         log.warning("Не удалось получить список моделей: %s", e)
+    return False
+
+
+updater = Updater(mgr.publish_all, lambda: bool(mgr.running() or mgr.background()), cli=CliUpdates(mgr, refresh_models))
+storage = Storage(mgr, cfg.data_dir)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await mgr.start_accounts()
+    # фоновые субагенты, оборванные перезапуском сервера, продолжают работу
+    asyncio.create_task(mgr.resume_interrupted())
+    mgr.limit_waits.start()  # чаты, остановленные лимитом подписки, продолжатся после сброса
     for tasks in jobs.values():
         tasks.start()
     scenarios.start_loop()
@@ -251,7 +264,7 @@ async def logout(request: Request, response: Response) -> dict:
     response.delete_cookie(auth.COOKIE_NAME, path="/")
     return {"ok": True}
 
-# --- обновление из GitHub ---
+# --- обновления OMNEX и CLI ---
 @app.get("/api/update", dependencies=[Depends(require_auth)])
 async def update_status() -> dict:
     return updater.public()
@@ -261,12 +274,27 @@ async def update_check() -> dict:
     return await updater.check(force=True)
 
 @app.post("/api/update/apply", dependencies=[Depends(require_auth)])
-async def update_apply() -> dict:
+async def update_apply(target: Literal["omnex", "codex", "claude"] = "omnex") -> dict:
     try:
-        await updater.apply()
+        await updater.apply(target)
     except UpdateError as e:
         raise HTTPException(409, str(e)) from None
     return updater.public()
+
+# --- хранилище истории чатов: перенос папок CLI на другой диск ---
+class StorageMove(BaseModel):
+    root: str | None = None  # пусто — вернуть папки на прежнее место
+
+@app.get("/api/storage", dependencies=[Depends(require_auth)])
+async def storage_info() -> dict:
+    return await asyncio.to_thread(storage.info)
+
+@app.post("/api/storage/move", dependencies=[Depends(require_auth)])
+async def storage_move(body: StorageMove) -> dict:
+    try:
+        return await storage.start(body.root)
+    except (StorageError, OSError) as e:
+        raise HTTPException(409, str(e)) from None
 
 # --- проекты и сессии ---
 @app.get("/api/meta", dependencies=[Depends(require_auth)])
@@ -359,6 +387,9 @@ async def sessions(cwd: str | None = None, limit: int | None = None) -> list[dic
         s["scenario"] = scenario_links.get(s["id"])
     out.sort(key=lambda s: s["updated"] or 0, reverse=True)
     out = out[:limit]
+    background = mgr.background()  # ход кончился, но фоновые субагенты ещё работают
+    for s in out:
+        s["background"] = s["id"] in background
     children = {s["id"]: mgr.agents.session_children(s["id"]) for s in out}
     native_ids = {child for ids in children.values() for child in ids}
     threads = {c["id"]: c["thread"] for c in codex_sessions if c.get("thread")}
@@ -441,6 +472,38 @@ async def codex_limits(account: str | None = None) -> dict:
         raise HTTPException(400, str(exc)) from None
     except OSError:
         raise HTTPException(500, "Не удалось прочитать настройки аккаунта") from None
+
+
+@app.get("/api/limits/claude/resets", dependencies=[Depends(require_auth)])
+async def claude_limit_resets(account: str | None = None) -> dict:
+    """Неиспользованные сбросы лимитов подписки Claude (команда /limit-reset в Claude Code)."""
+    try:
+        selected = mgr.accounts.require(account, "claude") if account else mgr.accounts.for_engine("claude")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"resets": await mgr.claude_resets.get(selected)}
+
+
+class LimitResetIn(BaseModel):
+    account: str | None = None
+    grant: str
+
+
+@app.post("/api/limits/claude/resets", dependencies=[Depends(require_auth)])
+async def use_claude_limit_reset(body: LimitResetIn) -> dict:
+    """Применяет сброс лимитов. Необратимо: вызывается только кнопкой с подтверждением."""
+    try:
+        selected = mgr.accounts.require(body.account, "claude") if body.account else mgr.accounts.for_engine("claude")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    try:
+        done = await mgr.claude_resets.use(selected, body.grant)
+        mgr.limits_cleared(selected.id, done["cleared"], done["weeklyResetsAt"])
+        return {"message": done["message"]}
+    except ResetError as exc:
+        raise HTTPException(409, str(exc)) from None
+    finally:
+        mgr.publish_all({"type": "limit_resets", "id": selected.id, "resets": await mgr.claude_resets.get(selected)})
 
 
 class AccountName(BaseModel):
@@ -650,6 +713,24 @@ async def compact_session(sid: str) -> dict:
         await mgr.compact(sid)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/sessions/{sid}/limit-wait/resume", dependencies=[Depends(require_auth)])
+async def limit_wait_resume(sid: str) -> dict:
+    """Продолжить, не дожидаясь сброса лимита, — тем агентом и профилем, что выбраны в чате сейчас."""
+    try:
+        chat = mgr.conversations.get(sid)
+        await mgr.limit_waits.resume(sid, chat.engine if chat else None, MANUAL_NOTE)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
+
+
+@app.delete("/api/sessions/{sid}/limit-wait", dependencies=[Depends(require_auth)])
+async def limit_wait_cancel(sid: str) -> dict:
+    """Не продолжать задачу после сброса лимита."""
+    mgr.limit_waits.cancel(sid)
     return {"ok": True}
 
 
@@ -912,18 +993,21 @@ async def delete(sid: str) -> dict:
         # Keep native histories and ownership tombstones so children never reappear in the list.
         chat.data["deleted"] = True
         chat.save()
+        mgr.limit_waits.cancel(sid)
         mgr.publish_all({"type": "sessions_changed"})
         return {"ok": True}
     if mgr.codex.exists(sid):
         if sid in mgr.workers:
             raise HTTPException(409, "Сессия сейчас работает")
         mgr.codex.delete(sid)
+        mgr.limit_waits.cancel(sid)
         mgr.publish_all({"type": "sessions_changed"})
         return {"ok": True}
     info = await _owned(sid)
     if sid in mgr.workers:
         raise HTTPException(409, "Сессия сейчас работает")
     await asyncio.to_thread(sdk.delete_session, sid, info.cwd)
+    mgr.limit_waits.cancel(sid)
     mgr.publish_all({"type": "sessions_changed"})
     return {"ok": True}
 
@@ -1396,6 +1480,7 @@ async def ws(websocket: WebSocket) -> None:
     sender = asyncio.create_task(pump())
     try:
         conn.queue.put_nowait({"type": "hello", "running": sorted(mgr.running()), "limits": mgr.limits_by,
+                              "limitWaits": mgr.limit_waits.items,
                               "accountLogins": [job.public() for job in mgr.accounts.jobs.values()],
                               "hiddenProjects": hidden_projects.public(), "uiPrefs": ui_prefs.public(), "build": build_id(),
                               **mgr.accounts.public()})

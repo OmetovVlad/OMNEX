@@ -1,8 +1,9 @@
-import { Gauge } from '../lib/icons'
+import { Gauge, Loader2, RotateCcw } from '../lib/icons'
 import { useEffect, useRef, useState } from 'react'
 import { Dropdown } from './Dropdown'
-import { useSessionAccountId, useStore } from '../store'
+import { setLimitResets, toast, useSessionAccountId, useStore } from '../store'
 import { api } from '../api'
+import { plural } from '../lib/format'
 import type { AccountInfo, Engine } from '../types'
 
 export type Limits = {
@@ -11,6 +12,21 @@ export type Limits = {
   overage?: string | null
   account?: string | null
 }
+
+/** Неиспользованный сброс лимитов подписки Claude — то же, что команда /limit-reset в Claude Code. */
+export type LimitReset = {
+  id: string
+  type: 'session' | 'weekly' | 'fable' | 'full'
+  label: string
+  left: number
+  total: number
+  startsAt: number | null
+  endsAt: number | null
+  usableNow: boolean
+  requiresLimit: boolean
+  unavailable: string | null
+}
+export type LimitResets = { available: number; grants: LimitReset[]; cooldownUntil: number | null; updated: number }
 
 const NAMES: Record<string, string> = {
   five_hour: '5 часов',
@@ -83,9 +99,73 @@ function fiveHourLimit(list: LimitRow[]) {
   return list.find((r) => r.key === 'five_hour' || (['primary', 'secondary'].includes(r.key) && r.name === '5 ч'))
 }
 
-/** Подробно: полоски по каждому окну и время сброса. */
-function LimitsDetails({ list, updated, engine, now }: { list: LimitRow[]; updated: number; engine: Engine; now: number }) {
-  const ago = Math.round((now / 1000 - updated) / 60)
+const RESET_LABELS: Record<LimitReset['type'], string> = {
+  full: 'Сбросить лимиты',
+  session: 'Сбросить 5 часов',
+  weekly: 'Сбросить неделю',
+  fable: 'Сбросить Fable',
+}
+
+function shortDate(ts: number) {
+  return new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+/** Сбросы, которые ещё можно использовать: сервер отвечает раз в несколько минут, срок проверяем по часам. */
+function activeResets(resets: LimitResets | null | undefined, now: number) {
+  const grants = resets?.grants.filter((g) => g.left > 0 && (!g.endsAt || g.endsAt * 1000 > now)) ?? []
+  return { grants, available: grants.reduce((n, g) => n + g.left, 0) }
+}
+
+function resetsTitle(available: number) {
+  return `Доступно ${available} ${plural(available, 'сброс', 'сброса', 'сбросов')} лимитов`
+}
+
+function resetNote(g: LimitReset, now: number): string | null {
+  if (g.startsAt && g.startsAt * 1000 > now) return `с ${shortDate(g.startsAt)}`
+  if (g.usableNow) return null
+  return g.requiresLimit ? 'когда упрётесь в лимит' : 'сейчас недоступен'
+}
+
+/** Кнопка сброса. Сброс не вернуть, поэтому первое нажатие только переспрашивает, а двойной клик не считается ответом. */
+function ResetButton({ grant, account, now }: { grant: LimitReset; account: string | null; now: number }) {
+  const [asked, setAsked] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (asked == null || busy) return
+    const timer = setTimeout(() => setAsked(null), 5000)
+    return () => clearTimeout(timer)
+  }, [asked, busy])
+  const click = async () => {
+    if (asked == null) return setAsked(performance.now())
+    if (performance.now() - asked < 500) return
+    setBusy(true)
+    try {
+      const { message } = await api<{ message: string }>('/api/limits/claude/resets', { method: 'POST', json: { account, grant: grant.id } })
+      toast(message)
+    } catch (e) {
+      toast((e as Error).message)
+    } finally {
+      setBusy(false)
+      setAsked(null)
+    }
+  }
+  const note = resetNote(grant, now)
+  const Icon = busy ? Loader2 : RotateCcw
+  return (
+    <button type="button" disabled={busy || !!note} onClick={click}
+      title={[grant.endsAt && `до ${shortDate(grant.endsAt)}`, note].filter(Boolean).join(' · ') || undefined}
+      className={`flex w-full items-center justify-center gap-1.5 rounded-full border px-3 py-2 text-xs font-medium disabled:opacity-50 md:py-1.5 ${asked == null
+        ? 'border-line text-fg enabled:hover:bg-surface2' : 'border-transparent bg-accent text-on-accent hover:bg-accent-hi'}`}>
+      <Icon size={12} className={busy ? 'animate-spin' : ''} />
+      {asked == null ? `${RESET_LABELS[grant.type]}${grant.left > 1 ? ` · ${grant.left}` : ''}` : 'Точно сбросить?'}
+    </button>
+  )
+}
+
+/** Подробно: полоски по каждому окну, время сброса и кнопки доступных сбросов. */
+function LimitsDetails({ list, now, resets, account }: {
+  list: LimitRow[]; now: number; resets: LimitResets | null; account: string | null
+}) {
   return (
     <div className="space-y-2.5">
       {list.map((r) => (
@@ -100,9 +180,7 @@ function LimitsDetails({ list, updated, engine, now }: { list: LimitRow[]; updat
           {r.resetsAt && <div className="mt-0.5 text-[11px] text-faint">сброс {resetIn(r.resetsAt, now)}</div>}
         </div>
       ))}
-      <div className="text-[11px] text-faint">
-        обновлено {ago < 1 ? 'только что' : `${ago} мин назад`} · {engine === 'codex' ? 'данные аккаунта Codex' : 'цифры приходят с каждым ответом Claude'}
-      </div>
+      {activeResets(resets, now).grants.map((g) => <ResetButton key={g.id} grant={g} account={account} now={now} />)}
     </div>
   )
 }
@@ -162,24 +240,60 @@ export function useAccountLimits(engine: Engine | null, account: string | null):
   return (engine === 'codex' ? codexLimits : claudeLimits) ?? null
 }
 
+/** Сбросы лимитов аккаунта Claude. Сервер спрашивает Anthropic не чаще раза в 5 минут на аккаунт. */
+export function useLimitResets(engine: Engine | null, account: string | null): LimitResets | null {
+  const key = account ?? 'c_system'
+  const resets = useStore((s) => engine === 'claude' ? s.limitResets[key] as LimitResets | null | undefined : null)
+  useEffect(() => {
+    if (engine !== 'claude') return
+    let active = true
+    const refresh = async () => {
+      try {
+        const result = await api<{ resets: LimitResets | null }>(`/api/limits/claude/resets${account ? `?account=${encodeURIComponent(account)}` : ''}`)
+        if (active) setLimitResets(key, result.resets)
+      } catch {
+        // подсказка необязательная: при сбое сети оставляем то, что уже показали
+      }
+    }
+    refresh()
+    const timer = setInterval(refresh, 300_000)
+    return () => { active = false; clearInterval(timer) }
+  }, [engine, account, key])
+  return resets ?? null
+}
+
+/** Значок «есть сбросы лимитов» рядом с процентом. */
+function ResetsMark({ available }: { available: number }) {
+  if (!available) return null
+  return (
+    <span className="flex items-center gap-0.5 text-[11px] tabular-nums text-accent">
+      <RotateCcw size={10} aria-hidden="true" />{available}
+    </span>
+  )
+}
+
 export function AccountUsage({ account, compact }: { account: AccountInfo; compact?: boolean }) {
   const engine = account.status === 'ok' && account.engine !== 'api' ? account.engine : null
   const limits = useAccountLimits(engine, account.id)
+  const resets = useLimitResets(engine, account.id)
   const { list, now } = useLimitRows(limits)
+  const { available } = activeResets(resets, now)
   if (compact) {
     const usage = fiveHourLimit(list)
+    const usageTitle = usage ? `5-часовой лимит, использовано ${usage.pct}%` : 'Данных о 5-часовом лимите пока нет'
     return (
       <span className={`flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] tabular-nums ${usage ? textColor(usage.pct) : 'text-faint'}`}
-        title={usage ? `5-часовой лимит, использовано ${usage.pct}%` : 'Данных о 5-часовом лимите пока нет'}>
+        title={available ? `${usageTitle} · ${resetsTitle(available)}` : usageTitle}>
         {usage && <Ring pct={usage.pct} size={14} />}
-        5 ч · {usage ? `${usage.pct}%` : '—'}
+        <span>5 ч · {usage ? `${usage.pct}%` : '—'}</span>
+        <ResetsMark available={available} />
       </span>
     )
   }
   return (
     <div className="mt-3 border-t border-line/60 pt-3">
-      {engine && limits && list.length > 0
-        ? <LimitsDetails list={list} updated={limits.updated} engine={engine} now={now} />
+      {engine && ((limits && list.length > 0) || available > 0)
+        ? <LimitsDetails list={list} now={now} resets={resets} account={account.id} />
         : <p className="text-[11px] text-faint">Данных о лимитах пока нет</p>}
     </div>
   )
@@ -187,7 +301,9 @@ export function AccountUsage({ account, compact }: { account: AccountInfo; compa
 
 function AccountLimitsBadge({ engine, account }: { engine: Engine; account: string | null }) {
   const limits = useAccountLimits(engine, account)
+  const resets = useLimitResets(engine, account)
   const { list, now } = useLimitRows(limits)
+  const { available } = activeResets(resets, now)
   const [open, setOpen] = useState(false)
   const btn = useRef<HTMLButtonElement>(null)
   const accountLabel = useStore((s) => {
@@ -197,7 +313,7 @@ function AccountLimitsBadge({ engine, account }: { engine: Engine; account: stri
   if (!limits || !list.length) return null
   // в кольце — 5-часовое окно; если его нет в данных — то, что есть
   const top = fiveHourLimit(list) || list[0]
-  const label = list.map((r) => `${r.name}: ${r.pct}%`).join(' · ')
+  const label = [...list.map((r) => `${r.name}: ${r.pct}%`), ...(available ? [resetsTitle(available)] : [])].join(' · ')
   const accountName = accountLabel || limits.account
   const provider = engine === 'codex' ? 'Codex' : 'Claude'
   return (
@@ -206,17 +322,18 @@ function AccountLimitsBadge({ engine, account }: { engine: Engine; account: stri
         ref={btn}
         onClick={() => setOpen(!open)}
         title={`Лимиты подписки ${provider} — ${label}`}
-        className={`flex h-9 items-center gap-1 rounded-lg px-1.5 md:h-7 md:rounded-md hover:bg-surface2 ${open ? 'bg-surface2' : ''}`}
+        className={`flex h-11 items-center gap-1 rounded-lg px-1.5 max-md:min-w-9 max-md:justify-center md:h-7 md:rounded-md hover:bg-surface2 ${open ? 'bg-surface2' : ''}`}
       >
         <Ring pct={top.pct} />
         <span className={`hidden text-[11px] tabular-nums md:inline ${textColor(top.pct)}`}>{top.pct}%</span>
+        <ResetsMark available={available} />
       </button>
       {open && (
         <Dropdown anchor={btn} onClose={() => setOpen(false)} side="top" align="end" width={272}>
           <div className="px-4 pt-1 pb-3 md:px-3 md:pt-2">
             <div className="mb-2 flex min-w-0 items-center gap-1.5 text-sm font-medium"><Gauge size={14} className="shrink-0 text-accent" /> Лимиты {provider}</div>
             {accountName && <div className="mb-2 truncate text-xs text-faint" title={accountName}>{accountName}</div>}
-            <LimitsDetails list={list} updated={limits.updated} engine={engine} now={now} />
+            <LimitsDetails list={list} now={now} resets={resets} account={account} />
           </div>
         </Dropdown>
       )}

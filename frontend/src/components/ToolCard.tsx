@@ -8,6 +8,7 @@ import { Diff } from './Diff'
 import { SubagentCard } from './Subagents'
 import { SEND_FILES } from '../lib/sent-files'
 import { SentFiles } from './SentFiles'
+import { LinkText } from './Links'
 import { CopyButton, Markdown } from './Markdown'
 
 type Tool = Extract<Item, { kind: 'tool' }>
@@ -33,7 +34,7 @@ function Output({ result, preview = 6, collapse = false, label }: { result: Tool
     <Gutter>
       <div className={`${result.is_error ? 'text-bad' : 'text-muted'} min-w-0 text-[13px]`}>
         {collapsible ? <>
-          {result.is_error && <pre className="whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.55]">{errorPreview}</pre>}
+          {result.is_error && <pre className="whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.55]"><LinkText text={errorPreview} strict /></pre>}
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -55,9 +56,9 @@ function Output({ result, preview = 6, collapse = false, label }: { result: Tool
             tabIndex={0}
             className="max-h-[min(24rem,45dvh)] overflow-auto overscroll-x-contain rounded-md border border-line/60 bg-code p-2 focus-visible:outline-2 focus-visible:outline-accent"
           >
-            {open && <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.5]">{text}</pre>}
+            {open && <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.5]"><LinkText text={text} strict /></pre>}
           </div>
-        </> : <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.55]">{text}</pre>}
+        </> : <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.55]"><LinkText text={text} strict /></pre>}
       </div>
     </Gutter>
   )
@@ -93,7 +94,7 @@ export function Todos({ todos }: { todos: { content: string; status: string; act
               t.status === 'completed' ? 'text-faint line-through' : t.status === 'in_progress' ? 'font-medium text-fg' : 'text-muted'
             }
           >
-            {t.content}
+            <LinkText text={t.content} strict />
           </span>
         </li>
       ))}
@@ -175,7 +176,7 @@ function PlainToolCard({ item, cwd, waiting }: { item: Tool; cwd: string | null;
           <span className="font-semibold text-fg">{toolName(item.name)}</span>
           {summary && (
             <span className="break-all text-muted" title={fullPath}>
-              ({summary})
+              (<LinkText text={summary} strict />)
             </span>
           )}
           {item.name === 'TodoWrite' && <span className="text-muted"> · план</span>}

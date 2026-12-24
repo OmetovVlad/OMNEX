@@ -29,9 +29,12 @@ export type RunState = {
   context?: number | null; compacting?: boolean; context_window?: number | null
   context_usage?: ContextUsage | null; context_model?: string | null
 }
+/** Чат остановлен лимитом подписки и продолжится сам, until — в секундах. */
+export type LimitWait = { until: number; engine: Engine; account: string }
 export type Prefs = { model: string | null; mode: string; effort: string | null }
 
 export type SessionInfo = {
+  unsent?: boolean // черновик с набранным сообщением или вложениями в этой вкладке
   folder?: string | null
   unified?: boolean; engines?: AgentEngine[]
   id: string; title: string; cwd: string; updated: number; created: number | null

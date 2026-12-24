@@ -38,7 +38,7 @@ def main():
     while time.monotonic() < deadline:
         try:
             sessions = call('/api/sessions')
-            busy = not isinstance(sessions, list) or any(s.get('running') for s in sessions)
+            busy = not isinstance(sessions, list) or any(s.get('running') or s.get('background') for s in sessions)
         except Exception:
             busy = True
         if busy:
@@ -50,7 +50,7 @@ def main():
         time.sleep(2)
     else:
         raise RuntimeError('Backend remained busy; migration was not applied')
-    if any(s.get('running') for s in call('/api/sessions')):
+    if any(s.get('running') or s.get('background') for s in call('/api/sessions')):
         raise RuntimeError('New response started; migration was not applied')
     if not call('/api/browser/stop', {}).get('ok'):
         raise RuntimeError('Could not save the shared browser profile')

@@ -1,7 +1,7 @@
 import { ArrowDownToLine, Check, ExternalLink, Loader2, Package, Palette, RefreshCw, Store, Trash2 } from '../lib/icons'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
-import { githubRepoUrl, installPackage, isV2, removePackage, useMarketplace, type MarketPackage, type PackageKind, type RemotePackage } from '../lib/marketplace'
+import { githubRepoUrl, installPackage, isV2, packagePath, removePackage, useMarketplace, type MarketPackage, type PackageKind, type RemotePackage } from '../lib/marketplace'
 import { addonTool, installAddon, openAddonSettings, removeAddon, useAddons, type AddonV2Manifest, type ServerAddon } from '../lib/addons'
 import { getThemeId, refreshTheme, setThemeId, subscribeTheme, systemTheme, themePreference, wantedTheme } from '../lib/theme'
 import { closeWindow } from '../lib/windows'
@@ -19,7 +19,7 @@ type Repo = { repo: string; description: string }
 /** Карточка каталога: сервер дочитывает omnex.json, revision — его git-хеш (по нему видно обновление). */
 type CatalogItem = Repo & { revision?: string; manifest?: RemotePackage['manifest'] }
 type CatalogPage = { items: CatalogItem[]; more: boolean }
-type Selection = { repo: string; kind: PackageKind; local?: boolean }
+export type Selection = { repo: string; kind: PackageKind; local?: boolean }
 type Tab = PackageKind | 'installed' | 'guide'
 
 const TABS: [Tab, string][] = [['theme', 'Темы'], ['addon', 'Аддоны'], ['installed', 'Установлено'], ['guide', 'Как опубликовать']]
@@ -27,8 +27,6 @@ const BUTTON = 'rounded-lg border border-line px-3 py-1.5 text-sm text-fg hover:
 const PRIMARY = 'inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-accent-hi'
 const SMALL = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[13px] text-fg hover:bg-surface2 disabled:opacity-50'
 const SMALL_PRIMARY = 'inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[13px] font-medium text-on-accent hover:bg-accent-hi disabled:opacity-60'
-
-const packagePath = (repo: string) => repo.split('/').map(encodeURIComponent).join('/')
 
 /** Тема или шаблоны v1 ставятся прямо из списка: те же проверки на сервере, что в «Подробнее». */
 async function installFromGitHub(repo: string, kind: PackageKind) {
@@ -223,7 +221,9 @@ function Details({ pkg, installed, onCheck, onRemoved }: { pkg: MarketPackage; i
 }
 
 /** Аддон v2: ставится на сервер с конкретного коммита; разрешения видны до установки. */
-function AddonDetails({ repo, commit, manifest, server, onRemoved }: { repo: string; commit?: string; manifest: AddonV2Manifest; server?: ServerAddon; onRemoved: () => void }) {
+function AddonDetails({ repo, commit, manifest, server, onRemoved, windowId = 'marketplace' }: {
+  repo: string; commit?: string; manifest: AddonV2Manifest; server?: ServerAddon; onRemoved: () => void; windowId?: string
+}) {
   const [busy, setBusy] = useState(false)
   const activeTool = useStore((s) => s.activeTool)
   const current = !!server && (!commit || server.commit === commit)
@@ -267,7 +267,7 @@ function AddonDetails({ repo, commit, manifest, server, onRemoved }: { repo: str
     </section>}
     <div className="flex flex-wrap items-center gap-2">
       {!current && commit && <button className={PRIMARY} disabled={busy} onClick={() => void install()}><ArrowDownToLine size={14} /> {busy ? 'Устанавливаем…' : server ? 'Обновить' : 'Установить'}</button>}
-      {current && manifest.panel && tool && <button className={PRIMARY} onClick={() => { if (activeTool !== tool) toggleTool(tool); closeWindow('marketplace') }}>Открыть панель</button>}
+      {current && manifest.panel && tool && <button className={PRIMARY} onClick={() => { if (activeTool !== tool) toggleTool(tool); closeWindow(windowId) }}>Открыть панель</button>}
       {server && <button className={BUTTON} onClick={() => openAddonSettings(server.repo)}>Настройки{server.settings.configured ? '' : ' · не заполнены'}</button>}
       {server && <button className={`${BUTTON} text-bad`} onClick={() => void remove()}>Удалить</button>}
     </div>
@@ -275,13 +275,15 @@ function AddonDetails({ repo, commit, manifest, server, onRemoved }: { repo: str
   </article>
 }
 
-function RemoteDetails({ selection, installed, onRemoved }: { selection: Selection; installed?: MarketPackage; onRemoved: () => void }) {
+export function RemoteDetails({ selection, installed, onRemoved, windowId }: {
+  selection: Selection; installed?: MarketPackage; onRemoved: () => void; windowId?: string
+}) {
   const { result, retry } = useRequest<RemotePackage>(`/api/marketplace/package/${packagePath(selection.repo)}?kind=${selection.kind}`)
   const server = useAddons((s) => s.list.find((a) => a.repo.toLowerCase() === selection.repo.toLowerCase()))
   if (!result) return <p role="status" className="text-sm text-muted">Читаем манифест GitHub…</p>
   if ('error' in result) return <Failed message={result.error} retry={retry} />
   const pkg = result.data
-  if (isV2(pkg.manifest)) return <AddonDetails repo={pkg.repo} commit={pkg.commit} manifest={pkg.manifest} server={server} onRemoved={onRemoved} />
+  if (isV2(pkg.manifest)) return <AddonDetails repo={pkg.repo} commit={pkg.commit} manifest={pkg.manifest} server={server} onRemoved={onRemoved} windowId={windowId} />
   return <Details pkg={pkg as MarketPackage} installed={installed} onRemoved={onRemoved} />
 }
 

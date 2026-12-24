@@ -1,11 +1,16 @@
 import { Check, Copy } from '../lib/icons'
-import { memo, useState, type ReactNode } from 'react'
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import { memo, useMemo, useState, type ReactNode } from 'react'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
+import { useChatPlace } from '../lib/chat-context'
+import { copyText } from '../lib/clipboard'
+import { wholeLink, withoutLine } from '../lib/linkify'
 import { markdownUrl } from '../lib/markdown-paths'
+import { rehypeLinks } from '../lib/rehype-links'
 import { openLightbox, toast } from '../store'
 import { FileChip } from './FileChip'
+import { ExtLink, PathLink } from './Links'
 import { isLocalPath, LocalImage } from './LocalImage'
 
 function textOf(node: ReactNode): string {
@@ -22,14 +27,9 @@ export function CopyButton({ text, className = '' }: { text: string; className?:
       type="button"
       title={done ? 'Скопировано' : 'Скопировать'}
       aria-label={done ? 'Скопировано' : 'Скопировать'}
-      className={`rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg ${className}`}
+      className={`rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg pointer-coarse:p-2.5 ${className}`}
       onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text)
-        } catch {
-          toast('Не удалось скопировать текст')
-          return
-        }
+        if (!await copyText(text)) return toast('Не удалось скопировать текст')
         setDone(true)
         setTimeout(() => setDone(false), 1200)
       }}
@@ -45,7 +45,7 @@ function Pre({ children }: { children?: ReactNode }) {
   const code = textOf(child?.props?.children).replace(/\n$/, '')
   return (
     <div className="group my-3 overflow-hidden rounded-lg border border-line bg-code">
-      <div className="flex items-center justify-between border-b border-line/60 px-3 py-1 text-xs text-faint">
+      <div className="flex items-center justify-between border-b border-line/60 px-3 py-1 text-xs text-faint pointer-coarse:py-0 pointer-coarse:pr-1">
         <span className="font-mono">{lang || 'код'}</span>
         <CopyButton text={code} />
       </div>
@@ -55,7 +55,49 @@ function Pre({ children }: { children?: ReactNode }) {
 }
 
 export const Markdown = memo(function Markdown({ text, className = '', documentPath, onOpenPath }: { text: string; className?: string; documentPath?: string; onOpenPath?: (path: string) => void }) {
-  const local = (url: string) => isLocalPath(url) || /^\\\\/.test(url) || (!!documentPath && url.startsWith('/') && !url.startsWith('//'))
+  const cwd = useChatPlace()?.cwd ?? null
+  // относительные ссылки: в документе — от его папки, в чате — от папки чата
+  const base = documentPath || (cwd ? `${cwd.replace(/[\\/]+$/, '')}/.` : undefined)
+  // Компоненты создаём один раз: новые на каждой порции ответа пересоздавали бы ссылки и заново грузили картинки.
+  const components = useMemo((): Components => {
+    const local = (url: string) => isLocalPath(url) || /^\\\\/.test(url) || (!!base && url.startsWith('/') && !url.startsWith('//'))
+    return {
+      pre: Pre,
+      img: ({ src, alt }) => {
+        if (typeof src !== 'string' || !src) return <>{alt}</> // адрес вырезан как небезопасный
+        return local(src)
+          ? <LocalImage src={src} alt={alt} />
+          : <img src={src} alt={alt} onClick={() => openLightbox(src)} className="max-h-[70vh] max-w-full cursor-zoom-in rounded-lg border border-line" />
+      },
+      // путь к файлу, найденный в `коде` (rehypeLinks)
+      span: ({ node: _node, children, ...props }) => {
+        const path = (props as Record<string, unknown>)['data-file']
+        if (typeof path !== 'string') return <span {...props}>{children}</span>
+        return <PathLink path={path}>{children}</PathLink>
+      },
+      // ссылка на файл на ПК открывает его в проводнике
+      a: ({ href, children }) => {
+        if (typeof href === 'string' && local(href)) {
+          const path = withoutLine(href)
+          return onOpenPath
+            ? <button type="button" onClick={() => onOpenPath(path)} className="text-link">{children}</button>
+            : <FileChip path={path} name={textOf(children) || undefined} compact />
+        }
+        if (!documentPath || !href?.startsWith('#')) return <ExtLink href={href}>{children}</ExtLink>
+        return (
+          <a href={href} onClick={(e) => {
+            e.preventDefault()
+            let id = href.slice(1)
+            try { id = decodeURIComponent(id) } catch { /* Use the literal fragment. */ }
+            const root = e.currentTarget.closest('.md')
+            ;[...(root?.querySelectorAll<HTMLElement>('[id]') || [])].find((node) => node.id === id)?.scrollIntoView({ block: 'start' })
+          }}>
+            {children}
+          </a>
+        )
+      },
+    }
+  }, [base, documentPath, onOpenPath])
   const headingIds = new Map<string, number>()
   const headingId = (children: ReactNode) => {
     const slug = textOf(children).toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s+/g, '-')
@@ -67,42 +109,24 @@ export const Markdown = memo(function Markdown({ text, className = '', documentP
     <div className={`md ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
+        rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }], [rehypeLinks, { cwd }]]}
         // пути к файлам на ПК (D:\…) иначе вырезаются как «неизвестный протокол»
-        urlTransform={(url) => { const resolved = markdownUrl(url, documentPath); return resolved.local ? resolved.url : defaultUrlTransform(resolved.url) }}
-        components={{
-          pre: Pre,
-          ...(documentPath ? {
-            h1: ({ children }: { children?: ReactNode }) => <h1 id={headingId(children)}>{children}</h1>,
-            h2: ({ children }: { children?: ReactNode }) => <h2 id={headingId(children)}>{children}</h2>,
-            h3: ({ children }: { children?: ReactNode }) => <h3 id={headingId(children)}>{children}</h3>,
-            h4: ({ children }: { children?: ReactNode }) => <h4 id={headingId(children)}>{children}</h4>,
-            h5: ({ children }: { children?: ReactNode }) => <h5 id={headingId(children)}>{children}</h5>,
-            h6: ({ children }: { children?: ReactNode }) => <h6 id={headingId(children)}>{children}</h6>,
-          } : {}),
-          img: ({ src, alt }) =>
-            typeof src === 'string' && local(src) ? (
-              <LocalImage src={src} alt={alt} />
-            ) : (
-              <img src={src as string} alt={alt} onClick={() => openLightbox(src as string)} className="max-h-[70vh] max-w-full cursor-zoom-in rounded-lg border border-line" />
-            ),
-          // ссылка на файл на ПК открывает его в проводнике
-          a: ({ href, children }) =>
-            typeof href === 'string' && local(href) ? (
-              onOpenPath ? <button type="button" onClick={() => onOpenPath(href)} className="text-accent underline underline-offset-2">{children}</button> : <FileChip path={href} name={textOf(children) || undefined} compact />
-            ) : (
-              <a href={href} target={documentPath && href?.startsWith('#') ? undefined : '_blank'} rel="noreferrer noopener" onClick={(e) => {
-                if (!documentPath || !href?.startsWith('#')) return
-                e.preventDefault()
-                let id = href.slice(1)
-                try { id = decodeURIComponent(id) } catch { /* Use the literal fragment. */ }
-                const root = e.currentTarget.closest('.md')
-                ;[...(root?.querySelectorAll<HTMLElement>('[id]') || [])].find((node) => node.id === id)?.scrollIntoView({ block: 'start' })
-              }}>
-                {children}
-              </a>
-            ),
+        urlTransform={(url) => {
+          // «[сайт](ya.ru)» без протокола — адрес, а не файл рядом
+          const site = documentPath ? null : wholeLink(url)
+          if (site) return defaultUrlTransform(site)
+          const resolved = markdownUrl(url, base)
+          return resolved.local ? resolved.url : defaultUrlTransform(resolved.url)
         }}
+        components={documentPath ? {
+          ...components,
+          h1: ({ children }) => <h1 id={headingId(children)}>{children}</h1>,
+          h2: ({ children }) => <h2 id={headingId(children)}>{children}</h2>,
+          h3: ({ children }) => <h3 id={headingId(children)}>{children}</h3>,
+          h4: ({ children }) => <h4 id={headingId(children)}>{children}</h4>,
+          h5: ({ children }) => <h5 id={headingId(children)}>{children}</h5>,
+          h6: ({ children }) => <h6 id={headingId(children)}>{children}</h6>,
+        } : components}
       >
         {text}
       </ReactMarkdown>

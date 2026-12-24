@@ -348,7 +348,15 @@ body {
 .md ol { list-style: decimal; padding-left: 1.6em; }
 .md li { margin: 0.25em 0; }
 .md li > p { margin: 0.2em 0; }
-.md a { color: var(--color-accent-hi); text-decoration: underline; text-underline-offset: 2px; }
+/* Ссылки синие, а не цвета акцента: в монохромной теме он не отличается от текста. */
+.md a, .text-link { color: var(--color-info); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 2px; overflow-wrap: anywhere; }
+.md a:hover, .text-link:hover { text-decoration-color: currentColor; }
+.md pre a { color: inherit; }
+/* путь к файлу в тексте: открывается в проводнике */
+.path-link { cursor: pointer; border-radius: 4px; }
+.path-link > code { text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent); text-underline-offset: 3px; }
+.path-link:hover > code { text-decoration-color: currentColor; }
+.path-link:focus-visible { outline: 2px solid var(--color-accent); }
 .md strong { font-weight: 600; color: var(--color-strong); }
 .md blockquote { border-left: 3px solid var(--color-line); padding-left: 0.9em; color: var(--color-muted); }
 .md hr { border: 0; border-top: 1px solid var(--color-line); margin: 1.2em 0; }
@@ -360,6 +368,7 @@ body {
   padding: 0.12em 0.35em;
   color: var(--color-inline-code);
 }
+.md a > code { color: inherit; }
 /* Таблица скруглена как блок кода (rounded-lg): рамка у обёртки, внутри — только разделители. */
 .md table { border-collapse: separate; border-spacing: 0; display: block; width: max-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--color-line); border-radius: var(--radius-lg); font-size: 0.92em; }
 .md th, .md td { border: 0 solid var(--color-line); border-width: 0 1px 1px 0; padding: 0.35em 0.7em; text-align: left; }
@@ -456,6 +465,11 @@ html.theme-switching * { transition: background-color 0.2s ease, border-color 0.
 .sheet-backdrop, .drawer-backdrop { touch-action: none; }
 html.scroll-locked .chat-scroll { overflow: hidden !important; touch-action: none; }
 html.scroll-locked, html.scroll-locked body { overflow: hidden; overscroll-behavior: none; }
+
+/* ---------- выделение текста на телефоне ----------
+   Запасной путь к allowSelection() в lib/telegram.ts: если Telegram внедрит запрет иначе, лента всё равно
+   выделяется. Его правило стоит на каждом элементе, поэтому перебиваем тоже на каждом, кроме кнопок. */
+html.tg .chat-scroll :not(button, button *, .select-none) { -webkit-user-select: text !important; user-select: text !important; }
 
 /* каретка ввода: явный цвет, чтобы её было видно в любой теме (на iOS она иначе теряется) */
 input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }

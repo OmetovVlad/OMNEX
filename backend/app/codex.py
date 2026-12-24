@@ -20,6 +20,7 @@ import tomllib
 import uuid
 from .codex_compact import compact_thread
 from .codex_context import read_context, read_rate_limits
+from .limit_waits import codex_limit
 from . import addons, codex_history
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -654,12 +655,17 @@ class CodexWorker:
             self._emit({"op": "state", **self.state()})
             return True
         elif t == "turn.failed":
-            msg = (ev.get("error") or {}).get("message") or "Ход не удался"
-            self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Codex: {msg}"})
+            self._add_error((ev.get("error") or {}).get("message") or "Ход не удался")
             return True
         elif t == "error":
-            self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Codex: {ev.get('message')}"})
+            self._add_error(ev.get("message"))
         return False
+
+    def _add_error(self, message: str | None) -> None:
+        """Ошибка от Codex. Исчерпанный лимит подписки помечается: после сброса агент продолжит сам."""
+        limit = codex_limit(message or "", getattr(self, "rate_limits", None), self.account.id)
+        self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Codex: {message}",
+                   **({"limit": limit} if limit else {})})
 
     async def _compact(self) -> None:
         self._add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": "Сжимаю контекст Codex…"})
@@ -693,6 +699,12 @@ class CodexWorker:
         self.queue.put_nowait((text, images))
         if self.busy:
             self._emit({"op": "state", **self.state()})
+
+    def resume(self, prompt: str, note: str) -> None:
+        """Служебный ход, как у Worker: в чате видна только заметка."""
+        self._add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": note})
+        self._save()
+        self.queue.put_nowait((prompt, []))
 
     async def stop(self) -> None:
         if getattr(self.mgr, "browser", None):

@@ -1,14 +1,21 @@
 import { create } from 'zustand'
 import { api } from './api'
-import { openWindow } from './lib/windows'
+import { ENGINES } from './lib/sessions'
+import { openWindow, useWindows } from './lib/windows'
+import type { Engine } from './types'
 
 /** Версия этой сборки интерфейса (vite.config.ts). Сервер сообщает свою — при расхождении вкладка перезагружается. */
 declare const __BUILD_ID__: string
 export const BUILD_ID = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev'
 
 export type UpdateCommit = { sha: string; title: string; author: string; date: string }
+export type UpdateTarget = 'omnex' | Engine
+export const CLI_NAMES = { codex: 'Codex CLI', claude: 'Claude Code' }
+export type CliRelease = { current: string | null; latest: string | null; available: boolean; error: string | null }
 export type UpdateStatus = {
   state: 'idle' | 'checking' | 'updating' | 'restarting' | 'error'
+  target?: UpdateTarget
+  cli?: Partial<Record<Engine, CliRelease>>
   step: string | null
   error: string | null
   log: string
@@ -21,7 +28,8 @@ export type UpdateStatus = {
   repo: string | null
 }
 
-export const useUpdate = create<{ status: UpdateStatus | null }>(() => ({ status: null }))
+type Release = { id: UpdateTarget; name: string; version: string }
+export const useUpdate = create<{ status: UpdateStatus | null; notice: Release[] }>(() => ({ status: null, notice: [] }))
 
 const RELOADED_KEY = 'reloadedForBuild'
 const UPDATED_KEY = 'omnexUpdated'
@@ -29,7 +37,35 @@ const SEEN_KEY = 'updateSeen'
 
 let reloading = false
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const isUpdating = (status: UpdateStatus | null) => status?.state === 'updating' || status?.state === 'restarting'
+export const isUpdating = (status: UpdateStatus | null) => status?.state === 'updating' || status?.state === 'restarting'
+
+export function availableReleases(status: UpdateStatus | null) {
+  const releases: Release[] = []
+  if (status?.available && status.latest?.sha) releases.push({ id: 'omnex', name: 'OMNEX', version: status.latest.sha })
+  for (const id of ENGINES) {
+    const cli = status?.cli?.[id]
+    if (cli?.available && cli.latest) releases.push({ id, name: CLI_NAMES[id], version: cli.latest })
+  }
+  return releases
+}
+
+export function dismissUpdate() {
+  useUpdate.setState({ notice: [] })
+}
+
+function announceReleases(status: UpdateStatus) {
+  const visible = useUpdate.getState().notice
+  const notice = availableReleases(status).filter(({ id, version }) => {
+    const key = id === 'omnex' ? SEEN_KEY : `${SEEN_KEY}:${id}`
+    if (localStorage.getItem(key) === version) return visible.some((r) => r.id === id && r.version === version)
+    localStorage.setItem(key, version)
+    return true
+  })
+  if (useWindows.getState().open.update) return
+  if (notice.length !== visible.length || notice.some((item, i) => item.version !== visible[i].version || item.id !== visible[i].id)) {
+    useUpdate.setState({ notice })
+  }
+}
 
 /**
  * Проверяем доступность сервера перед перезагрузкой: во время перезапуска Telegram Mini App
@@ -60,7 +96,7 @@ async function reloadWhenReady(updated: boolean) {
 }
 
 /** Обрабатываем статусы в порядке доставки по WebSocket. */
-export function applyUpdateStatus(status: UpdateStatus): 'available' | 'updated' | null {
+export function applyUpdateStatus(status: UpdateStatus): string | null {
   const previous = useUpdate.getState().status
   useUpdate.setState({ status })
   if (isUpdating(status)) return null
@@ -74,16 +110,24 @@ export function applyUpdateStatus(status: UpdateStatus): 'available' | 'updated'
     }
     return null
   }
+  if (status.state === 'idle') announceReleases(status)
   if (updated || sessionStorage.getItem(UPDATED_KEY) === '1') {
     sessionStorage.removeItem(UPDATED_KEY)
-    return 'updated'
+    return 'OMNEX обновлён'
   }
-  const sha = status.latest?.sha
-  if (!status.available || !sha || status.state !== 'idle' || localStorage.getItem(SEEN_KEY) === sha) return null
-  localStorage.setItem(SEEN_KEY, sha)
-  return 'available'
+  const target = previous?.target
+  if (previous?.state === 'updating' && target && target !== 'omnex') {
+    const release = status.cli?.[target]
+    if (release?.error) return `${CLI_NAMES[target]} · ${release.error}`
+    if (release?.current && !release.available) return `${CLI_NAMES[target]} обновлён до ${release.current}`
+  }
+  return null
 }
 
-export const openUpdate = () => openWindow('update')
+export function openUpdate() {
+  dismissUpdate()
+  openWindow('update')
+}
 export const checkForUpdate = () => api<UpdateStatus>('/api/update/check', { method: 'POST' })
-export const startUpdate = () => api<UpdateStatus>('/api/update/apply', { method: 'POST' })
+export const startUpdate = (target: UpdateTarget) =>
+  api<UpdateStatus>(target === 'omnex' ? '/api/update/apply' : `/api/update/apply?target=${target}`, { method: 'POST' })

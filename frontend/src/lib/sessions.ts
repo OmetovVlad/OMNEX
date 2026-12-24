@@ -1,5 +1,6 @@
 import type { AccountInfo, AgentEngine, Engine, HiddenProject, Job, JobLink, SessionInfo } from '../types'
 import { baseName, foldPath } from './format'
+import type { Draft } from './drafts'
 
 export const ENGINES = ['claude', 'codex'] as const
 /** Агенты в выборе чата: API-провайдеры идут последними. */
@@ -47,9 +48,20 @@ export const jobKey = (job: Pick<Job, 'id' | 'engine'> | JobLink) => `${job.engi
  * а если задание удалено — возвращаются в общий список, чтобы не потеряться.
  * Чаты шагов сценариев открываются из экрана прогона и в общем списке не показываются.
  */
-export function chatSessions(sessions: SessionInfo[], jobs: Job[], jobsLoaded: boolean) {
+export function chatSessions(sessions: SessionInfo[], jobs: Job[], jobsLoaded: boolean, drafts: Record<string, Draft> = {}, activeDraft?: string) {
   const ids = new Set(jobs.map(jobKey))
-  return sessions.filter((session) => !session.scenario && (!session.job || (jobsLoaded && !ids.has(jobKey(session.job)))))
+  const chats = sessions.filter((session) => !session.scenario && (!session.job || (jobsLoaded && !ids.has(jobKey(session.job)))))
+  // Пустой чат нужен только как активная вкладка. Остальные видны и в панели проектов.
+  const local: SessionInfo[] = []
+  for (const [id, draft] of Object.entries(drafts)) {
+    if (!draft.title && id !== activeDraft) continue
+    local.push({
+      ...draft, id, title: draft.title || 'Новый чат', unsent: !!draft.title && !draft.sent,
+      created: null, branch: null, running: false,
+    })
+  }
+  // Порядок важен для лимита недавних чатов в боковой панели.
+  return local.length ? [...local, ...chats].sort((a, b) => b.updated - a.updated) : chats
 }
 
 /** The selected account only limits history when its filter is enabled. */

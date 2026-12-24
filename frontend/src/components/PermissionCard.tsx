@@ -3,6 +3,7 @@ import { memo, useState } from 'react'
 import { answerPermission, setPrefs } from '../store'
 import { EDIT_TOOLS, toolName, toolSummary } from '../lib/tools'
 import type { Item } from '../types'
+import { LinkText } from './Links'
 import { Markdown } from './Markdown'
 import { ToolBody } from './ToolCard'
 import { findByAgentId, useAgents } from '../agents'
@@ -45,7 +46,7 @@ function Questions({ sid, item }: { sid: string; item: Perm }) {
       {questions.map((q, i) => (
         <div key={i} className="space-y-2">
           {q.header && <div className="text-[11px] font-semibold uppercase tracking-wide text-accent">{q.header}</div>}
-          <div className="font-medium">{q.question}</div>
+          <div className="font-medium"><LinkText text={String(q.question ?? '')} /></div>
           <div className="grid gap-1.5">
             {(q.options || []).map((o: any) => {
               const on = (answers[q.question] || []).includes(o.label)
@@ -147,7 +148,7 @@ export const PermissionCard = memo(function PermissionCard({ sid, item, cwd }: {
         <div className="min-w-0">
           <div className="font-medium">{title}</div>
           {item.agent_id && <FromAgent sid={sid} agentId={item.agent_id} />}
-          {item.description && !special && <div className="mt-0.5 text-sm text-muted">{item.description}</div>}
+          {item.description && !special && <div className="mt-0.5 text-sm text-muted"><LinkText text={item.description} /></div>}
           {item.reason && <div className="mt-0.5 text-xs text-faint">{item.reason}</div>}
         </div>
       </div>
@@ -162,13 +163,13 @@ export const PermissionCard = memo(function PermissionCard({ sid, item, cwd }: {
               {isShell ? (
                 <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-line/70 bg-code px-3 py-2 font-mono text-[12.5px] text-fg">
                   <span className="select-none text-accent">$ </span>
-                  {item.input.command}
+                  <LinkText text={String(item.input.command ?? '')} strict />
                 </pre>
               ) : (
                 <ToolBody item={{ name: item.tool, input: item.input }} compact />
               )}
               {!isShell && !EDIT_TOOLS.has(item.tool) && (
-                <div className="mt-1 font-mono text-xs text-muted">{toolSummary(item.tool, item.input, cwd)}</div>
+                <div className="mt-1 font-mono text-xs text-muted"><LinkText text={toolSummary(item.tool, item.input, cwd)} strict /></div>
               )}
             </div>
           )}

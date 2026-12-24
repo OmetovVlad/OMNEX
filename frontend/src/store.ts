@@ -3,12 +3,13 @@ import { create } from 'zustand'
 import { api, ApiError, getToken, setToken } from './api'
 import { focusAgent, handleAgentsMessage } from './agents'
 import { ATTACH_MARK, fileSize, saveSessionFiles, type Uploaded } from './lib/files'
+import { draftTitle, loadDrafts, saveDrafts, type Draft } from './lib/drafts'
 import type { Attachment } from './lib/images'
 import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
-import { applyUpdateStatus, openUpdate } from './update'
+import { applyUpdateStatus } from './update'
 import { chatSessions, folderLabel, jobKey, projectKey, removedChecker, sessionFolder } from './lib/sessions'
-import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
+import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, LimitWait, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
 import { applyServerPrefs } from './lib/synced'
 import { handleScenariosMessage, loadScenarios, parseScenarioHash, routeHash, setScenarioRoute } from './scenarios/store'
 import type { ScenarioRoute } from './scenarios/types'
@@ -29,7 +30,7 @@ type Store = {
   unread: Set<string>
   current: string | null
   views: Record<string, SessionView>
-  drafts: Record<string, string> // sid → cwd ещё не отправленных новых сессий
+  drafts: Record<string, Draft> // новые чаты до их появления в списке сервера
   toast: Toast | null
   sidebar: boolean
   page: 'chat' | 'jobs' | 'skills' | 'agents' | 'office' | 'scenarios'
@@ -41,6 +42,8 @@ type Store = {
   jobsLoaded: boolean
   lightbox: { images: LightboxImage[]; index: number } | null
   limits: Record<string, unknown>
+  limitResets: Record<string, unknown> // аккаунт Claude → неиспользованные сбросы лимитов
+  limitWaits: Record<string, LimitWait> // чат → когда он сам продолжится после лимита
   codexLimitRevision: Record<string, number>
   accounts: AccountInfo[]
   defaultAccount: AccountIds
@@ -76,7 +79,7 @@ export const useStore = create<Store>(() => ({
   ...savedActivity(),
   current: null,
   views: {},
-  drafts: JSON.parse(localStorage.getItem('drafts') || '{}'),
+  drafts: loadDrafts(),
   toast: null,
   sidebar: false,
   page: 'chat',
@@ -88,6 +91,8 @@ export const useStore = create<Store>(() => ({
   jobsLoaded: false,
   lightbox: null,
   limits: {},
+  limitResets: {},
+  limitWaits: {},
   codexLimitRevision: {},
   accounts: [],
   defaultAccount: { claude: null, codex: null },
@@ -103,7 +108,7 @@ const get = useStore.getState
 
 // черновики новых сессий переживают перезагрузку страницы
 useStore.subscribe((s, prev) => {
-  if (s.drafts !== prev.drafts) localStorage.setItem('drafts', JSON.stringify(s.drafts))
+  if (s.drafts !== prev.drafts) saveDrafts(s.drafts)
   if (s.unread !== prev.unread || s.running !== prev.running) {
     try {
       localStorage.setItem(ACTIVITY_KEY, JSON.stringify({ running: [...s.running], unread: [...s.unread] }))
@@ -126,6 +131,10 @@ function markCurrentRead() {
 }
 
 window.addEventListener('focus', markCurrentRead)
+
+export function setLimitResets(account: string, resets: unknown) {
+  set((s) => ({ limitResets: { ...s.limitResets, [account]: resets } }))
+}
 
 let toastTimer: number | undefined
 /** Короткое сообщение сверху; с действием (например, «Вернуть») держится дольше. */
@@ -207,9 +216,16 @@ async function start() {
   selectFromHash()
 }
 
+let sessionsRequest = 0
 export async function refreshSessions() {
+  const request = ++sessionsRequest
   try {
-    set({ sessions: await api<SessionInfo[]>('/api/sessions') })
+    const sessions = await api<SessionInfo[]>('/api/sessions')
+    if (request !== sessionsRequest) return
+    // Заменяем локальные записи серверными за один шаг. В поле ввода уже может быть следующий текст.
+    const drafts = { ...get().drafts }
+    for (const session of sessions) delete drafts[session.id]
+    set({ sessions, drafts })
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   }
@@ -265,7 +281,7 @@ function send(msg: Record<string, unknown>): boolean {
 }
 
 function subscribe(sid: string) {
-  send({ op: 'subscribe', sid, cwd: get().drafts[sid] })
+  send({ op: 'subscribe', sid, cwd: get().drafts[sid]?.cwd })
 }
 
 function patchView(sid: string, fn: (v: SessionView) => Partial<SessionView>) {
@@ -329,7 +345,7 @@ function handle(m: any) {
       const running = new Set<string>(m.running)
       const unread = new Set(get().unread)
       for (const sid of get().running) if (!running.has(sid)) unread.add(sid)
-      set({ running, unread, limits: m.limits ?? {} })
+      set({ running, unread, limits: m.limits ?? {}, limitWaits: m.limitWaits ?? {} })
       if (m.accounts && m.defaultAccount) applyAccounts(m)
       if (m.accountLogins) set({ accountLogins: Object.fromEntries(m.accountLogins.map((login: AccountLogin) => [login.id, login])) })
       if (Array.isArray(m.hiddenProjects)) set({ hiddenProjects: m.hiddenProjects })
@@ -340,10 +356,12 @@ function handle(m: any) {
     }
     case 'update': {
       const news = applyUpdateStatus(m)
-      if (news === 'updated') toast('OMNEX обновлён')
-      else if (news === 'available') toast('Доступна новая версия OMNEX', { label: 'Подробнее', run: openUpdate })
+      if (news) toast(news)
       break
     }
+    case 'models_changed':
+      api<Meta>('/api/meta').then((meta) => set({ meta })).catch(() => toast('Не удалось получить новый список моделей'))
+      break
     case 'ui_prefs':
       if (m.values && typeof m.values === 'object') applyServerPrefs(m.values, false, m.origin)
       break
@@ -358,6 +376,14 @@ function handle(m: any) {
           [m.sid]: { sid: m.sid, cwd: m.cwd, folder: m.folder, items: [...m.items, ...pending], seq: m.seq, state: m.state, prefs: m.prefs, loaded: true, engine: m.engine, unified: m.unified, accounts: m.accounts ?? get().views[m.sid]?.accounts },
         },
       })
+      const { current, drafts, sessions } = get()
+      const draft = drafts[m.sid]
+      // Ссылка на пустой чат может открыться и в другой вкладке, где ещё нет черновика.
+      if (m.cwd && (draft || (m.unified && !m.items.length && m.sid === current && !sessions.some((s) => s.id === m.sid)))) {
+        const info = { cwd: m.cwd, folder: m.folder, engine: m.engine, accounts: m.accounts }
+        const previous = draft ?? { title: '', updated: Date.now() }
+        set({ drafts: { ...drafts, [m.sid]: { ...previous, ...info } } })
+      }
       if (m.sid === get().current && m.engine && m.engine !== 'api') {
         localStorage.setItem('engine', m.engine)
         set({ engine: m.engine })
@@ -399,13 +425,7 @@ function handle(m: any) {
       patchView(m.sid, () => ({ prefs: m.prefs }))
       break
     case 'sessions_changed':
-      refreshSessions().then(() => {
-        // черновик стал настоящей сессией
-        const drafts = { ...get().drafts }
-        let changed = false
-        for (const s of get().sessions) if (drafts[s.id]) { delete drafts[s.id]; changed = true }
-        if (changed) set({ drafts })
-      })
+      void refreshSessions()
       break
     case 'limits':
       if (m.engine === 'codex') {
@@ -413,6 +433,16 @@ function handle(m: any) {
       } else if (m.id) {
         set((s) => ({ limits: { ...s.limits, [m.id]: m.limits } }))
       }
+      break
+    case 'limit_wait': {
+      const limitWaits = { ...get().limitWaits }
+      if (m.wait) limitWaits[m.sid] = m.wait
+      else delete limitWaits[m.sid]
+      set({ limitWaits })
+      break
+    }
+    case 'limit_resets':
+      setLimitResets(m.id, m.resets)
       break
     case 'accounts':
       applyAccounts(m)
@@ -454,12 +484,47 @@ function notify(title: string, body: string) {
   }
 }
 
+// ---------- черновики новых чатов ----------
+/** До первого сообщения показываем начало набранного текста. После отправки сохраняем
+ * заголовок до обновления списка, даже если поле ввода уже очищено. */
+export function noteUnsent(sid: string, text: string, files: boolean) {
+  const draft = get().drafts[sid]
+  if (!draft || draft.sent) return
+  const title = draftTitle(text, files)
+  if (draft.title !== title) patchDraft(sid, { title, updated: Date.now() })
+}
+
+function patchDraft(sid: string, patch: Partial<Draft>) {
+  const { drafts } = get()
+  if (drafts[sid]) set({ drafts: { ...drafts, [sid]: { ...drafts[sid], ...patch } } })
+}
+
+function isEmptyDraft(sid: string) {
+  const { drafts, views, running } = get()
+  const draft = drafts[sid]
+  const view = views[sid]
+  return draft && !draft.title && !draft.sent && !running.has(sid)
+    && !view?.items.length && !view?.state.running && !view?.state.queued
+}
+
+function leaveChat() {
+  const { current, drafts, views } = get()
+  if (!current) return
+  send({ op: 'unsubscribe', sid: current })
+  if (!isEmptyDraft(current)) return
+  const next = { ...drafts }
+  const remaining = { ...views }
+  delete next[current]
+  delete remaining[current]
+  set({ drafts: next, views: remaining })
+}
+
 // ---------- действия ----------
 export function select(sid: string | null) {
   const prev = get().current
   if (prev) focusAgent(prev, null)
-  if (prev && prev !== sid) send({ op: 'unsubscribe', sid: prev })
-  const session = get().sessions.find((s) => s.id === sid)
+  if (prev !== sid) leaveChat()
+  const session = sid ? get().drafts[sid] || get().sessions.find((s) => s.id === sid) : undefined
   const engine = sid ? get().views[sid]?.engine || session?.engine : null
   const cli = engine && engine !== 'api' ? engine : null // API-чат не меняет движок для новых чатов
   if (cli) localStorage.setItem('engine', cli)
@@ -469,7 +534,7 @@ export function select(sid: string | null) {
       set({
         views: {
           ...get().views,
-          [sid]: { sid, cwd: get().drafts[sid] ?? session?.cwd ?? null, folder: sessionFolder(session), items: [], seq: 0, state: IDLE, prefs: { model: null, mode: 'default', effort: null }, loaded: false, engine: engine || get().engine },
+          [sid]: { sid, cwd: session?.cwd ?? null, folder: sessionFolder(session), accounts: session?.accounts, items: [], seq: 0, state: IDLE, prefs: { model: null, mode: 'default', effort: null }, loaded: false, engine: engine || get().engine },
         },
       })
     }
@@ -507,8 +572,7 @@ export function openAgents() {
 }
 
 function openLibrary(page: 'skills' | 'agents') {
-  const prev = get().current
-  if (prev) send({ op: 'unsubscribe', sid: prev })
+  leaveChat()
   set({ page, current: null, sidebar: false })
   if (location.hash !== `#/${page}`) history.replaceState(null, '', `#/${page}`)
 }
@@ -588,8 +652,7 @@ export async function loadOffice() {
 }
 
 export function openOffice() {
-  const prev = get().current
-  if (prev) send({ op: 'unsubscribe', sid: prev })
+  leaveChat()
   set({ page: 'office', current: null, sidebar: false })
   if (location.hash !== '#/office') history.replaceState(null, '', '#/office')
   loadOffice()
@@ -597,8 +660,7 @@ export function openOffice() {
 
 /** Раздел «Сценарии»: список, прогон или редактор сценария. */
 export function openScenarios(route: ScenarioRoute = { view: 'list' }) {
-  const prev = get().current
-  if (prev) send({ op: 'unsubscribe', sid: prev })
+  leaveChat()
   set({ page: 'scenarios', current: null, sidebar: false })
   const hash = routeHash(route)
   if (location.hash !== hash) history.replaceState(null, '', hash)
@@ -606,8 +668,7 @@ export function openScenarios(route: ScenarioRoute = { view: 'list' }) {
 }
 
 export function openJobs() {
-  const prev = get().current
-  if (prev) send({ op: 'unsubscribe', sid: prev })
+  leaveChat()
   set({ page: 'jobs', current: null, sidebar: false })
   if (location.hash !== '#/jobs') history.replaceState(null, '', '#/jobs')
   loadJobs()
@@ -641,11 +702,12 @@ function jobRunSids() {
 }
 
 /** Обычные чаты — без чатов запусков, которые показываются внутри заданий. */
-export function useChatSessions() {
+export function useChatSessions(activeDraft?: string) {
   const sessions = useStore((s) => s.sessions)
+  const drafts = useStore((s) => s.drafts)
   const jobs = useStore((s) => s.jobs)
   const loaded = useStore((s) => s.jobsLoaded)
-  return useMemo(() => chatSessions(sessions, jobs, loaded), [sessions, jobs, loaded])
+  return useMemo(() => chatSessions(sessions, jobs, loaded, drafts, activeDraft), [sessions, jobs, loaded, drafts, activeDraft])
 }
 
 /** Задание, которому принадлежит чат запуска. */
@@ -684,6 +746,7 @@ export async function setDefaultAccount(engine: AgentEngine, id: string) {
 
 function applySessionAccounts(sid: string, accounts: AccountIds) {
   patchView(sid, () => ({ accounts }))
+  patchDraft(sid, { accounts })
   set((s) => ({ sessions: s.sessions.map((session) => session.id === sid ? { ...session, accounts, profile: accounts.claude } : session) }))
   invalidateCaps()
 }
@@ -714,7 +777,7 @@ export function setEngine(e: Engine) {
 }
 
 export async function switchAgent(sid: string, engine: AgentEngine) {
-  const cwd = get().views[sid]?.cwd || get().drafts[sid]
+  const cwd = get().views[sid]?.cwd || get().drafts[sid]?.cwd
   const snapshot = await api(`/api/sessions/${sid}/agent`, { method: 'POST', json: { engine, cwd } })
   invalidateCaps()
   handle(snapshot)
@@ -722,10 +785,20 @@ export async function switchAgent(sid: string, engine: AgentEngine) {
 }
 
 export async function newSession(folder: string | null = null, engine: AgentEngine = get().engine, files: Uploaded[] = []) {
+  const { current, views, defaultAccount } = get()
+  if (current && !files.length && isEmptyDraft(current) && views[current]?.engine === engine
+    && projectKey(sessionFolder(views[current])) === projectKey(folder)
+    && views[current].accounts?.[engine] === defaultAccount[engine]) {
+    toggleSidebar(false)
+    return
+  }
   const { id, cwd, accounts } = await api<{ id: string; cwd: string; accounts: AccountIds }>('/api/sessions', { method: 'POST', json: { cwd: folder, engine } })
   saveSessionFiles(id, files)
-  set({ drafts: { ...get().drafts, [id]: cwd } })
-  set({ views: { ...get().views, [id]: { sid: id, cwd, folder, accounts, items: [], seq: 0, state: IDLE, prefs: { model: null, mode: engine === 'codex' ? 'acceptEdits' : 'default', effort: null }, loaded: false, engine } } })
+  const draft = { cwd, folder, engine, accounts, title: draftTitle('', !!files.length), updated: Date.now() }
+  set({
+    drafts: { ...get().drafts, [id]: draft },
+    views: { ...get().views, [id]: { sid: id, cwd, folder, accounts, items: [], seq: 0, state: IDLE, prefs: { model: null, mode: engine === 'codex' ? 'acceptEdits' : 'default', effort: null }, loaded: false, engine } },
+  })
   select(id)
 }
 
@@ -733,7 +806,6 @@ export async function setSessionFolder(sid: string, cwd: string | null) {
   const snapshot = await api<SessionView & { type: 'snapshot' }>(`/api/sessions/${sid}/folder`, { method: 'PATCH', json: { cwd } })
   invalidateCaps()
   handle(snapshot)
-  set({ drafts: { ...get().drafts, [sid]: snapshot.cwd! } })
 }
 
 export function sendMessage(sid: string, text: string, images: Attachment[] = [], files: Uploaded[] = [], skillMentions: string[] = []): boolean {
@@ -743,10 +815,12 @@ export function sendMessage(sid: string, text: string, images: Attachment[] = []
   }
   const payload = images.map(({ media_type, data }) => ({ media_type, data }))
   const mentions = skillMentions.length ? { skillMentions } : {}
-  if (!send({ op: 'send', sid, text, cwd: get().drafts[sid], engine: get().views[sid]?.engine, images: payload, files, ...mentions })) {
+  if (!send({ op: 'send', sid, text, cwd: get().drafts[sid]?.cwd, engine: get().views[sid]?.engine, images: payload, files, ...mentions })) {
     toast('Нет связи с ПК, сообщение не отправлено')
     return false
   }
+  const draft = get().drafts[sid]
+  if (draft && !draft.sent) patchDraft(sid, { title: draftTitle(text, !!(images.length || files.length)), sent: true, updated: Date.now() })
   const shown = files.length
     ? (text ? text + '\n\n' : '') + ATTACH_MARK + '\n' + files.map((f) => `- ${f.name} — ${f.path} (${fileSize(f.size)})`).join('\n')
     : text
@@ -805,7 +879,7 @@ async function setProjectHidden(path: string | null, hidden: boolean, at?: numbe
 /** Убрать проект из левой панели. Папка и чаты на диске остаются; новые чаты в папке снова появятся. */
 export async function removeProject(path: string | null) {
   const key = projectKey(path)
-  const chats = () => chatSessions(get().sessions, get().jobs, get().jobsLoaded) // без чатов запусков заданий
+  const chats = () => chatSessions(get().sessions, get().jobs, get().jobsLoaded, get().drafts) // без чатов запусков заданий
   if (chats().some((s) => get().running.has(s.id) && projectKey(sessionFolder(s)) === key)) {
     toast('В проекте работает чат — дождитесь окончания ответа')
     return
@@ -848,7 +922,7 @@ export function invalidateCaps() {
 }
 
 export function loadCaps(sid: string, force = false): Promise<Caps> {
-  const cwd = get().views[sid]?.cwd || get().drafts[sid] || ''
+  const cwd = get().views[sid]?.cwd || get().drafts[sid]?.cwd || ''
   const key = `${sid}:${get().views[sid]?.engine || 'claude'}:${cwd}`
   const hit = capsCache[key]
   if (!force && hit && Date.now() - hit.at < 5 * 60_000) return Promise.resolve(hit.data)

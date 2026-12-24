@@ -72,6 +72,11 @@ class ApiError(RuntimeError):
             "support" in text or "поддерж" in text or "not allowed" in text)
 
     @property
+    def bad_max_tokens(self) -> bool:
+        text = self._text()
+        return self.status in (400, 422) and "max_tokens" in text
+
+    @property
     def no_vision(self) -> bool:
         text = self._text()
         return self.status == 400 and ("vision" in text or "image" in text)
@@ -328,13 +333,15 @@ def anthropic_messages(messages: list[dict], images: list[dict], turn_start: int
 
 def stream_step(protocol: str, base_url: str, token: str, model: str, system: str, messages: list[dict],
                 images: list[dict], turn_start: int, tools: list[dict] | None, cancel: threading.Event,
-                emit: Callable[[str, Any], None], calls: list) -> dict:
+                emit: Callable[[str, Any], None], calls: list, max_tokens: int | None = MAX_OUTPUT) -> dict:
     """Один запрос к модели. emit("text"|"thinking", дельта).
-    Возвращает {"text", "reasoning", "tool_calls", "usage"}."""
+    Возвращает {"text", "reasoning", "tool_calls", "usage", "truncated"};
+    truncated — ответ оборван лимитом длины вывода (finish_reason=length / stop_reason=max_tokens)."""
     root = api_root(base_url)
     usage: dict[str, int] = {}
     text, reasoning = [], []
     tool_calls: dict[int, dict] = {}
+    finish = [""]
 
     def out_text(kind: str, delta: str) -> None:
         if delta:
@@ -357,6 +364,7 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
                         tool_calls[n] = {"id": block["id"], "name": block["name"], "input": block.get("input") or {}}
                 u = data.get("usage") or {}
                 usage.update(input_tokens=u.get("input_tokens", 0), output_tokens=u.get("output_tokens", 0))
+                finish[0] = data.get("stop_reason") or ""
                 break
             kind = data.get("type")
             if kind == "message_start":
@@ -377,11 +385,16 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
             elif kind == "message_delta":
                 u = data.get("usage") or {}
                 usage.update({k: v for k, v in u.items() if isinstance(v, int)})
+                finish[0] = (data.get("delta") or {}).get("stop_reason") or finish[0]
             elif kind == "error":
                 raise ApiError(500, json.dumps({"error": data.get("error") or {}}, ensure_ascii=False))
     else:
         payload = {"model": model, "stream": True, "stream_options": {"include_usage": True},
                    "messages": openai_messages(system, messages, images, turn_start)}
+        if max_tokens:
+            # Без явного лимита провайдеры подставляют свой (у tooken.club/DeepSeek — 4096 токенов),
+            # и длинное рассуждение обрывается, не дойдя ни до ответа, ни до вызова инструмента.
+            payload["max_tokens"] = max_tokens
         if tools:
             payload["tools"] = [{"type": "function", "function": t} for t in tools]
         call = _Call(root + "/chat/completions", token, payload, cancel)
@@ -399,10 +412,13 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
                     tool_calls[n] = {"id": c.get("id"), "name": fn.get("name"), "raw": fn.get("arguments") or ""}
                 u = data.get("usage") or {}
                 usage.update(input_tokens=u.get("prompt_tokens", 0), output_tokens=u.get("completion_tokens", 0))
+                finish[0] = (data.get("choices") or [{}])[0].get("finish_reason") or ""
                 break
             if data.get("error"):
                 raise ApiError(500, json.dumps(data, ensure_ascii=False))
             for choice in data.get("choices") or []:
+                if choice.get("finish_reason"):
+                    finish[0] = choice["finish_reason"]
                 d = choice.get("delta") or {}
                 r = d.get("reasoning_content") or d.get("reasoning")
                 if isinstance(r, str):
@@ -430,7 +446,8 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
             continue
         calls_out.append({"id": c.get("id") or f"call_{uuid.uuid4().hex[:24]}", "name": c["name"],
                           "input": c["input"] if "input" in c else _parse_args(c.get("raw", ""))})
-    return {"text": "".join(text), "reasoning": "".join(reasoning), "tool_calls": calls_out, "usage": usage}
+    return {"text": "".join(text), "reasoning": "".join(reasoning), "tool_calls": calls_out, "usage": usage,
+            "truncated": finish[0] in ("length", "max_tokens")}
 
 
 def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider: str = "") -> str:
@@ -457,6 +474,11 @@ def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider:
 
 # --- агент чата ---
 MAX_STEPS = 100
+MAX_CONTINUE = 3  # сколько раз подряд автоматически продолжать ответ, оборванный лимитом длины
+CONTINUE_PROMPT = ("Твой предыдущий ответ оборвался по лимиту длины вывода. Не начинай рассуждение заново: "
+                   "продолжи с места обрыва, рассуждай короче и сразу переходи к действию — вызову инструмента "
+                   "или ответу пользователю.")
+_NO_MAX_TOKENS: set[tuple[str, str]] = set()  # (аккаунт, модель), где провайдер отверг max_tokens
 
 
 class ApiWorker:
@@ -613,17 +635,19 @@ class ApiWorker:
         def emit(kind: str, delta: str) -> None:
             loop.call_soon_threadsafe(on_delta, kind, delta)
 
+        limit = [None if key in _NO_MAX_TOKENS else MAX_OUTPUT]
+
         async def request(proto: str, imgs: list[dict], tl) -> dict:
             return await asyncio.to_thread(stream_step, proto, account.base_url or "", account.token or "", model,
                                            system_prompt(cwd, tl, model, account.name), history + turn, imgs, turn_start, tl,
-                                           self.cancel, emit, self.calls)
+                                           self.cancel, emit, self.calls, limit[0])
 
         def close_streams() -> None:
             for item in open_items.values():
                 self._patch(item["id"], streaming=False)
             open_items.clear()
 
-        steps = 0
+        steps = continued = 0
         try:
             while True:
                 steps += 1
@@ -633,7 +657,11 @@ class ApiWorker:
                 except ApiError as exc:
                     if streamed[0]:
                         raise
-                    if exc.wrong_endpoint:
+                    if exc.bad_max_tokens and limit[0] and protocol == "openai":
+                        limit[0] = None  # провайдер не принял наш лимит — пусть действует его собственный
+                        _NO_MAX_TOKENS.add(key)
+                        step = await request(protocol, images, tools)
+                    elif exc.wrong_endpoint:
                         protocol = "openai" if protocol == "anthropic" else "anthropic"
                         step = await request(protocol, images, tools)
                         self.mgr.api_protocols[key] = protocol
@@ -652,10 +680,29 @@ class ApiWorker:
                 close_streams()
                 for k, v in step["usage"].items():
                     total[k] = total.get(k, 0) + v if k == "output_tokens" else v
-                turn.append({"role": "assistant", "content": step["text"], "reasoning": step["reasoning"],
+                content = step["text"]
+                if step["truncated"] and not step["tool_calls"] and not content.strip() and step["reasoning"]:
+                    # Рассуждение без вызовов инструментов провайдеру обратно не отправляется —
+                    # сохраняем оборванный черновик в тексте, чтобы модель не начинала план заново.
+                    content = "[Черновик рассуждения, оборван лимитом длины ответа]\n" + step["reasoning"]
+                turn.append({"role": "assistant", "content": content, "reasoning": step["reasoning"],
                              **({"tool_calls": step["tool_calls"]} if step["tool_calls"] else {})})
-                if not step["tool_calls"] or self.cancel.is_set():
+                if self.cancel.is_set():
                     break
+                if not step["tool_calls"]:
+                    if step["truncated"] and continued < MAX_CONTINUE:
+                        continued += 1
+                        self._note("Ответ модели оборвался по лимиту длины — агент продолжает автоматически.")
+                        turn.append({"role": "user", "content": CONTINUE_PROMPT})
+                        continue
+                    if step["truncated"]:
+                        self._note("Ответ модели снова оборвался по лимиту длины. Напишите «продолжай» "
+                                   "или попросите действовать короче.")
+                    elif not step["text"].strip():
+                        self._note("Модель закончила ход без текстового ответа. Напишите «продолжай», "
+                                   "чтобы агент продолжил.")
+                    break
+                continued = 0
                 for call in step["tool_calls"]:
                     content, is_error = await self._run_tool(call, cwd)
                     turn.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"],

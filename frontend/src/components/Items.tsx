@@ -1,10 +1,13 @@
-import { AlertTriangle, ChevronRight, ImageIcon, Sparkles } from '../lib/icons'
+import { AlertTriangle, ChevronRight, ImageIcon, Pencil, Sparkles } from '../lib/icons'
 import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { insertIntoComposer } from '../lib/composer-insert'
 import { splitAttachments } from '../lib/files'
 import { skillParts } from '../lib/skill-mentions'
 import { duration, plural, tokens } from '../lib/format'
+import { useTextWhileSelected } from '../lib/selection'
 import { FileChip } from './FileChip'
 import type { ChatItem } from '../lib/chat-items'
+import { LinkText } from './Links'
 import { CopyButton, Markdown } from './Markdown'
 import { openGallery } from '../store'
 import { PermissionCard } from './PermissionCard'
@@ -12,7 +15,8 @@ import { ToolCard } from './ToolCard'
 
 type Of<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>
 
-function ScheduledPrompt({ children }: { children: ReactNode }) {
+/** Длинное сообщение показываем началом: вставленный лог иначе занимает десяток экранов. */
+function Clamped({ lines, children }: { lines: 'line-clamp-2' | 'line-clamp-12'; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [clipped, setClipped] = useState(false)
   const preview = useRef<HTMLDivElement>(null)
@@ -26,7 +30,7 @@ function ScheduledPrompt({ children }: { children: ReactNode }) {
   }, [open, children])
   return (
     <>
-      <div id={id} ref={preview} className={open ? '' : 'line-clamp-2'}>{children}</div>
+      <div id={id} ref={preview} className={open ? '' : lines}>{children}</div>
       {(open || clipped) && (
         <button type="button" aria-controls={id} aria-expanded={open} onClick={() => setOpen(!open)}
           className="mt-1 flex min-h-7 items-center gap-1 text-[13px] font-medium text-muted hover:text-fg">
@@ -38,7 +42,9 @@ function ScheduledPrompt({ children }: { children: ReactNode }) {
   )
 }
 
-const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
+const isLong = (text: string) => text.length > 1200 || text.split('\n').length > 18
+
+const UserMsg = memo(function UserMsg({ item, sid }: { item: Of<'user'>; sid: string }) {
   const media = item.media || []
   const { text, files } = splitAttachments(item.text)
   const parts = skillParts(text, item.skillMentions || []).map((part, i) => part.skill
@@ -46,7 +52,7 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
         <Sparkles size={12} aria-hidden="true" className="shrink-0" />
         <span className="min-w-0 [overflow-wrap:anywhere]">{part.text.slice(1)}</span>
       </span>
-    : part.text)
+    : <LinkText key={i} text={part.text} />)
   return (
     <div className={`group flex flex-col items-end gap-1.5 ${item.pending ? 'opacity-60' : ''}`}>
       {media.length > 0 && (
@@ -66,7 +72,7 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
       {(text || media.length < item.images) && (
       <div className="max-w-[88%] rounded-2xl rounded-br-md bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed">
         {text && <div className="whitespace-pre-wrap break-words">
-          {item.scheduled ? <ScheduledPrompt>{parts}</ScheduledPrompt> : parts}
+          {item.scheduled ? <Clamped lines="line-clamp-2">{parts}</Clamped> : isLong(text) ? <Clamped lines="line-clamp-12">{parts}</Clamped> : parts}
         </div>}
         {item.images > media.length && (
           <div className="mt-1 flex items-center gap-1 text-xs text-muted">
@@ -75,17 +81,28 @@ const UserMsg = memo(function UserMsg({ item }: { item: Of<'user'> }) {
         )}
       </div>
       )}
-      {!item.pending && text.trim() && <CopyButton text={text} />}
+      {!item.pending && text.trim() && (
+        <div className="flex items-center gap-0.5">
+          <button type="button" title="Вставить в поле ввода" aria-label="Вставить в поле ввода" onClick={() => insertIntoComposer(sid, text, true)}
+            className="rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg pointer-coarse:p-2.5">
+            <Pencil size={14} />
+          </button>
+          <CopyButton text={text} />
+        </div>
+      )}
     </div>
   )
 })
 
-const AssistantText = memo(function AssistantText({ item }: { item: Of<'text'> }) {
+const AssistantText = memo(function AssistantText({ item, final }: { item: Of<'text'>; final: boolean }) {
+  const box = useRef<HTMLDivElement>(null)
+  const text = useTextWhileSelected(box, item.text, !!item.streaming)
   return (
-    <div className="group relative">
-      <Markdown text={item.text} className={`text-[15px] ${item.streaming ? 'caret' : ''}`} />
+    <div ref={box} className="group relative">
+      <Markdown text={text} className={`text-[15px] ${item.streaming ? 'caret' : ''}`} />
+      {/* наведения на телефоне нет: там кнопка видна всегда, но только под итоговым ответом */}
       {!item.streaming && item.text.length > 80 && (
-        <CopyButton text={item.text} className="absolute -bottom-6 left-0 opacity-0 transition-opacity group-hover:opacity-100" />
+        <CopyButton text={item.text} className={`absolute right-0 -bottom-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 ${final ? 'pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:-mb-2 pointer-coarse:-ml-2.5 pointer-coarse:block pointer-coarse:opacity-100' : 'pointer-coarse:hidden'}`} />
       )}
     </div>
   )
@@ -124,17 +141,18 @@ function Result({ item }: { item: Of<'result'> }) {
       <span>· {duration(item.duration_ms)}</span>
       <span>· {item.num_turns} {plural(item.num_turns, 'ход', 'хода', 'ходов')}</span>
       {(inp > 0 || out > 0) && <span title="Токены: контекст / ответ">· ↑{tokens(inp)} ↓{tokens(out)}</span>}
-      {item.errors?.length ? <span className="text-bad">· {item.errors.join('; ')}</span> : null}
+      {item.errors?.length ? <span className="text-bad">· <LinkText text={item.errors.join('; ')} /></span> : null}
     </div>
   )
 }
 
-export function ItemView({ item, sid, cwd, waiting }: { item: ChatItem; sid: string; cwd: string | null; waiting: Set<string> }) {
+/** final — итоговый ответ хода, а не промежуточная реплика. */
+export function ItemView({ item, sid, cwd, waiting, final = false }: { item: ChatItem; sid: string; cwd: string | null; waiting: Set<string>; final?: boolean }) {
   switch (item.kind) {
     case 'user':
-      return <UserMsg item={item} />
+      return <UserMsg item={item} sid={sid} />
     case 'text':
-      return <AssistantText item={item} />
+      return <AssistantText item={item} final={final} />
     case 'thinking':
       return <Thinking item={item} />
     case 'tool':
@@ -144,12 +162,12 @@ export function ItemView({ item, sid, cwd, waiting }: { item: ChatItem; sid: str
     case 'result':
       return <Result item={item} />
     case 'note':
-      return <div className="text-xs text-warn">■ {item.text}</div>
+      return <div className="text-xs text-warn">■ <LinkText text={item.text} /></div>
     case 'error':
       return (
         <div className="flex items-start gap-2 rounded-lg border border-bad/40 bg-bad/5 px-3 py-2 text-sm text-bad">
           <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-          <span className="whitespace-pre-wrap break-words">{item.text}</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words"><LinkText text={item.text} /></span>
         </div>
       )
   }

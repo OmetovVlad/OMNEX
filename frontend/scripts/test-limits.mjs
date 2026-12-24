@@ -20,9 +20,25 @@ try {
     const defaultAccount = { claude: 'c1', codex: 'x1' }
     let codexLimits = { windows: { primary: { utilization: .14, resetsAt: null, name: '5 ч' }, secondary: { utilization: .02, resetsAt: null, name: 'Неделя' } }, updated: Date.now() / 1000, account: 'codex@example.com' }
     let release
+    const claims = []
+    let claimReply
+    const resetsFor = { c1: { available: 1, cooldownUntil: null, updated: Date.now() / 1000, grants: [{
+      id: 'full-reset', type: 'full', clears: ['five_hour', 'seven_day'], label: 'One full limit reset', left: 1, total: 1, startsAt: null,
+      endsAt: Date.now() / 1000 + 3 * 86400, usableNow: true, requiresLimit: false, unavailable: null,
+    }] } }
     await page.route('**/api/**', async route => {
       const url = new URL(route.request().url())
+      if (url.pathname === '/api/limits/claude/resets') {
+        if (route.request().method() === 'POST') {
+          claims.push(route.request().postDataJSON())
+          return route.fulfill(claimReply)
+        }
+        return route.fulfill({ json: { resets: resetsFor[url.searchParams.get('account')] ?? null } })
+      }
       if (url.pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
+      // Background widgets outside this test: no add-ons, Argus unavailable.
+      if (url.pathname === '/api/addons') return route.fulfill({ json: [] })
+      if (url.pathname === '/api/argus') return route.fulfill({ status: 404, json: { detail: 'Not found' } })
       if (url.pathname === '/api/accounts') return route.fulfill({ json: { accounts, defaultAccount } })
       if (url.pathname === '/api/limits/codex') {
         if (release) await new Promise(resolve => { release.resolve = resolve })
@@ -47,8 +63,41 @@ try {
     const badge = provider => page.locator(`button[title^="Лимиты подписки ${provider} —"]`)
     await badge('Claude').waitFor()
     assert.match(await badge('Claude').getAttribute('title'), /79%/)
+    await page.waitForFunction(() => document.querySelector('button[title*="Доступно 1 сброс лимитов"]'))
     await badge('Claude').click()
     await page.getByTitle('first@example.com', { exact: true }).waitFor()
+    // The reset cannot be undone: the first click (or a double click) only asks, and a refusal keeps the button.
+    const useReset = page.getByRole('button', { name: 'Сбросить лимиты', exact: true })
+    const confirmReset = page.getByRole('button', { name: 'Точно сбросить?', exact: true })
+    await useReset.dblclick()
+    await confirmReset.waitFor()
+    assert.deepEqual(claims, [])
+    claimReply = { status: 409, json: { detail: 'Этот не потрачен, повторите через минуту.' } }
+    await page.waitForTimeout(600)
+    await confirmReset.click()
+    await page.getByRole('status').filter({ hasText: 'Этот не потрачен' }).waitFor()
+    assert.deepEqual(claims, [{ account: 'c1', grant: 'full-reset' }])
+    // After a successful reset the server broadcasts the new state to every open window.
+    claimReply = { json: { message: 'Лимиты сброшены' } }
+    await useReset.click()
+    await page.waitForTimeout(600)
+    await confirmReset.click()
+    await page.getByRole('status').filter({ hasText: 'Лимиты сброшены' }).waitFor()
+    assert.equal(claims.length, 2)
+    // An unanswered question goes away by itself.
+    await useReset.click()
+    await confirmReset.waitFor()
+    await useReset.waitFor()
+    assert.equal(claims.length, 2)
+    const saved = await page.evaluate(async () => {
+      const { setLimitResets, useStore } = await import('/src/store.ts')
+      const before = useStore.getState().limitResets.c1
+      setLimitResets('c1', null)
+      return before
+    })
+    await useReset.waitFor({ state: 'hidden' })
+    await page.evaluate(async value => (await import('/src/store.ts')).setLimitResets('c1', value), saved)
+    await page.keyboard.press('Escape')
 
     // An existing Codex chat must use Codex usage even if the global selection is Claude.
     await update({ views: { [view.sid]: { ...view, engine: 'codex' } } })
@@ -117,6 +166,8 @@ try {
     await page.getByTitle('Claude · first@example.com', { exact: true }).click()
     const choice = name => page.getByRole('menuitem', { name })
     await choice(/^first@example\.com/).getByText('5 ч · 79%', { exact: true }).waitFor()
+    await choice(/^first@example\.com/).getByTitle(/Доступно 1 сброс лимитов/).waitFor()
+    assert.equal(await choice(/^second@example\.com/).getByTitle(/сброс лимитов/).count(), 0)
     await choice(/^second@example\.com/).getByText('5 ч · 0%', { exact: true }).waitFor()
     await choice(/^codex@example\.com/).getByText('5 ч · 14%', { exact: true }).waitFor()
     await choice(/^Codex Flex/).getByText('5 ч · —', { exact: true }).waitFor()
@@ -131,6 +182,7 @@ try {
     await modal.getByText('34% · осталось 66%', { exact: true }).waitFor()
     await modal.getByText('2% · осталось 98%', { exact: true }).waitFor()
     await modal.getByText('1 ч', { exact: true }).waitFor()
+    assert.equal(await modal.getByRole('button', { name: 'Сбросить лимиты', exact: true }).count(), 1)
     const refreshedAt = await page.evaluate(() => Date.now() / 1000)
     await update({ limits: { c1: first, c2: { updated: refreshedAt, windows: { five_hour: { utilization: .12, resetsAt: refreshedAt + 10 } } } } })
     const refreshed = modal.getByText('12% · осталось 88%', { exact: true })
@@ -139,7 +191,7 @@ try {
     await refreshed.waitFor({ state: 'hidden' })
 
     assert.deepEqual(errors, [])
-    console.log(`${mobile ? 'Mobile' : 'Desktop'}: account windows, scheduled resets, unavailable data, delayed response passed`)
+    console.log(`${mobile ? 'Mobile' : 'Desktop'}: account windows, scheduled resets, limit resets, unavailable data, delayed response passed`)
     await context.close()
   }
 } finally {

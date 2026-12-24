@@ -135,7 +135,7 @@ export function FileExplorer({ mode = 'browse', title, initialPath, openRequest,
 
   const recent = useMemo(() => {
     const result: Place[] = []
-    for (const cwd of [...Object.values(drafts), ...sessions.map((s) => s.cwd)]) {
+    for (const cwd of [...Object.values(drafts), ...sessions].map((s) => s.cwd)) {
       if (cwd && !result.some((p) => samePath(p.path, cwd))) result.push({ name: pathName(cwd), path: cwd })
       if (result.length === 6) break
     }

@@ -37,7 +37,7 @@ try {
       if (path === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
       if (path === '/api/limits/codex') return route.fulfill({ json: { limits: null } })
       if (path === '/api/jobs') return route.fulfill({ json: { tasks: [], status: { state: 'idle' }, found: true } })
-      throw new Error(`Unexpected API request: ${path}`)
+      return route.fulfill({ status: 404, json: { detail: 'Not found' } }) // аддоны и прочее тесту не нужны
     })
     await page.goto(base)
     await page.getByRole('button', { name: 'Войти', exact: true }).waitFor()
@@ -49,7 +49,7 @@ try {
         const view = { sid, engine, cwd: null, seq: 0, loaded: true, items,
           prefs: { model: null, mode: 'acceptEdits', effort: null },
           state: { running, queued: 0, model: null, started: null } }
-        useStore.setState({ auth: 'in', conn: 'online', current: sid, views: { [sid]: view }, engine, sessions: [], limits: null })
+        useStore.setState({ auth: 'in', conn: 'online', current: sid, views: { [sid]: view }, engine, sessions: [], limits: {} })
       }, { engine, items, running })
       await show(fixtures)
 
@@ -153,6 +153,8 @@ try {
       // Pagination counts groups, keeping a long batch complete across the page boundary.
       const batch = Array.from({ length: 80 }, (_, i) => tool(`batch-${i}`, 'Shell', `output ${i}`))
       const history = Array.from({ length: 65 }, (_, i) => ({ kind: 'user', id: `history-${i}`, text: `History ${i}`, images: 0 }))
+      // Окно ленты считается при открытии чата, поэтому открываем его заново.
+      await page.evaluate(async () => { const { useStore } = await import('/src/store.ts'); useStore.setState({ current: null }) })
       await show([...history, ...batch])
       await page.getByRole('button', { name: 'Показать ранние (6)', exact: true }).waitFor()
       assert.match(await group.innerText(), /Действия · 80/)

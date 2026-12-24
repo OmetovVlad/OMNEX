@@ -1,4 +1,5 @@
 """Isolated UI fixture: temporary data, fake agents, no production jobs or model calls."""
+import asyncio
 import os
 import secrets
 import sys
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 TEMP = tempfile.TemporaryDirectory(prefix="conversation-smoke-")
 os.environ.update(DATA_DIR=TEMP.name, AUTH_USER="smoke", AUTH_PASSWORD_HASH="unused",
     SECRET_KEY=secrets.token_hex(32), ALLOWED_ORIGINS="http://127.0.0.1:8792", PORT="8792",
-    PROJECT_ROOTS=TEMP.name, TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
+    PROJECT_ROOTS=TEMP.name, UPDATE_CHECK="0", TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
 from test_conversations import FakeWorker
 
 # Accounts are migrated inside the temporary DATA_DIR; no CLI login is needed.
@@ -27,6 +28,7 @@ main.sessinfo.get_session_info = lambda *args: None
 main.mgr.codex_limits.get = AsyncMock(return_value=None)
 patch("app.runner.Worker", FakeWorker).start()
 patch("app.runner.CodexWorker", FakeWorker).start()
+patch("app.runner.make_codex_worker", FakeWorker).start()
 chat = main.mgr.conversations.create("smoke-chat", TEMP.name, "claude")
 
 
@@ -45,6 +47,15 @@ def login():
     response = RedirectResponse("/#/s/smoke-chat")
     response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
     return response
+
+
+@app.post("/test-hold")
+async def hold(on: bool):
+    if on:
+        FakeWorker.gate = asyncio.Event()
+    elif FakeWorker.gate:
+        FakeWorker.gate.set()
+        FakeWorker.gate = None
 
 
 app.mount("/", main.app)

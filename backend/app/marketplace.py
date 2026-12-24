@@ -498,10 +498,19 @@ def read_manifest(repo: str, ref: str | None = None):
 
 
 @router.get("/package/{owner}/{name}")
-def package(owner: str, name: str, kind: Kind) -> dict:
+def package(owner: str, name: str, kind: Kind, summary: bool = False) -> dict:
     repo = f"{owner}/{name}"
     if not _valid_repo(repo):
         raise HTTPException(400, "Неверное имя репозитория GitHub.")
+    if summary:
+        # Общая проверка не скачивает шрифты, иконки и панели. У v2 могут измениться
+        # файлы при прежней версии манифеста, поэтому сравниваем и коммит.
+        info = _summary(repo, kind)
+        if not info:
+            raise HTTPException(502, "Не удалось проверить пакет на GitHub.")
+        if info["manifest"].get("schema_version") == 2:
+            info["commit"] = head_commit(repo)
+        return {"repo": repo, **info}
     revision, manifest = read_manifest(repo)
     if manifest.type != kind:
         raise HTTPException(422, "Файл omnex.json не соответствует формату маркетплейса.")

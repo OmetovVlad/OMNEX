@@ -28,6 +28,7 @@ const posts = []
 let socket
 const key = path => path?.toLowerCase() || 'no-folder'
 
+await page.route('https://telegram.org/**', route => route.abort())
 await page.route('**/api/**', async route => {
   const request = route.request()
   const path = new URL(request.url()).pathname
@@ -41,6 +42,10 @@ await page.route('**/api/**', async route => {
   const data = {
     '/api/auth/me': { authenticated: true, totp: false },
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default' },
+    '/api/addons': [],
+    '/api/argus': { enabled: false },
+    '/api/activity': { agents: [], feed: [] },
+    '/api/scenarios': { scenarios: [], templates: [], runs: [] },
     '/api/projects': [],
     '/api/projects/hidden': hidden,
     '/api/accounts': { accounts: [{ id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: null } },
@@ -56,10 +61,10 @@ await page.routeWebSocket('**/api/ws', ws => {
   ws.onMessage(raw => {
     const message = JSON.parse(String(raw))
     if (message.op !== 'subscribe') return
-    const session = sessions.find(s => s.id === message.sid)
+    const session = sessions.find(s => s.id === message.sid) ?? { cwd: message.cwd }
     ws.send(JSON.stringify({
       type: 'snapshot', sid: message.sid, cwd: session?.cwd ?? null, folder: session?.cwd ?? null, engine: 'claude',
-      items: [{ kind: 'text', id: 'answer', text: 'Ответ ассистента' }], seq: 0,
+      items: message.sid === 'draft-b' ? [] : [{ kind: 'text', id: 'answer', text: 'Ответ ассистента' }], seq: 0,
       prefs: { model: null, mode: 'default', effort: null }, state: { running: false, queued: 0, model: null, started: null },
     }))
   })
@@ -77,6 +82,10 @@ const removeVia = async label => {
 const openAccountMenu = () => page.locator('aside button[aria-haspopup="menu"]').last().click()
 
 try {
+  await page.addInitScript(cwd => {
+    localStorage.setItem('drafts', JSON.stringify({ 'draft-b': cwd }))
+    sessionStorage.setItem('draft:draft-b', 'Черновик Беты')
+  }, BETA)
   await page.goto(`${origin}/?remove-project-test=1`)
   await group(ALPHA).waitFor()
 
@@ -140,6 +149,15 @@ try {
   // Открытый чат удаляемого проекта закрывается.
   await page.locator('aside nav button').filter({ hasText: 'Бета чат' }).click()
   await page.getByText('Ответ ассистента', { exact: true }).waitFor()
+  await removeVia('Beta')
+  await group(BETA).waitFor({ state: 'detached' })
+  await page.getByText('Быстрый старт в проекте').waitFor()
+  assert.equal(new URL(page.url()).hash, '#/')
+
+  // Скрытие проекта убирает и черновик. Отмена сохраняет набранный текст.
+  await toast.getByRole('button', { name: 'Вернуть' }).click()
+  await page.locator('aside nav').getByText('Черновик Беты', { exact: true }).click()
+  assert.equal(await page.locator('textarea').inputValue(), 'Черновик Беты')
   await removeVia('Beta')
   await group(BETA).waitFor({ state: 'detached' })
   await page.getByText('Быстрый старт в проекте').waitFor()

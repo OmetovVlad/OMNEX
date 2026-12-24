@@ -1,5 +1,7 @@
 /** Resolve local document assets without turning relative paths into WebApp HTTP URLs. */
 export function markdownUrl(value: string, documentPath?: string): { url: string; local: boolean } {
+  // «/D:/Projects/…» — путь Windows, записанный как часть адреса
+  if (/^\/[a-z]:[\\/]/i.test(value)) value = value.slice(1)
   if (/^(?:[a-z]:[\\/]|\\\\[^\\]+\\|~[\\/]|\/[a-z]\/)/i.test(value)) {
     try { return { url: decodeURIComponent(value), local: true } }
     catch { return { url: value, local: true } }

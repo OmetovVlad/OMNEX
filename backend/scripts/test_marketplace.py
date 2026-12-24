@@ -35,6 +35,17 @@ def github_file(manifest):
 
 
 class MarketplaceTests(unittest.TestCase):
+    def test_summary_checks_the_commit_without_loading_theme_assets(self):
+        manifest = {**THEME, "schema_version": 2}
+        raw = json.dumps(manifest).encode()
+        with patch.object(marketplace, "raw_file", return_value=raw), \
+                patch.object(marketplace, "head_commit", return_value="b" * 40), \
+                patch.object(theme_assets, "prepare") as prepare:
+            data = marketplace.package("Author", "Night", "theme", summary=True)
+            self.assertEqual(data["commit"], "b" * 40)
+            self.assertEqual(data["revision"], marketplace.blob_sha(raw))
+            prepare.assert_not_called()
+
     def test_catalog_filters_and_caches_public_repository_metadata(self):
         marketplace._catalog.cache_clear()
         self.addCleanup(marketplace._catalog.cache_clear)

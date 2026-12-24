@@ -594,8 +594,7 @@ class CodexAppWorker(CodexWorker):
     def _turn_result(self, turn: dict) -> None:
         status = turn.get("status")
         if status == "failed":
-            msg = (turn.get("error") or {}).get("message") or "Ход не удался"
-            self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Codex: {msg}"})
+            self._add_error((turn.get("error") or {}).get("message") or "Ход не удался")
             return
         if status == "interrupted":
             if not self.stopped:
@@ -735,7 +734,7 @@ class CodexAppWorker(CodexWorker):
                 return
             err = p.get("error") or {}
             if p.get("turnId") == self.main_turn or self._in_turn:
-                self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Codex: {err.get('message') or 'ошибка'}"})
+                self._add_error(err.get("message") or "ошибка")
             return
         if method == "turn/plan/updated":
             if p.get("turnId") != self.main_turn:

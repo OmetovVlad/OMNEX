@@ -8,7 +8,9 @@
 несколько сообщений, stdin — одно; пока CLI пишет в полный stdout, stdin он не читает.
 """
 import asyncio
+import os
 import sys
+import time
 import tempfile
 import unittest
 import uuid
@@ -58,7 +60,10 @@ class FakeCLI:
 
     async def receive_messages(self):
         while True:
-            yield await self.out.get()
+            msg = await self.out.get()
+            if msg is EXIT:  # процесс CLI завершился сам
+                return
+            yield msg
 
     async def receive_response(self):  # старый способ чтения: только до result
         async for msg in self.receive_messages():
@@ -107,6 +112,7 @@ class FakeCLI:
 
 
 PHOTO = [{"media_type": "image/jpeg", "data": "QUJD"}]
+EXIT = object()
 
 
 class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
@@ -141,6 +147,23 @@ class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
 
     def texts(self, items):
         return [i["text"] for i in items if i["kind"] == "text"]
+
+    async def test_cli_update_releases_idle_worker_and_honors_stop_while_waiting(self):
+        chat = self.mgr.conversations.create("paused", str(self.root), "claude")
+        await self.mgr.send("paused", "первое", None)
+        await self.until(lambda: not chat.busy)
+        async with self.mgr.pause_cli("claude"):
+            self.assertFalse(self.mgr.workers)
+            await self.mgr.send("paused", "отменённое", None)
+            await self.until(lambda: chat.waiting_for_cli is not None)
+            await self.mgr.stop("paused")
+            await self.until(lambda: not chat.busy)
+            self.assertTrue(chat.items[-1]["cancelled"])
+            await self.mgr.send("paused", "новое", None)
+            await self.until(lambda: chat.waiting_for_cli is not None)
+            self.assertFalse(self.mgr.workers)
+        await self.until(lambda: not chat.busy)
+        self.assertEqual([instance.received for instance in FakeCLI.instances], [["первое"], ["новое"]])
 
     async def test_native_session_survives_turn_started_by_cli(self):
         sid = str(uuid.uuid4())
@@ -190,6 +213,119 @@ class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: "Ответ: посмотри фото" in self.texts(chat.items) and not chat.busy)
         statuses = [m for m in self.conn.queue._queue if m.get("type") == "status" and m.get("sid") == "shared"]
         self.assertEqual([m["running"] for m in statuses], [True, False, True, False, True, False])
+
+    def background_agent(self, sid, status="running"):
+        return self.mgr.agents.upsert(sid, "toolu_design", engine="claude", kind="agent", background=True,
+                                      status=status, description="Дизайн: этап 1", agent_id="ada556")
+
+    async def test_idle_timeout_keeps_cli_while_background_agent_works(self):
+        """15.12, ProjectLeonida: ход кончился, два фоновых субагента работали, а простой
+        без сообщений закрыл CLI — и субагенты умерли вместе с процессом."""
+        self.mgr.cfg.idle_timeout = 0.05
+        sid = str(uuid.uuid4())
+        await self.mgr.send(sid, "запусти дизайнера", str(self.root))
+        worker = self.mgr.workers[sid]
+        await self.until(lambda: FakeCLI.instances and FakeCLI.instances[0].received and not worker.busy)
+        self.background_agent(sid)
+        await asyncio.sleep(0.4)  # восемь таймаутов простоя
+        self.assertIs(self.mgr.workers.get(sid), worker)
+        self.assertEqual(self.mgr.agents.get(sid, "toolu_design")["status"], "running")
+        # Обновление и перезапуск сервера тоже ждут фоновую работу, а не только ход.
+        self.assertEqual(self.mgr.running(), set())
+        self.assertEqual(self.mgr.background(), {sid})
+
+        self.background_agent(sid, status="completed")
+        await self.until(lambda: sid not in self.mgr.workers)
+        self.assertEqual(len(FakeCLI.instances), 1)
+
+    async def test_shared_chat_reports_background_work(self):
+        chat = self.mgr.conversations.create("shared-bg", str(self.root), "claude")
+        await self.mgr.send("shared-bg", "запусти дизайнера", None)
+        await self.until(lambda: FakeCLI.instances and FakeCLI.instances[0].received and not chat.busy)
+        child = chat.ensure_agent("claude")
+        self.background_agent(child)
+        self.assertEqual(self.mgr.background(), {child, "shared-bg"})
+
+    async def test_idle_timeout_closes_cli_without_background_work(self):
+        self.mgr.cfg.idle_timeout = 0.05
+        sid = str(uuid.uuid4())
+        await self.mgr.send(sid, "привет", str(self.root))
+        await self.until(lambda: sid not in self.mgr.workers)
+
+    async def test_cli_exit_during_background_work_restarts_and_resumes(self):
+        sid = str(uuid.uuid4())
+        await self.mgr.send(sid, "запусти дизайнера", str(self.root))
+        worker = self.mgr.workers[sid]
+        await self.until(lambda: FakeCLI.instances and FakeCLI.instances[0].received and not worker.busy)
+        self.background_agent(sid)
+
+        FakeCLI.instances[0].out.put_nowait(EXIT)
+        await self.until(lambda: len(FakeCLI.instances) == 2 and FakeCLI.instances[1].received and not worker.busy)
+        self.assertIs(self.mgr.workers.get(sid), worker)
+        prompt = FakeCLI.instances[1].received[0]
+        self.assertIn("неожиданно завершился", prompt)
+        self.assertIn("«Дизайн: этап 1» (agentId ada556)", prompt)
+        self.assertEqual(self.mgr.agents.get(sid, "toolu_design")["status"], "stopped")
+        notes = [i for i in worker.items if i["kind"] == "note"]
+        self.assertEqual(len(notes), 1)
+        self.assertNotIn(prompt, [i.get("text") for i in worker.items if i["kind"] == "user"])
+
+    async def test_cli_exit_without_background_work_just_closes(self):
+        sid = str(uuid.uuid4())
+        await self.mgr.send(sid, "привет", str(self.root))
+        worker = self.mgr.workers[sid]
+        await self.until(lambda: FakeCLI.instances and FakeCLI.instances[0].received and not worker.busy)
+        FakeCLI.instances[0].out.put_nowait(EXIT)
+        await self.until(lambda: sid not in self.mgr.workers)
+        self.assertEqual(len(FakeCLI.instances), 1)
+
+    async def test_cli_that_keeps_exiting_is_not_restarted_forever(self):
+        sid = str(uuid.uuid4())
+        await self.mgr.send(sid, "запусти дизайнера", str(self.root))
+        worker = self.mgr.workers[sid]
+        for n in range(4):
+            await self.until(lambda: len(FakeCLI.instances) == n + 1 and FakeCLI.instances[n].received
+                             and not worker.busy)
+            self.background_agent(sid)
+            FakeCLI.instances[n].out.put_nowait(EXIT)
+        await self.until(lambda: sid not in self.mgr.workers)
+        self.assertEqual(len(FakeCLI.instances), 4)
+        self.assertIn("несколько раз подряд", worker.items[-1]["text"])
+
+    async def test_server_restart_resumes_interrupted_background_work(self):
+        """Перезапуск сервера тоже убивает процессы CLI: при старте агент получает поручение
+        продолжить фоновую работу, оборванную вместе с ними."""
+        sid = str(uuid.uuid4())
+        old_sid = str(uuid.uuid4())
+        self.background_agent(sid)
+        self.mgr.agents.upsert(sid, "toolu_done", engine="claude", kind="agent", background=True,
+                               status="completed", description="Уже готово")
+        self.mgr.agents.upsert(sid, "toolu_sync", engine="claude", kind="agent", background=False,
+                               status="running", description="Синхронный")
+        self.mgr.agents.upsert(old_sid, "toolu_old", engine="claude", kind="agent", background=True,
+                               status="running", description="Давняя работа")
+        self.mgr.agents.flush()
+        old_file = self.mgr.agents._path(old_sid)
+        os.utime(old_file, (time.time() - 7 * 3600,) * 2)
+
+        restarted = Manager(self.mgr.cfg)  # новый процесс сервера с тем же каталогом данных
+        info = SimpleNamespace(cwd=str(self.root))
+        with patch("app.runner.sessinfo.get_session_info", return_value=info), \
+                patch.object(Manager, "_load_full", staticmethod(lambda _sid: ([], info, None))):
+            self.assertEqual(await restarted.resume_interrupted(), [sid])
+        try:
+            worker = restarted.workers[sid]
+            await self.until(lambda: FakeCLI.instances and FakeCLI.instances[0].received and not worker.busy)
+            prompt = FakeCLI.instances[0].received[0]
+            self.assertIn("Сервер WebApp перезапускался", prompt)
+            self.assertIn("«Дизайн: этап 1» (agentId ada556)", prompt)
+            self.assertNotIn("Уже готово", prompt)
+            self.assertNotIn("Синхронный", prompt)
+            self.assertEqual([i["kind"] for i in worker.items][:1], ["note"])
+            self.assertEqual(restarted.agents.get(sid, "toolu_design")["status"], "stopped")
+            self.assertNotIn(old_sid, restarted.workers)
+        finally:
+            await restarted.shutdown()
 
 
 if __name__ == "__main__":

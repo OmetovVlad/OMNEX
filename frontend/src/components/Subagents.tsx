@@ -1,6 +1,7 @@
 import { ArrowLeft, Bot, ChevronRight, Clock, Download, ListTree, Loader2, Square, Terminal, Timer, X, type LucideIcon } from '../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { focusAgent, isActive, KIND_LABEL, loadAgentFeed, STATUS_LABEL, stopAgent, useAgentFeed, useAgents, useSessionAgents, useToolAgent } from '../agents'
+import { ChatContext } from '../lib/chat-context'
 import { duration, plural, tokens, when } from '../lib/format'
 import { downloadFile } from '../lib/files'
 import { openSessionAgent, toast, toggleTool, useStore } from '../store'
@@ -102,16 +103,19 @@ export function AgentFeed({ sid, node, cwd }: { sid: string; node: AgentNode; cw
     return () => clearInterval(t)
   }, [sid, node.id, node.status, node.engine, node.source])
   const waiting = useMemo(() => new Set<string>(), [])
+  const place = useMemo(() => ({ sid, cwd }), [sid, cwd])
   if (!feed || (feed.loading && !feed.items.length)) return <div className="flex items-center gap-2 py-2 text-xs text-faint"><Loader2 size={12} className="animate-spin" /> Загружаю ленту…</div>
   if (feed.error) return <div className="py-2 text-xs text-bad">{feed.error}</div>
   if (!feed.items.length) {
     return <div className="py-2 text-xs text-faint">{isActive(node) ? 'Субагент ещё ничего не написал…' : 'Ленты нет: движок её не сохранил'}</div>
   }
   return (
-    <div className="space-y-3">
-      {feed.items.map((it) => <ItemView key={it.id} item={it} sid={sid} cwd={cwd} waiting={waiting} />)}
-      {isActive(node) && <div className="shimmer text-xs">{node.action || 'Работает'}…</div>}
-    </div>
+    <ChatContext value={place}>
+      <div className="space-y-3">
+        {feed.items.map((it) => <ItemView key={it.id} item={it} sid={sid} cwd={cwd} waiting={waiting} />)}
+        {isActive(node) && <div className="shimmer text-xs">{node.action || 'Работает'}…</div>}
+      </div>
+    </ChatContext>
   )
 }
 
@@ -135,7 +139,7 @@ function TextBlock({ text }: { text: string }) {
   return (
     <div className="group relative max-h-80 overflow-auto rounded-md border border-line/60 bg-surface/60 p-3 text-sm">
       <Markdown text={text} />
-      <CopyButton text={text} className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100" />
+      <CopyButton text={text} className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100" />
     </div>
   )
 }

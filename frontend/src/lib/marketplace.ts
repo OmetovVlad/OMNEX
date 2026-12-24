@@ -78,9 +78,11 @@ export function themeGlow(manifest: ThemeManifest, mode: ThemeMode): string[] {
   return (mode !== manifest.base ? manifest.variants?.[mode]?.glow : undefined) ?? manifest.style?.glow ?? []
 }
 
+export const packagePath = (repo: string) => repo.split('/').map(encodeURIComponent).join('/')
+
 /** Миниатюра идёт через сервер OMNEX: браузер не ходит на GitHub, сервер пропускает только картинки. */
 export function previewUrl(repo: string, path: string, ref = 'HEAD') {
-  return `/api/marketplace/preview/${repo.split('/').map(encodeURIComponent).join('/')}?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(ref)}`
+  return `/api/marketplace/preview/${packagePath(repo)}?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(ref)}`
 }
 
 /** Установленные темы и шаблоны — общие для всех устройств (lib/synced.ts). */

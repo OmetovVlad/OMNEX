@@ -134,6 +134,7 @@ class Conversation:
         self.seq = 0
         self.queue = asyncio.Queue()
         self.task = None
+        self.waiting_for_cli = None
         self.busy = False
         self.active_sid = None
         self.turn_id = ""
@@ -141,6 +142,7 @@ class Conversation:
         self.started = None
         self.stopped = False
         self.failed = False
+        self.limited = False  # ход оборвал лимит подписки: он остался в сессии агента
         # Never replay interrupted edits automatically after a server restart.
         interrupted = data.pop("running", False)
         for item in self.items:
@@ -259,6 +261,8 @@ class Conversation:
             item["engine"] = next(e for e, a in self.data["agents"].items() if a["sid"] == child_sid)
             if item["kind"] == "error" or (item["kind"] == "result" and item.get("is_error")):
                 self.failed = True
+            if item.get("limit"):
+                self.limited = True
             worker = self.mgr.workers.get(child_sid)
             item["model"] = worker.model if worker else None
             self.add(item)
@@ -293,6 +297,21 @@ class Conversation:
         self.add(item)
         if self.data["title"] == "Новый чат":
             self.data["title"] = text[:100] or "Вложения"
+        if index == 0:
+            self.data["updated"] = int(time.time() * 1000)
+        self._enqueue(child, engine, text, images, index)
+        if index == 0:
+            # Чат уже доступен в списке, даже если агент ещё не запустился.
+            self.mgr.publish_all({"type": "sessions_changed"})
+
+    def resume(self, engine, prompt, note):
+        """Продолжить прерванную работу без сообщения пользователя: в ленте остаётся только заметка."""
+        child = self.ensure_agent(engine)
+        index = len(self.items)
+        self.add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": note, "engine": engine})
+        self._enqueue(child, engine, prompt, [], index)
+
+    def _enqueue(self, child, engine, text, images, index):
         self.queue.put_nowait((child, engine, text, images, index))
         self.busy = True
         self.save()
@@ -308,7 +327,8 @@ class Conversation:
         engine = next((e for e, a in self.data["agents"].items() if a["sid"] == child_sid), None)
         if engine is None:
             return
-        self.active_sid, self.started, self.stopped, self.failed = child_sid, time.time(), False, False
+        self.active_sid, self.started = child_sid, time.time()
+        self.stopped = self.failed = self.limited = False
         self.turn_id = uuid.uuid4().hex
         self.done = asyncio.get_running_loop().create_future()
         self.busy = True
@@ -320,7 +340,7 @@ class Conversation:
     async def _follow(self, engine):
         try:
             await self.done
-            if not self.stopped and not self.failed:
+            if not self.stopped and (not self.failed or self.limited):
                 self.data["agents"][engine]["cursor"] = len(self.items)  # свой вывод агенту не пересылаем
         except asyncio.CancelledError:
             self.active_sid, self.busy, self.started = None, False, None
@@ -337,9 +357,22 @@ class Conversation:
         try:
             while not self.queue.empty():
                 child, engine, text, images, index = self.queue.get_nowait()
-                self.active_sid, self.started, self.stopped = child, time.time(), False
+                self.stopped = False
+                if ready := self.mgr.cli_paused.get(engine):
+                    # До окончания установки ход остаётся в очереди. «Стоп» отменяет только
+                    # ожидание этого чата, не затрагивая саму установку и другие чаты.
+                    self.waiting_for_cli = asyncio.create_task(ready.wait())
+                    try:
+                        await asyncio.wait([self.waiting_for_cli])
+                    finally:
+                        self.waiting_for_cli.cancel()
+                        self.waiting_for_cli = None
+                    if self.stopped:
+                        self._cancel_message(index)
+                        continue
+                self.active_sid, self.started = child, time.time()
                 self.turn_id = uuid.uuid4().hex
-                self.failed = False
+                self.failed = self.limited = False
                 agent = self.data["agents"][engine]
                 seen_users = set(agent.get("seen_users", []))
                 # Exclude queued user messages: each request is delivered exactly once, in order.
@@ -366,7 +399,9 @@ class Conversation:
                 try:
                     await self.mgr.send(child, prompt, self.data["cwd"], attached, _native=True)
                     await self.done
-                    if not self.stopped and not self.failed and not compact:
+                    if compact:
+                        self.mgr.limit_waits.hits.pop(self.sid, None)  # сжатие истории само не продолжаем
+                    elif not self.stopped and (not self.failed or self.limited):
                         # Output cursor and seen user IDs are separate: queued requests can precede outputs.
                         agent["cursor"] = len(self.items)
                         seen_users.update(i["id"] for i in history if i["kind"] == "user")
@@ -394,12 +429,17 @@ class Conversation:
             self.mgr._publish_all({"type": "status", "sid": self.sid, "running": False})
             self.mgr.publish_all({"type": "sessions_changed"})
 
+    def _cancel_message(self, index):
+        self.items[index]["cancelled"] = True
+        self.emit({"op": "patch", "id": self.items[index]["id"], "set": {"cancelled": True}})
+
     async def stop(self):
         self.stopped = True
+        if self.waiting_for_cli:
+            self.waiting_for_cli.cancel()
         while not self.queue.empty():
             _, engine, _, _, index = self.queue.get_nowait()
-            self.items[index]["cancelled"] = True
-            self.emit({"op": "patch", "id": self.items[index]["id"], "set": {"cancelled": True}})
+            self._cancel_message(index)
         if self.active_sid:
             await self.mgr.stop(self.active_sid, _native=True)
         self.emit({"op": "state", **self.state()})

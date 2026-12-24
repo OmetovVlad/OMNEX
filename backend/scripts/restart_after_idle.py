@@ -21,7 +21,7 @@ def running():
     result = api.call("GET", "/api/sessions", tok=api.token())
     if not isinstance(result, list):
         raise RuntimeError("Cannot verify active sessions")
-    return any(s.get("running") for s in result)
+    return any(s.get("running") or s.get("background") for s in result)
 
 
 def backend_process():

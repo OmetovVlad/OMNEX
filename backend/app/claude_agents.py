@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 DELEGATE = ("Agent", "Task")
 CRON = ("CronCreate", "ScheduleWakeup")
 AGENT_TASKS = ("local_agent", "remote_agent", "local_workflow", "in_process_teammate")
+LIVE = ("running", "pending", "waiting", "scheduled")  # ещё не закончилось
 STATUS = {"completed": "completed", "failed": "failed", "killed": "stopped", "stopped": "stopped",
           "paused": "waiting", "pending": "pending", "running": "running"}
 _AGENT_ID = re.compile(r"agentId:\s*([0-9a-z]{6,40})")
@@ -263,14 +264,22 @@ class ClaudeAgents:
             if node.get("kind") == "cron" and node.get("status") == "scheduled" and node.get("due") and node["due"] < now:
                 reg.upsert(self.sid, node["id"], status="completed", action="Сработало")
 
+    def pending(self) -> list[dict]:
+        """Работа, которая живёт только в процессе CLI: фоновые субагенты, команды, пробуждения.
+        Поручения (delegation) идут в своих процессах и сюда не входят."""
+        reg = self.reg
+        if reg is None:
+            return []
+        return [node for node in reg._load(self.sid).values()
+                if node.get("source") != "delegation" and node.get("status") in LIVE]
+
     def close(self) -> None:
         """Процесс CLI завершился: его фоновые задачи и пробуждения тоже."""
         reg = self.reg
         if reg is None:
             return
-        for node in list(reg._load(self.sid).values()):
-            if node.get("source") != "delegation" and node.get("status") in ("running", "pending", "waiting", "scheduled"):
-                reg.upsert(self.sid, node["id"], status="stopped", action="Сессия закрыта")
+        for node in self.pending():
+            reg.upsert(self.sid, node["id"], status="stopped", action="Сессия закрыта")
 
     async def stop(self, node: dict) -> None:
         client = self.worker.client

@@ -10,9 +10,12 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 import uuid
+from collections import deque
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,12 +27,15 @@ from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
 from .conversations import Conversations
 from .activity import Activity
-from .agents import Registry
-from .claude_agents import ClaudeAgents, Loader as ClaudeAgentsLoader
+from .agents import TERMINAL, Registry
+from .claude_agents import LIVE, ClaudeAgents, Loader as ClaudeAgentsLoader
 from .codex_agents import Loader as CodexAgentsLoader
 from . import providers
 from .providers import ApiWorker
 from .codex import CodexWorker, Store as CodexStore, SubscriptionLimits, codex_models, capabilities as codex_capabilities, CODEX_MODES
+from .cli_updates import installed_version
+from .limit_resets import LimitResets
+from .limit_waits import LimitWaits, claude_limit
 from .codex_app import codex_modes, make_codex_worker
 from .delegation import Delegation, SERVER as DELEGATION_SERVER
 from .chat_files import ChatFiles, SERVER as CHAT_SERVER, TOOL as CHAT_TOOL
@@ -38,6 +44,35 @@ log = logging.getLogger(__name__)
 
 PERMISSION_TIMEOUT = 24 * 3600
 MAX_BUFFER = 64 * 1024 * 1024
+# Простой без сообщений не закрывает CLI, пока у него идёт фоновая работа. Но если CLI молчит
+# дольше этого срока, работа, скорее всего, зависла, и процесс закрывается как обычно.
+BACKGROUND_IDLE_LIMIT = float(os.getenv("BACKGROUND_IDLE_LIMIT", str(6 * 3600)))
+# Самовосстановление после неожиданного выхода CLI: не больше RECOVER_MAX раз за RECOVER_WINDOW,
+# чтобы процесс, который падает сразу после запуска, не перезапускался по кругу.
+RECOVER_MAX, RECOVER_WINDOW = 3, 1800.0
+STDERR_LINES = 60  # хвост stderr CLI для лога при неожиданном выходе
+RESUME_WINDOW = 6 * 3600  # после перезапуска сервера продолжаем только недавнюю работу
+RECOVER_PROMPT = (
+    "[WebApp] {reason} Прерванная работа:\n"
+    "{work}\n"
+    "Проверь, что успели сделать прерванные субагенты и команды, и продолжи с того же места: "
+    "субагентов возобнови через SendMessage, команды при необходимости запусти заново. "
+    "Пользователю одной фразой скажи, что был перезапуск и работа продолжена."
+)
+CLI_EXITED = "Процесс Claude Code неожиданно завершился и был перезапущен."
+SERVER_RESTARTED = "Сервер WebApp перезапускался, и процессы Claude Code завершились вместе с ним."
+RECOVER_NOTE = "Claude Code неожиданно завершился — перезапускаю и продолжаю прерванную работу"
+RESTART_NOTE = "Сервер перезапускался — продолжаю прерванную фоновую работу"
+
+
+def interrupted_work(nodes: list[dict], turn: bool = False) -> str:
+    """Список прерванной работы для сообщения агенту: что это и как его возобновить."""
+    kinds = {"agent": "субагент", "shell": "команда", "cron": "пробуждение"}
+    lines = [f"- {kinds.get(n.get('kind'), 'задача')} «{(n.get('description') or n.get('name') or '?')[:80]}»"
+             + (f" (agentId {n['agent_id']})" if n.get("agent_id") else "") for n in nodes]
+    if turn:
+        lines.insert(0, "- текущий ход основного агента")
+    return "\n".join(lines)
 EFFORTS = ("default", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
@@ -223,6 +258,10 @@ class Worker:
         self._stream_open: list[dict] = []
         self.subagents = ClaudeAgents(self)  # субагенты, фоновые задачи, пробуждения
         self.interrupted = False
+        self.last_output = time.monotonic()  # когда CLI последний раз что-то прислал
+        self.stderr: deque[str] = deque(maxlen=STDERR_LINES)
+        self.exit: dict | None = None  # CLI завершился сам, без нашей команды: что он оставил
+        self.recoveries: list[float] = []
         self.task = asyncio.create_task(self._main(), name=f"worker:{sid}")
 
     # --- события ---
@@ -267,8 +306,19 @@ class Worker:
     # --- основной цикл ---
     async def _main(self) -> None:
         try:
-            while await self._connection():
-                pass
+            while True:
+                try:
+                    if await self._connection():
+                        continue
+                    error = None
+                except Exception as e:
+                    if self.exit is None:
+                        raise
+                    error = e  # CLI вышел с ненулевым кодом
+                if not self._recover(error):
+                    if error is not None:
+                        raise error
+                    break
         except Exception as e:
             log.exception("Сессия %s упала", self.sid)
             self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"{type(e).__name__}: {e}"})
@@ -281,7 +331,39 @@ class Worker:
                 self._set_busy(False)
             self.mgr.worker_done(self)
 
+    def _recover(self, error: Exception | None) -> bool:
+        """CLI завершился сам. Если вместе с ним оборвалась работа — ход или фоновые субагенты, —
+        перезапустить его и попросить агента продолжить; иначе просто закрыть сессию."""
+        exit_info, self.exit = self.exit, None
+        if exit_info is None:
+            return False
+        log.warning("Сессия %s: CLI завершился сам (код %s, ход %s, фоновых задач %d)%s%s",
+                    self.sid, exit_info["code"], "шёл" if exit_info["busy"] else "не шёл",
+                    len(exit_info["work"]), f", ошибка: {error}" if error else "",
+                    "\n  stderr: " + "\n  stderr: ".join(exit_info["stderr"]) if exit_info["stderr"] else "")
+        work = exit_info["work"]
+        if not work and not exit_info["busy"]:
+            return False  # ничего не прервалось: следующее сообщение запустит CLI заново
+        now = time.time()
+        self.recoveries = [t for t in self.recoveries if now - t < RECOVER_WINDOW]
+        if len(self.recoveries) >= RECOVER_MAX:
+            log.warning("Сессия %s: CLI завершается %d-й раз за %d мин — больше не перезапускаю",
+                        self.sid, len(self.recoveries) + 1, RECOVER_WINDOW // 60)
+            self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}",
+                       "text": "Claude Code несколько раз подряд неожиданно завершился. Фоновая работа "
+                               "прервана — напишите «продолжи», чтобы агент возобновил её."})
+            return False
+        self.recoveries.append(now)
+        self.subagents.close()  # старые узлы умерли вместе с процессом
+        self._add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": RECOVER_NOTE})
+        if self.pending_job is None:  # отложенное до переподключения сообщение пользователя важнее
+            self.pending_job = (RECOVER_PROMPT.format(reason=CLI_EXITED, work=interrupted_work(work, exit_info["busy"])), [])
+        self.closing = False
+        return True
+
     async def _connection(self) -> bool:
+        self.exit = None
+        self.stderr.clear()
         cfg, prefs = self.mgr.cfg, self.mgr.prefs.get(self.sid)
         self.account = self.mgr.account_for(self.sid, "claude")
         await asyncio.to_thread(self.mgr.accounts.prepare, self.account)
@@ -314,7 +396,7 @@ class Worker:
             # кириллица превращалась в «������». Принудительно UTF-8 для всех команд сессии.
             env={**self.account.sdk_env(), **override.get("env", {})},
             **({"settings": override["settings"]} if override.get("settings") else {}),
-            stderr=lambda _: None,
+            stderr=self.stderr.append,  # хвост — в лог, если CLI завершится сам
             # по умолчанию SDK принимает сообщения CLI до 1 МБ — картинка в высоком разрешении
             # (скриншот с телефона) в base64 больше, и сессия падала с CLIJSONDecodeError
             max_buffer_size=MAX_BUFFER,
@@ -345,7 +427,7 @@ class Worker:
                         self.closing = True
                         return False
                     if job is None:  # смена уровня размышления: переподключиться с новыми настройками
-                        return True
+                        return not self.closing
                     if stops != self.stops:  # «Стоп», пока сообщение ждало конца хода CLI
                         self._emit({"op": "state", **self.state()})
                         continue
@@ -363,6 +445,14 @@ class Worker:
                         self.closing = True
                         return False
             finally:
+                if reader.done() and not reader.cancelled():
+                    # Поток CLI кончился раньше, чем мы закрыли соединение: процесс завершился сам.
+                    # Запоминаем, что оборвалось, до того как конец хода пометит синхронных субагентов.
+                    process = getattr(getattr(client, "_transport", None), "_process", None)
+                    self.exit = {"code": getattr(process, "returncode", None), "busy": self.busy,
+                                 "work": [n for n in self.subagents.pending()
+                                          if n.get("background") or n.get("kind") == "cron"],
+                                 "stderr": list(self.stderr)}
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
                 if self.busy:
@@ -377,6 +467,7 @@ class Worker:
             self.idle.set()  # будит ожидающих: процесс завершился
 
     def _on_message(self, msg: Any) -> None:
+        self.last_output = time.monotonic()
         if not self.busy and self._starts_turn(msg):
             self._set_busy(True)  # ход начал сам CLI: например, по уведомлению о фоновой задаче
         self._handle(msg)
@@ -406,8 +497,15 @@ class Worker:
             if reader in done:
                 reader.result()  # ошибка процесса CLI уходит в _main
                 return False
-            if not self.busy:  # во время самостоятельного хода CLI соединение не закрываем
+            # Во время самостоятельного хода CLI и пока работают фоновые субагенты, команды
+            # и пробуждения соединение не закрываем: они живут внутри процесса CLI и умерли бы с ним.
+            if not self.busy and not self._background_alive():
                 return False
+
+    def _background_alive(self) -> bool:
+        if time.monotonic() - self.last_output > BACKGROUND_IDLE_LIMIT:
+            return False  # CLI давно молчит: фоновая работа, скорее всего, зависла
+        return bool(self.subagents.pending())
 
     async def _wait_idle(self, reader: asyncio.Task) -> bool:
         """Ждёт конца текущего хода. False — процесс CLI завершился раньше."""
@@ -442,7 +540,10 @@ class Worker:
                     else:
                         self._add({"kind": "tool", "id": b.id, "name": b.name, "input": b.input, "result": None})
             if msg.error:
-                self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Ошибка API: {msg.error}"})
+                text = " ".join(b.text for b in msg.content if isinstance(b, sdk.TextBlock))
+                limit = claude_limit(msg.error, text, self.mgr.limits_by.get(self.account.id), self.account.id)
+                self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": f"Ошибка API: {msg.error}",
+                           **({"limit": limit} if limit else {})})
         elif isinstance(msg, sdk.UserMessage):
             if msg.parent_tool_use_id:
                 self.subagents.sub_user(msg)
@@ -527,6 +628,11 @@ class Worker:
         if self.busy:
             self._emit({"op": "state", **self.state()})
 
+    def resume(self, prompt: str, note: str) -> None:
+        """Служебный ход: в чате видна только заметка, агент получает поручение продолжить работу."""
+        self._add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": note})
+        self.queue.put_nowait((prompt, []))
+
     async def stop(self) -> None:
         if getattr(self.mgr, "browser", None):
             self.mgr.browser.finish(self.sid)
@@ -606,7 +712,9 @@ class Manager:
         self.api_protocols: dict[tuple[str, str], str] = {}  # (провайдер, модель) → протокол, который сработал
         self.api_no_tools: set[tuple[str, str]] = set()  # модели, отказавшиеся от инструментов
         self.codex_limits = SubscriptionLimits()
+        self.claude_resets = LimitResets(lambda: installed_version("claude", getattr(cfg, "cli_path", None)))
         self.workers: dict[str, Worker] = {}
+        self.cli_paused: dict[str, asyncio.Event] = {}
         self.hooks: Any = None  # планировщик заданий
         # Сессии шагов сценариев: свои настройки Claude Code (запреты) и окружение (Git без push).
         self.session_overrides: dict[str, dict] = {}
@@ -624,6 +732,7 @@ class Manager:
         self.agents.loaders = {"claude": ClaudeAgentsLoader(), "codex": CodexAgentsLoader(self.codex)}
         self.delegation = Delegation(self)
         self.chat_files = ChatFiles(cfg)
+        self.limit_waits = LimitWaits(self)
 
     async def start_accounts(self) -> None:
         await asyncio.to_thread(self.accounts.repair)
@@ -729,6 +838,7 @@ class Manager:
         self._publish(sid, msg)
 
     def _publish(self, sid: str, msg: dict) -> None:
+        self.limit_waits.observe(sid, msg)
         for conn in self.subs.get(sid, ()):
             conn.queue.put_nowait(msg)
 
@@ -811,6 +921,38 @@ class Manager:
         return convert(sdk.get_session_messages(sid)), info
 
     # --- управление сессиями ---
+    @asynccontextmanager
+    async def pause_cli(self, engine: str):
+        """Закрыть простаивающие процессы перед заменой CLI. Новые ходы дождутся установки."""
+        workers = [w for w in self.workers.values() if w.account and w.account.engine == engine]
+        if (self.running() or any(w.busy or not w.queue.empty() or getattr(w, "pending_job", None)
+                                  or self.agents.active(w.sid) for w in workers)
+                or any(job.active and job.account.engine == engine for job in self.accounts.jobs.values())
+                or any(run.account.engine == engine for run in self.delegation.jobs.values())):
+            raise ValueError("Дождитесь окончания работы агентов и входа в аккаунт.")
+        ready = self.cli_paused[engine] = asyncio.Event()
+        try:
+            for worker in workers:
+                if not worker.closing:
+                    worker.closing = True
+                    worker.queue.put_nowait(None)
+            if workers:
+                _, pending = await asyncio.wait([w.task for w in workers], timeout=30)
+                if pending:
+                    raise ValueError("CLI ещё занят. Повторите обновление позже.")
+            yield
+        finally:
+            del self.cli_paused[engine]
+            ready.set()
+
+    async def _ready_worker(self, sid: str):
+        worker = self.workers.get(sid)
+        if worker is not None and worker.closing:
+            await worker.task
+        if self.cli_paused and (ready := self.cli_paused.get(self.engine_of(sid))):
+            await ready.wait()
+        return self.workers.get(sid)
+
     async def send(self, sid: str, text: str, cwd: str | None, images: list[dict] | None = None,
                    files: list[dict] | None = None, *, engine: str | None = None, _native: bool = False,
                    skill_mentions: list[str] | None = None) -> None:
@@ -818,6 +960,7 @@ class Manager:
         if chat:
             if not self.cfg.path_allowed(chat.data["cwd"]):
                 raise ValueError("Папка проекта не разрешена")
+            self._continued(sid, text)
             chat.send(text, images or [], files or [], engine or chat.engine, skill_mentions=skill_mentions)
             return
         if self.codex.exists(sid) and text.strip() == '/compact' and not images and not files:
@@ -827,10 +970,40 @@ class Manager:
             nl = chr(10)
             lines = nl.join(f"- {f['name']} — {f['path']} ({_size(f['size'])})" for f in files)
             text = (text + nl + nl if text else "") + "📎 Вложения (файлы на ПК):" + nl + lines
-        worker = self.workers.get(sid)
-        if worker is not None and worker.closing:
-            await worker.task
-            worker = None
+        worker = await self._worker(sid, cwd)
+        if not _native:
+            self._continued(sid, text)
+        if skill_mentions and isinstance(worker, CodexWorker):
+            worker.send(text, images or [], skill_mentions=skill_mentions)
+        else:
+            worker.send(text, images or [])
+
+    def _continued(self, sid: str, text: str) -> None:
+        """Пользователь написал в чат сам, с любого профиля: продолжать задачу после лимита уже не нужно.
+        Сжатие истории работу не продолжает."""
+        if text.strip() != "/compact":
+            self.limit_waits.cancel(sid)
+
+    async def resume(self, sid: str, engine: str, prompt: str, note: str) -> None:
+        """Агент продолжает прерванную работу: в чате видна заметка, а не сообщение пользователя."""
+        chat = self.conversations.get(sid)
+        if chat:
+            if not self.cfg.path_allowed(chat.data["cwd"]):
+                raise ValueError("Папка проекта не разрешена")
+            chat.resume(engine, prompt, note)
+            return
+        worker = await self._worker(sid, None)
+        if worker.busy or not worker.queue.empty():
+            return  # пока поднималась сессия, пользователь написал сам
+        worker.resume(prompt, note)
+
+    def add_note(self, sid: str, text: str) -> None:
+        if chat := self.conversations.chats.get(sid):
+            chat.add({"kind": "note", "id": uuid.uuid4().hex, "text": text})
+            chat.save()
+
+    async def _worker(self, sid: str, cwd: str | None):
+        worker = await self._ready_worker(sid)
         if worker is None and self.api.exists(sid):
             data = self.api.get(sid)
             if not data:
@@ -848,34 +1021,73 @@ class Manager:
             self.workers[sid] = worker
             snap = worker.snapshot()
             self.publish(sid, snap)
-            self.publish_all({"type": "sessions_changed"})
-        if worker is None:
-            info = await asyncio.to_thread(sessinfo.get_session_info, sid)
-            if info is not None:
-                cwd = info.cwd
-            if not cwd or not self.cfg.path_allowed(cwd):
-                raise ValueError("Папка проекта не разрешена")
-            base, ctx = ([], None) if info is None else (lambda r: (r[0], r[2]))(await asyncio.to_thread(self._load_full, sid))
-            if sid not in self.conversations.owners and sid not in self.accounts.sessions:
-                self.bind_default(sid, "claude", self.accounts.owner(sid, "claude") if info else None)
-            worker = Worker(self, sid, cwd, new=info is None, base=base)
-            worker.context = ctx
-            self.workers[sid] = worker
-            # подписчики сессии получают свежий снимок, чтобы дальше идти по seq воркера
-            snap = worker.snapshot()
-            self.publish(sid, snap)
-            if info is None:
+            if sid not in self.conversations.owners:
                 self.publish_all({"type": "sessions_changed"})
-        if skill_mentions and isinstance(worker, CodexWorker):
-            worker.send(text, images or [], skill_mentions=skill_mentions)
-        else:
-            worker.send(text, images or [])
+        return worker or await self._claude_worker(sid, cwd)
+
+    async def _claude_worker(self, sid: str, cwd: str | None) -> Worker:
+        info = await asyncio.to_thread(sessinfo.get_session_info, sid)
+        if info is not None:
+            cwd = info.cwd
+        if not cwd or not self.cfg.path_allowed(cwd):
+            raise ValueError("Папка проекта не разрешена")
+        base, ctx = ([], None) if info is None else (lambda r: (r[0], r[2]))(await asyncio.to_thread(self._load_full, sid))
+        # Пока читали историю, могла начаться установка или подключиться другая вкладка.
+        if existing := await self._ready_worker(sid):
+            return existing
+        if sid not in self.conversations.owners and sid not in self.accounts.sessions:
+            self.bind_default(sid, "claude", self.accounts.owner(sid, "claude") if info else None)
+        worker = Worker(self, sid, cwd, new=info is None, base=base)
+        worker.context = ctx
+        self.workers[sid] = worker
+        # подписчики сессии получают свежий снимок, чтобы дальше идти по seq воркера
+        snap = worker.snapshot()
+        self.publish(sid, snap)
+        if info is None and sid not in self.conversations.owners:
+            self.publish_all({"type": "sessions_changed"})
+        return worker
+
+    async def resume_interrupted(self) -> list[str]:
+        """После перезапуска сервера: фоновые субагенты, команды и пробуждения Claude погибли
+        вместе со старыми процессами CLI. Сессии с такой недавней работой запускаются снова,
+        и агент получает поручение продолжить её."""
+        def scan() -> dict[str, list[dict]]:
+            found = {}
+            for path in self.agents.root.glob("*.json"):
+                if time.time() - path.stat().st_mtime > RESUME_WINDOW or path.stem in self.workers:
+                    continue
+                nodes = [n for n in self.agents._read_nodes(path.stem)
+                         if n.get("engine", "claude") == "claude" and n.get("source") != "delegation"
+                         and n.get("status") in LIVE and (n.get("background") or n.get("kind") == "cron")]
+                if nodes:
+                    found[path.stem] = nodes
+            return found
+
+        resumed = []
+        for sid, nodes in (await asyncio.to_thread(scan)).items():
+            try:
+                if self.engine_of(sid) != "claude":
+                    continue
+                self.agents._load(sid)  # активные узлы становятся «Прерван перезапуском»
+                for node in nodes:
+                    if self.agents.get(sid, node["id"]).get("status") not in TERMINAL:
+                        self.agents.upsert(sid, node["id"], status="stopped", action="Прерван перезапуском")
+                worker = await self._claude_worker(sid, None)
+                worker.resume(RECOVER_PROMPT.format(reason=SERVER_RESTARTED, work=interrupted_work(nodes)),
+                              RESTART_NOTE)
+                resumed.append(sid)
+                log.info("Сессия %s: после перезапуска сервера продолжаю прерванную работу (%d)", sid, len(nodes))
+            except Exception:
+                log.exception("Сессия %s: не удалось продолжить прерванную работу", sid)
+        return resumed
 
     async def stop(self, sid: str, *, _native: bool = False) -> bool:
         if sid in self.workers:
             self.delegation.interrupt(sid)
         if getattr(self, "browser", None):
             self.browser.finish(sid)
+        if not _native:
+            self.limit_waits.cancel(sid)
         chat = self.conversations.get(sid) if not _native else None
         if chat:
             await chat.stop()
@@ -900,10 +1112,7 @@ class Manager:
         data = self.codex.get(sid)
         if not data or not self.cfg.path_allowed(data.get("cwd")):
             raise ValueError("Чат Codex не найден или папка проекта не разрешена")
-        worker = self.workers.get(sid)
-        if worker is not None and worker.closing:
-            await worker.task
-            worker = None
+        worker = await self._ready_worker(sid)
         if worker is None:
             if not data.get("thread"):
                 raise ValueError("Сначала отправьте сообщение в этот чат")
@@ -1016,13 +1225,30 @@ class Manager:
         if not windows:
             return
         prev = (self.limits_by.get(pid) or {}).get("windows", {})
-        self.limits_by[pid] = {"windows": {**prev, **windows}, "updated": time.time(),
-                               "overage": raw.get("overageStatus"), "status": raw.get("status")}
+        self._save_limits(pid, {"windows": {**prev, **windows}, "updated": time.time(),
+                                "overage": raw.get("overageStatus"), "status": raw.get("status")})
+
+    def limits_cleared(self, pid: str, cleared: list[str], weekly_resets_at: float | None) -> None:
+        """После сброса лимитов: обнуляет шкалы сразу, не дожидаясь следующего ответа CLI."""
+        limits = self.limits_by.get(pid)
+        if not limits:
+            return
+        windows = dict(limits.get("windows") or {})
+        for key in cleared:
+            if key in windows:
+                # Неделя продолжается по прежнему расписанию, 5-часовое окно начнётся со следующего запроса.
+                resets_at = (weekly_resets_at or windows[key].get("resetsAt")) if key != "five_hour" else None
+                windows[key] = {"utilization": 0, "resetsAt": resets_at, "status": "allowed"}
+        self._save_limits(pid, {**limits, "windows": windows, "updated": time.time(), "status": "allowed"})
+
+    def _save_limits(self, pid: str, limits: dict) -> None:
+        self.limits_by[pid] = limits
         try:
             save_json(self.limits_path, self.limits_by)
         except OSError:
             pass
         self.publish_all({"type": "limits", "engine": "claude", "id": pid, "limits": self.limits_by[pid]})
+        self.limit_waits.limits_changed(pid)
 
     def reload_all(self) -> None:
         """Скиллы и настройки читаются при подключении: просим работающие сессии переподключиться
@@ -1048,7 +1274,15 @@ class Manager:
         return ({sid for sid, w in self.workers.items() if w.busy and sid not in self.conversations.owners}
                 | {c.sid for c in self.conversations.chats.values() if c.busy})
 
+    def background(self) -> set[str]:
+        """Сессии (и их общие чаты), у которых в процессе CLI работают фоновые субагенты, команды
+        или ждут пробуждения. Ход уже кончился, но перезапуск сервера оборвал бы эту работу."""
+        sids = {sid for sid, w in self.workers.items()
+                if not w.closing and (agents := getattr(w, "subagents", None)) and agents.pending()}
+        return sids | {chat.sid for sid in sids if (chat := self.conversations.owners.get(sid))}
+
     async def shutdown(self) -> None:
+        await self.limit_waits.shutdown()
         await self.delegation.close()
         await self.accounts.shutdown()
         tasks = [c.task for c in self.conversations.chats.values() if c.task and not c.task.done()]

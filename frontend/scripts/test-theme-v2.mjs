@@ -142,7 +142,7 @@ try {
   await page.getByRole('button', { name: 'Маркетплейс', exact: true }).click()
   await button('Установлено · 1').click()
   await button('Подробнее: Терминал').click()
-  await button('Вернуть системную тему').click()
+  await button('Вернуть тему OMNEX').click()
   await button('Закрыть').click()
   assert.equal(await shell.getAttribute('data-layout'), null)
   assert.equal(await rootVar('--radius-md'), '')

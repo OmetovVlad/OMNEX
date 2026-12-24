@@ -71,6 +71,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             (cfg.data_dir / "models.json").write_text(json.dumps(catalog))
             m = Manager.__new__(Manager)
             m.cfg, m.prefs, m.codex = cfg, Prefs(cfg), CodexStore(cfg.data_dir)
+            m.api = SimpleNamespace(exists=lambda sid: False)
             m.workers = {}
             m.publish = lambda *args: None
             await m.set_prefs("test", "opus", None, "max")

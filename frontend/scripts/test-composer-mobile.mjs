@@ -1,0 +1,191 @@
+// Панель под полем ввода на телефоне. Запуск: npm run dev (порт 5173), затем node scripts/test-composer-mobile.mjs
+// Все запросы к API подменены внутри теста, настоящий сервер и модели не нужны.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+
+const base = process.env.TEST_ORIGIN || 'http://127.0.0.1:5173'
+const accounts = [
+  { id: 'c1', engine: 'claude', name: 'Очень длинное название рабочего аккаунта', email: 'first@example.com', kind: 'system', status: 'ok', isDefault: true },
+  { id: 'c2', engine: 'claude', name: 'Второй', email: 'second@example.com', kind: 'managed', status: 'ok', isDefault: false },
+  { id: 'x1', engine: 'codex', name: 'Codex', email: 'codex@example.com', kind: 'system', status: 'ok', isDefault: true },
+  { id: 'p1', engine: 'api', name: 'OpenRouter с длинным именем', email: null, kind: 'managed', status: 'ok', isDefault: true,
+    base_url: 'https://openrouter.ai/api', models: [{ value: 'vendor/very-long-model-name-2026', displayName: 'Very Long Model Name 2026 Thinking' }] },
+]
+const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+const meta = {
+  models: [{ value: 'opus', displayName: 'Opus 5.6 с очень длинным названием', supportedEffortLevels: levels }],
+  codex_models: [{ value: 'default', displayName: 'По умолчанию', description: 'GPT-6.1 Sol · Codex', supportedEffortLevels: levels }],
+  codex_modes: ['default', 'plan', 'acceptEdits', 'bypassPermissions'], efforts: levels,
+  modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'], default_model: null, default_mode: 'default', roots: [], supports_delegation: true,
+}
+const limits = { windows: { five_hour: { utilization: .79, resetsAt: null }, seven_day: { utilization: .34, resetsAt: null } }, updated: Date.now() / 1000 }
+const resets = { available: 2, cooldownUntil: null, updated: Date.now() / 1000, grants: [{
+  id: 'full', type: 'full', clears: ['five_hour'], label: 'Full reset', left: 2, total: 2, startsAt: null,
+  endsAt: Date.now() / 1000 + 86400, usableNow: true, requiresLimit: false, unavailable: null,
+}] }
+
+const view = (change = {}) => ({
+  sid: 'composer-test', cwd: 'D:/Projects/claude-web', folder: 'D:/Projects/claude-web', engine: 'claude', seq: 0, loaded: true,
+  items: [{ id: 'u', kind: 'user', text: 'Проверка панели', images: 0 }],
+  prefs: { model: 'opus', mode: 'bypassPermissions', effort: 'high' },
+  state: { running: false, queued: 0, model: null, started: null },
+  accounts: { claude: 'c1', codex: 'x1', api: 'p1' },
+  ...change,
+})
+
+/** Всё, что проверяется по геометрии .composer. */
+function measure(page) {
+  return page.evaluate(() => {
+    const composer = document.querySelector('.composer')
+    const box = composer.getBoundingClientRect()
+    const buttons = [...composer.querySelectorAll('button')].map((el) => {
+      const r = el.getBoundingClientRect()
+      // Область касания проверяется настоящим попаданием: она включает псевдоэлемент чипа.
+      const x = r.left + r.width / 2
+      const y = r.top + r.height / 2
+      const touch = [-21.5, 0, 21.5].every((dy) => el.contains(document.elementFromPoint(x, y + dy)))
+      return {
+        name: el.getAttribute('aria-label') || el.title || el.textContent.trim(),
+        left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height,
+        disabled: el.disabled, touch, inside: r.left >= box.left - .5 && r.right <= box.right + .5,
+      }
+    })
+    const rows = [...composer.querySelectorAll('div')].filter((el) => getComputedStyle(el).display === 'flex' && el.querySelector('button'))
+    return { buttons, overflow: rows.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className) }
+  })
+}
+
+const browser = await chromium.launch({ channel: 'msedge' })
+try {
+  for (const width of [360, 390, 1280]) {
+    const mobile = width < 768
+    const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: mobile, hasTouch: mobile })
+    const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
+    const errors = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await page.route('**/api/**', async (route) => {
+      const { pathname } = new URL(route.request().url())
+      if (pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
+      if (pathname === '/api/limits/claude/resets') return route.fulfill({ json: { resets } })
+      if (pathname === '/api/limits/codex') return route.fulfill({ json: { limits } })
+      if (pathname === '/api/delegation/team') return route.fulfill({ json: { workers: [{}, {}] } })
+      return route.fulfill({ status: 404, json: { detail: 'Not found' } })
+    })
+    await page.goto(base)
+    await page.getByRole('button', { name: 'Войти', exact: true }).waitFor()
+    const show = (next) => page.evaluate(async ({ next, accounts, meta, limits }) => {
+      const { useStore } = await import('/src/store.ts')
+      const { useAddons } = await import('/src/lib/addons.ts')
+      useAddons.setState({ loaded: true, list: [{ repo: 'Sample/Linear', manifest: { name: 'Linear', actions: [{ label: 'Отчёт', text: 'Отчёт' }] }, settings: {} }] })
+      useStore.setState({ auth: 'in', conn: 'online', meta, accounts, defaultAccount: { claude: 'c1', codex: 'x1' },
+        current: next.sid, views: { [next.sid]: next }, limits: { c1: limits } })
+    }, { next, accounts, meta, limits })
+
+    const composer = page.locator('.composer')
+    const mode = composer.locator('button[title*="Shift+Tab"]')
+    const agent = composer.getByRole('button', { name: 'Агент для следующего сообщения' })
+    const model = composer.locator('button:has(> [title^="Размышление"])')
+    const send = composer.getByRole('button', { name: /^(Отправить|Поставить в очередь)/ })
+    await show(view())
+    await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
+    await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
+
+    if (!mobile) {
+      // На ПК чипы под полем ввода, в нижней строке (она может переноситься), без отдельной строки сверху.
+      const textBox = await page.locator('textarea').boundingBox()
+      for (const chip of [mode, agent, model]) {
+        assert.ok((await chip.boundingBox()).y >= textBox.y + textBox.height, 'на ПК чип не под полем ввода')
+        assert.equal(await chip.locator('svg.lucide-chevron-down').count(), 1)
+      }
+      // Переход через границу переносит чипы, но не пересоздаёт поле ввода.
+      await page.locator('textarea').evaluate((el) => { el.dataset.mark = 'same' })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForFunction(() => {
+        const text = document.querySelector('.composer textarea')
+        const chip = document.querySelector('.composer button[title*="Shift+Tab"]')
+        return text.dataset.mark === 'same' && chip.getBoundingClientRect().bottom <= text.getBoundingClientRect().top
+      })
+      assert.equal(await mode.count(), 1)
+      assert.equal(await agent.count(), 1)
+      assert.equal(await model.count(), 1)
+      assert.deepEqual(errors, [])
+      await context.close()
+      continue
+    }
+
+    const states = {
+      'чат': view(),
+      'новый чат': view({ items: [], folder: 'D:/Projects/очень-длинное-название-папки-проекта-для-проверки' }),
+      'Codex': view({ engine: 'codex', prefs: { model: null, mode: 'bypassPermissions', effort: 'max' } }),
+      'API': view({ engine: 'api', prefs: { model: null, mode: 'bypassPermissions', effort: null } }),
+      'очередь': view({ state: { running: true, queued: 3, model: null, started: null } }),
+    }
+    for (const [label, state] of Object.entries(states)) {
+      await show(state)
+      await composer.locator(`textarea[placeholder*="${label === 'API' ? 'OpenRouter' : label === 'Codex' ? 'Codex' : 'Claude'}"]`).waitFor()
+      const where = `${width}px, ${label}`
+      const { buttons, overflow } = await measure(page)
+      assert.deepEqual(overflow, [], `${where}: горизонтальное переполнение`)
+      for (const b of buttons) {
+        assert.ok(b.inside, `${where}: «${b.name}» вылезает за панель`)
+        // Выключенная кнопка отправки попаданий не принимает — у неё проверяется только размер.
+        assert.ok(b.disabled ? b.height >= 44 : b.touch, `${where}: «${b.name}» — касание меньше 44px`)
+        assert.ok(b.width >= 36, `${where}: «${b.name}» уже 36px`)
+      }
+      for (const [i, a] of buttons.entries()) {
+        for (const b of buttons.slice(i + 1)) {
+          const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5
+          assert.ok(!overlap, `${where}: «${a.name}» и «${b.name}» пересекаются`)
+        }
+      }
+      const textTop = (await page.locator('textarea').boundingBox()).y
+      for (const chip of [mode, agent, model]) {
+        const r = await chip.boundingBox()
+        assert.equal(r.height, 36)
+        assert.ok(r.y + r.height <= textTop, `${where}: чип не над полем`)
+      }
+      // Режим подписан целиком, столбики размышления не обрезаны.
+      assert.ok((await mode.innerText()).trim().length > 0, `${where}: у режима нет подписи`)
+      assert.ok((await agent.boundingBox()).width >= 72 && (await model.boundingBox()).width >= 72)
+      const bars = await model.locator('svg').last().boundingBox()
+      const chipBox = await model.boundingBox()
+      assert.ok(bars.width >= 13 && bars.x + bars.width <= chipBox.x + chipBox.width, `${where}: столбики обрезаны`)
+      if (label !== 'очередь') {
+        const s = await send.boundingBox()
+        assert.deepEqual([s.width, s.height], [44, 44])
+      }
+      if (label === 'API') {
+        assert.equal(await composer.getByTitle('Скиллы, агенты, MCP, контекст').count(), 0)
+        assert.equal(await composer.getByRole('button', { name: 'Исполнители проекта' }).count(), 0)
+        assert.equal(await composer.locator('button[title^="Лимиты"]').count(), 0)
+      }
+      if (label === 'новый чат') {
+        const folder = await composer.getByRole('button', { name: 'Папка сессии' }).boundingBox()
+        assert.equal(folder.height, 36)
+        assert.ok(folder.y + folder.height <= (await mode.boundingBox()).y, 'папка не над чипами')
+      }
+      if (label === 'очередь') {
+        const stop = composer.getByRole('button', { name: 'Остановить, в очереди: 3' })
+        assert.equal((await stop.innerText()).trim(), '3')
+        assert.equal(await composer.getByText('в очереди: 3').count(), 0)
+        await page.locator('textarea').fill('Ещё задача')
+        await composer.getByRole('button', { name: 'Поставить в очередь, в очереди: 3' }).waitFor()
+        await page.locator('textarea').fill('')
+      }
+    }
+
+    await show(view())
+    for (const [chip, expected] of [[mode, 'Разрешения'], [agent, 'Агент и аккаунт'], [model, 'Уровень размышления']]) {
+      await chip.tap()
+      await page.locator('.sheet-body').getByText(expected, { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.locator('.sheet-body').waitFor({ state: 'detached' })
+    }
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+} finally {
+  await browser.close()
+}
+console.log('composer mobile: ok')

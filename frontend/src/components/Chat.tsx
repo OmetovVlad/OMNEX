@@ -1,8 +1,10 @@
 import { AlarmClock, ChevronDown, Clock, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChatContext } from '../lib/chat-context'
 import { groupChatItems } from '../lib/chat-items'
-import { cliEngine, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
-import { foldPath, when } from '../lib/format'
+import { selectedText } from '../lib/selection'
+import { cliEngine, ENGINE_NAME, folderLabel, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { when } from '../lib/format'
 import { deleteSession, newSession, openJobs, renameSession, select, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
 import type { Item, Job, SessionView } from '../types'
 import { Dropdown, MenuItem } from './Dropdown'
@@ -10,7 +12,9 @@ import { Composer } from './Composer'
 import { ProjectAvatar } from './ProjectAvatar'
 import { ContextWarning } from './ContextWarning'
 import { ItemView } from './Items'
+import { LimitWaitBar } from './LimitWait'
 import { ScheduledChecks } from './ScheduledChecks'
+import { SelectionBar } from './SelectionBar'
 import { Todos } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { AgentsStrip } from './Subagents'
@@ -35,11 +39,6 @@ function innerScrollsUp(root: HTMLElement, target: EventTarget | null) {
 }
 
 const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
-
-function draftFolderKey(path: string, view?: SessionView) {
-  const folder = view ? sessionFolder(view) : path
-  return (folder ? foldPath(folder) : '') || 'no-folder'
-}
 
 function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
   const [now, setNow] = useState(Date.now())
@@ -176,40 +175,28 @@ function Header({ view }: { view: SessionView }) {
 
 /** Мобильные вкладки: все чаты текущего проекта + «＋» для нового чата в нём. */
 function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
-  const sessions = useChatSessions()
+  const sessions = useChatSessions(view.sid)
   const hiddenProjects = useStore((s) => s.hiddenProjects)
-  const drafts = useStore((s) => s.drafts)
-  const views = useStore((s) => s.views)
   const running = useStore((s) => s.running)
   const unread = useStore((s) => s.unread)
   const chatFilter = useStore((s) => s.chatFilter)
   const engine = cliEngine(view.engine)
   const account = useStore((s) => s.defaultAccount[engine])
   const bar = useRef<HTMLDivElement>(null)
-  const key = (cwd ? foldPath(cwd) : '') || 'no-folder'
+  const key = projectKey(cwd)
   const tabs = useMemo(() => {
-    const draftTabs = Object.entries(drafts)
-      .filter(([id, c]) => draftFolderKey(c, views[id]) === key && (chatFilter === 'all' || id === view.sid ||
-        ((views[id]?.engine || 'claude') === engine && (views[id]?.accounts?.[engine] ?? null) === account)) && !sessions.some((x) => x.id === id))
-      .map(([id]) => ({ id, title: 'Новый чат', engine: views[id]?.engine }))
     const removed = removedChecker(hiddenProjects) // чаты проекта, убранного из списка, — кроме открытого
-    const list = visibleSessions(sessions, chatFilter, engine, account, view.sid)
+    return visibleSessions(sessions, chatFilter, engine, account, view.sid)
       .filter((x) => projectKey(sessionFolder(x)) === key && (x.id === view.sid || !removed(x)))
-      .map((x) => ({ id: x.id, title: x.title, engine: x.engine }))
-    return [...draftTabs, ...list]
-  }, [sessions, hiddenProjects, drafts, key, engine, view.sid, views, chatFilter, account])
+  }, [sessions, hiddenProjects, key, engine, view.sid, chatFilter, account])
 
-  // активная вкладка — в зоне видимости
+  // При вводе текста или отправке вкладка может переместиться без изменения их количества.
+  const activeIndex = tabs.findIndex((tab) => tab.id === view.sid)
   useEffect(() => {
     bar.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-  }, [view.sid, tabs.length])
+  }, [view.sid, tabs.length, activeIndex])
 
-  const create = () => {
-    // уже есть пустой черновик в этом проекте — открываем его, а не плодим новые
-    const draft = Object.entries(drafts).find(([id, c]) => draftFolderKey(c, views[id]) === key && (views[id]?.engine || 'claude') === (view.engine || 'claude') && !sessions.some((x) => x.id === id))
-    if (draft) select(draft[0])
-    else newSession(cwd, view.engine).catch((e) => toast(e.message))
-  }
+  const create = () => newSession(cwd, view.engine).catch((e) => toast(e.message))
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
       <button onClick={create} title={cwd ? 'Новый чат в этом проекте' : 'Новый чат без папки'} className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
@@ -225,8 +212,9 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
               onClick={() => select(t.id)}
               className={`tab-pill max-w-[11rem] ${active ? 'is-active' : ''}`}
             >
+              {t.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
               <span className={`truncate ${unread.has(t.id) ? 'font-semibold text-fg' : ''}`}>{t.title}</span>
-              <span className="tab-count shrink-0">{t.engine === 'codex' ? 'Codex' : 'Claude'}</span>
+              <span className="tab-count shrink-0">{ENGINE_NAME[t.engine || 'claude']}</span>
               {running.has(t.id) && <span className="spin-star shrink-0 text-xs text-accent">✻</span>}
               {!running.has(t.id) && unread.has(t.id) && <UnreadBadge />}
             </button>
@@ -303,6 +291,7 @@ export function Chat({ view }: { view: SessionView }) {
   const cwd = view.cwd || session?.cwd || null
   const folder = sessionFolder(view) ?? (view.folder === undefined ? sessionFolder(session) : null)
   const job = useJobOf(view.sid)
+  const place = useMemo(() => ({ sid: view.sid, cwd }), [view.sid, cwd])
 
   const waiting = useMemo(() => {
     const s = new Set<string>()
@@ -341,17 +330,29 @@ export function Chat({ view }: { view: SessionView }) {
     if (!el || !box) return
     const onResize = () => {
       scrollEnd.current = Math.max(0, el.scrollHeight - el.clientHeight)
-      if (stick.current) {
+      // пока в ленте выделяют текст, не уводим его из-под пальца; снимут выделение — догоним низ
+      const selecting = !!selectedText(el)
+      if (stick.current && !selecting) {
         if (el.scrollTop < scrollEnd.current - 2) el.scrollTop = scrollEnd.current
         lastTop.current = el.scrollTop
       }
-      setShowDown(!stick.current && scrollEnd.current - el.scrollTop > DOWN_GAP)
+      setShowDown((!stick.current || selecting) && scrollEnd.current - el.scrollTop > DOWN_GAP)
     }
+    let wasSelecting = false
+    const onSelection = () => {
+      const selecting = !!selectedText(el)
+      if (wasSelecting && !selecting) onResize()
+      wasSelecting = selecting
+    }
+    document.addEventListener('selectionchange', onSelection)
     onResize()
     const ro = new ResizeObserver(onResize)
     ro.observe(box)
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      ro.disconnect()
+      document.removeEventListener('selectionchange', onSelection)
+    }
   }, [view.sid, view.loaded, visible.length === 0])
 
   // Жест вверх отпускает низ сразу, ещё до события scroll. Иначе новый текст агента
@@ -424,6 +425,7 @@ export function Chat({ view }: { view: SessionView }) {
   useLayoutEffect(() => {
     const el = scroller.current
     if (!sentId || !el) return
+    if (selectedText(el)) document.getSelection()?.removeAllRanges()
     stick.current = true
     el.scrollTop = el.scrollHeight
     lastTop.current = el.scrollTop
@@ -445,6 +447,7 @@ export function Chat({ view }: { view: SessionView }) {
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <Header view={view} />
       {job ? <JobTabs view={view} job={job} /> : <ProjectTabs view={view} cwd={folder} />}
+      <ChatContext value={place}>
       <div ref={scroller} onScroll={onScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
         {!view.loaded ? (
           <div className="flex h-full items-center justify-center text-sm text-faint">Загрузка…</div>
@@ -457,7 +460,7 @@ export function Chat({ view }: { view: SessionView }) {
                 Показать ранние ({hidden})
               </button>
             )}
-            {visible.map((item) => (
+            {visible.map((item, i) => (
               <div key={`${view.sid}:${item.id}`}>
                 {(item.kind === 'text' || item.kind === 'user') && item.scheduled && (
                   <div className={`mb-1 flex items-center gap-1.5 text-xs text-muted ${item.kind === 'user' ? 'justify-end' : ''}`}>
@@ -476,32 +479,39 @@ export function Chat({ view }: { view: SessionView }) {
                   ? <ScheduledChecks runs={item.runs} sid={view.sid} cwd={cwd} waiting={waiting} />
                   : item.kind === 'tools'
                   ? <ToolGroup items={item.items} cwd={cwd} waiting={waiting} running={view.state.running} />
-                  : <ItemView item={item} sid={view.sid} cwd={cwd} waiting={waiting} />}
+                  : <ItemView item={item} sid={view.sid} cwd={cwd} waiting={waiting}
+                      final={i + 1 < visible.length ? visible[i + 1].kind === 'result' || visible[i + 1].kind === 'user' : !view.state.running} />}
               </div>
             ))}
             {view.state.running && <Working started={view.state.started} compacting={view.state.compacting} />}
           </div>
         )}
       </div>
-      {showDown && (
-        <div className="pointer-events-none relative">
-          <button
-            type="button"
-            className="pointer-events-auto absolute -top-12 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg"
-            aria-label="К последнему сообщению"
-            title="К последнему сообщению"
-            onClick={() => {
-              stick.current = true
-              const el = scroller.current
-              if (el) el.scrollTop = el.scrollHeight
-            }}
-          >
-            <ChevronDown size={16} />
-          </button>
+      </ChatContext>
+      <div className="pointer-events-none relative z-10">
+        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2">
+          {showDown && (
+            <button
+              type="button"
+              className="pointer-events-auto rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg pointer-coarse:p-2.5"
+              aria-label="К последнему сообщению"
+              title="К последнему сообщению"
+              onClick={() => {
+                stick.current = true
+                const el = scroller.current
+                if (selectedText(el)) document.getSelection()?.removeAllRanges()
+                if (el) el.scrollTop = el.scrollHeight
+              }}
+            >
+              <ChevronDown size={16} />
+            </button>
+          )}
+          <SelectionBar key={view.sid} feed={scroller} sid={view.sid} />
         </div>
-      )}
+      </div>
       <AgentsStrip sid={view.sid} />
       <TodoPanel items={view.items} />
+      <LimitWaitBar view={view} />
       <ContextWarning view={view} cwd={cwd} />
       <Composer key={view.sid} view={view} />
     </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 /** Пока открыта шторка/панель — фон (чат) не прокручивается. Счётчик: несколько слоёв поверх друг друга. */
 let locks = 0
@@ -17,7 +17,16 @@ export function useScrollLock(active: boolean) {
   }, [active])
 }
 
-export const isMobile = () => window.matchMedia('(max-width: 767px)').matches
+const MOBILE_QUERY = '(max-width: 767px)'
+export const isMobile = () => window.matchMedia(MOBILE_QUERY).matches
+
+const watchMobile = (onChange: () => void) => {
+  const query = window.matchMedia(MOBILE_QUERY)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+/** То же, что isMobile, но перерисовывает компонент при пересечении границы. */
+export const useIsMobile = () => useSyncExternalStore(watchMobile, isMobile)
 
 /**
  * Нижняя шторка как в iOS: тянется за язычок/шапку, закрывается свайпом вниз

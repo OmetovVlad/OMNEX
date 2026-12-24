@@ -2,6 +2,7 @@ import { ChevronRight, Container, ExternalLink, Globe, Loader2, Lock, Network, R
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { baseName, timeAgo } from '../lib/format'
+import { onThisPc } from '../lib/pc'
 import { openInBrowser, toast, useChatFolder, useStore } from '../store'
 import { writeSynced } from '../lib/synced'
 
@@ -18,7 +19,6 @@ const SCOPE_KEY = 'services:scope'
 const iconButton = 'shrink-0 rounded-md p-2 text-muted hover:bg-surface2 hover:text-fg'
 const spinner = (size = 14) => <Loader2 size={size} className="shrink-0 animate-spin" />
 // Страница открыта на самом ПК — тогда localhost доступен и в обычном браузере.
-const onThisPc = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
 const portUrl = (port: Port) => `${port.http?.scheme ?? 'http'}://localhost:${port.port}/`
 
 function launcherText(item: Process) {

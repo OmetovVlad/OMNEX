@@ -4,6 +4,9 @@ import { setPrefs, useSessionAccountId, useStore } from '../store'
 import { Dropdown } from './Dropdown'
 import type { ModelInfo, SessionView } from '../types'
 
+/** Чип верхней строки на телефоне: 36px на вид, 44px под пальцем (-5px с учётом рамки). */
+export const CHIP = "relative h-9 border border-line px-2 after:absolute after:inset-x-0 after:-inset-y-[5px] after:content-['']"
+
 const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
 /** Уровень размышления значком: 5 делений, как уровень сигнала. «Авто» — буква A в рамке. */
@@ -80,7 +83,7 @@ export function modelLabel(models: ModelInfo[], value: string | null): string {
 }
 
 /** Выбор модели и уровня размышления — как в Claude Desktop. */
-export function ModelPicker({ view }: { view: SessionView }) {
+export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: boolean }) {
   const isApi = view.engine === 'api'
   // У API-провайдера свой список моделей; у Claude и Codex — модели их CLI.
   const provider = useSessionAccountId(view.sid, 'api')
@@ -116,17 +119,17 @@ export function ModelPicker({ view }: { view: SessionView }) {
   const effort = view.prefs.effort
 
   return (
-    <div className="relative min-w-0">
+    <div className={chip ? 'flex min-w-[72px] flex-[0_1_auto]' : 'relative min-w-0'}>
       <button
         ref={btn}
         onClick={() => setOpen(!open)}
-        className={`flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 text-xs hover:bg-surface2 hover:text-fg ${open ? 'bg-surface2 text-fg' : 'text-muted'}`}
+        className={`flex items-center gap-1 rounded-full text-xs hover:bg-surface2 hover:text-fg ${chip ? `${CHIP} w-full justify-center` : 'max-w-full px-2.5 py-1'} ${open ? 'bg-surface2 text-fg' : 'text-muted'}`}
       >
-        <span className="min-w-0 max-w-[7rem] truncate">{isApi ? apiCurrent?.displayName || 'Нет моделей' : modelLabel(models, value)}</span>
-        <span title={effort ? `Размышление: ${EFFORT_LABELS[effort]}` : 'Размышление: авто'} className="flex">
+        <span className={`min-w-0 truncate ${chip ? '' : 'max-w-[7rem]'}`}>{isApi ? apiCurrent?.displayName || 'Нет моделей' : modelLabel(models, value)}</span>
+        <span title={effort ? `Размышление: ${EFFORT_LABELS[effort]}` : 'Размышление: авто'} className="flex shrink-0">
           <EffortBars effort={effort} />
         </span>
-        <ChevronDown size={12} className="shrink-0 opacity-60" />
+        {!chip && <ChevronDown size={12} className="shrink-0 opacity-60" />}
       </button>
       {open && (
         <Dropdown anchor={btn} onClose={() => setOpen(false)} side="top" width={288}>

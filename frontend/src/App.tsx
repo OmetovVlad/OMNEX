@@ -14,11 +14,12 @@ import { Login } from './components/Login'
 import { Marketplace } from './components/Marketplace'
 import { AddonSettings } from './components/AddonSettings'
 import { Appearance } from './components/Appearance'
+import { ChatStorage } from './components/ChatStorage'
 import { contentWidthCss, PERCENT, setWidthPercent, useAppearance } from './lib/appearance'
 import { loadAddons } from './lib/addons'
 import { loadArgus } from './lib/argus'
 import { Sidebar } from './components/Sidebar'
-import { UpdateDialog } from './components/UpdateDialog'
+import { UpdateDialog, UpdateToast } from './components/UpdateDialog'
 import { baseName, foldPath, timeAgo } from './lib/format'
 import { listedSessions, sessionFolder, visibleSessions } from './lib/sessions'
 import { initTelegram, setBackButton } from './lib/telegram'
@@ -122,6 +123,7 @@ export default function App() {
   const updateOpen = useWindows((s) => !!s.open.update)
   const addonSettingsOpen = useWindows((s) => !!s.open['addon-settings'])
   const appearanceOpen = useWindows((s) => !!s.open.appearance)
+  const storageOpen = useWindows((s) => !!s.open.storage)
   const gitOpen = useWindows((s) => !!s.open.git)
   const lightbox = useStore((s) => s.lightbox)
 
@@ -139,14 +141,15 @@ export default function App() {
     if (lightbox) setBackButton(closeLightbox)
     else if (providersOpen) setBackButton(() => toggleProviders(false))
     else if (accountsOpen) setBackButton(() => toggleAccounts(false))
-    else if (updateOpen) setBackButton(() => closeWindow('update'))
     else if (addonSettingsOpen) setBackButton(() => closeWindow('addon-settings'))
+    else if (updateOpen) setBackButton(() => closeWindow('update'))
     else if (appearanceOpen) setBackButton(() => closeWindow('appearance'))
+    else if (storageOpen) setBackButton(() => closeWindow('storage'))
     else if (marketplaceOpen) setBackButton(() => closeWindow('marketplace'))
     else if (sidebar) setBackButton(() => toggleSidebar(false))
     else if (activeTool) setBackButton(closeTool)
     else setBackButton(null)
-  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, activeTool])
+  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, storageOpen, activeTool])
 
   useEffect(() => {
     const running = view?.state.running
@@ -166,9 +169,10 @@ export default function App() {
       {providersOpen && <Providers onClose={() => toggleProviders(false)} />}
       <ChatWindows />
       {marketplaceOpen && <Marketplace />}
+      {updateOpen ? <UpdateDialog /> : <UpdateToast />}
       {addonSettingsOpen && <AddonSettings />}
-      {updateOpen && <UpdateDialog />}
       {appearanceOpen && <Appearance />}
+      {storageOpen && <ChatStorage />}
       {gitOpen && <Suspense fallback={null}><GitClient /></Suspense>}
       <main ref={main} className="app-main flex min-w-0 flex-1">
         {page === 'jobs' ? <Jobs /> : page === 'scenarios' ? <Suspense fallback={null}><Scenarios /></Suspense> : page === 'office' ? <Office /> : page === 'skills' || page === 'agents' ? <Skills key={`${page}:${engine}`} mode={page} /> : current && view ? <Chat view={view} /> : <Welcome onNew={startSession} />}

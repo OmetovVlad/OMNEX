@@ -63,7 +63,7 @@ class MigrationTests(Sandbox):
         self.assertEqual((token.kind, token.name, token.token, token.email),
                          ("token", "Второй", "secret-token", "second@example.com"))
         self.assertEqual(len(store.items), 2, "профиль без токена не может работать и не переносится")
-        self.assertEqual(store.defaults, {"claude": "c_legacy_2", "codex": None})
+        self.assertEqual(store.defaults, {"claude": "c_legacy_2", "codex": None, "api": None})
         self.assertEqual(store.sessions, {"s1": "c_system", "s2": "c_legacy_2", "s3": "c_legacy_2"})
         limits = json.loads((self.data / "limits.json").read_text("utf-8"))
         self.assertEqual(limits, {"c_system": {"windows": {"a": 1}}, "c_legacy_2": {"windows": {"b": 2}}})

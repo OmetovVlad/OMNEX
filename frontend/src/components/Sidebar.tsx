@@ -1,4 +1,4 @@
-import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, Workflow, X } from '../lib/icons'
+import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Clock, Sparkles, KeyRound, HardDrive, ListFilter, LogOut, MoreHorizontal, Palette, Pencil, Plus, Search, SquarePen, Store, Trash2, UsersRound, Workflow, X } from '../lib/icons'
 import { isMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 import type { AgentNode, SessionInfo } from '../types'
@@ -15,9 +15,9 @@ import { useElementSize } from '../lib/use-element-size'
 import { resizeEdge, useShellLayout } from '../lib/theme-layout'
 import { openWindow } from '../lib/windows'
 import { NAV_ITEMS, useAppearance, visibleItems } from '../lib/appearance'
-import { plural, timeAgo } from '../lib/format'
+import { plural, timeAgo, when } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
-import { openUpdate, useUpdate } from '../update'
+import { availableReleases, isUpdating, openUpdate, useUpdate } from '../update'
 import { useAnyRunning, useWaitingCount } from '../scenarios/store'
 import { accountLabel, ENGINES, ENGINE_NAME, folderLabel, listedSessions, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
 import { closeTool, logout, newSession, removeProject, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
@@ -52,10 +52,10 @@ function IconButton({ label, hotkey, onClick, children }: { label: string; hotke
 /** Значок в шапке, пока есть новая версия или идёт обновление. */
 function UpdateButton() {
   const status = useUpdate((s) => s.status)
-  const working = status?.state === 'updating' || status?.state === 'restarting'
-  if (!status?.available && !working) return null
+  const working = isUpdating(status)
+  if (!availableReleases(status).length && !working) return null
   return (
-    <IconButton label={working ? 'Идёт обновление OMNEX' : 'Доступна новая версия OMNEX'} onClick={openUpdate}>
+    <IconButton label={working ? 'Идёт обновление' : 'Доступны обновления'} onClick={openUpdate}>
       <span className="relative">
         <ArrowUpCircle size={17} className={working ? 'animate-pulse text-accent' : 'text-accent'} />
         {!working && <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface" />}
@@ -157,8 +157,8 @@ function AccountMenu() {
   const name = current ? accountLabel(current) : ENGINE_NAME[engine]
   const onlyMine = chatFilter === 'profile'
   const update = useUpdate((s) => s.status)
-  const updateReady = !!update?.available
-  const updateHint = updateReady ? 'доступна новая версия' : update?.current.short ? `версия ${update.current.short}` : undefined
+  const releases = availableReleases(update)
+  const updateHint = isUpdating(update) ? 'идёт установка' : releases.length ? releases.map((r) => r.name).join(', ') : 'OMNEX, агенты и дополнения'
   const close = () => { setOpen(false); setShowRemoved(false) }
   const go = (fn: () => void) => () => { close(); fn() }
   return (
@@ -212,8 +212,8 @@ function AccountMenu() {
           <MenuLabel>Настройки</MenuLabel>
           <MenuItem icon={<UsersRound size={16} className="text-muted" />} label="Аккаунты" hint="вход, лимиты, статус" onClick={go(() => toggleAccounts(true))} />
           <MenuItem icon={<KeyRound size={16} className="text-muted" />} label="API-провайдеры" hint="tooken.club, OpenRouter и другие" onClick={go(() => toggleProviders(true))} />
-          <MenuItem icon={<ArrowUpCircle size={16} className="text-muted" />} label="Обновление OMNEX" hint={updateHint}
-            right={updateReady ? <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" /> : undefined} onClick={go(openUpdate)} />
+          <MenuItem icon={<ArrowUpCircle size={16} className="text-muted" />} label="Обновления" hint={updateHint}
+            right={releases.length > 0 ? <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" /> : undefined} onClick={go(openUpdate)} />
           <button
             role="menuitemcheckbox"
             aria-checked={onlyMine}
@@ -235,6 +235,7 @@ function AccountMenu() {
             />
           )}
           <MenuItem icon={<Palette size={16} className="text-muted" />} label="Оформление" hint="тема, ширина, панели" onClick={go(() => { toggleSidebar(false); openWindow('appearance') })} />
+          <MenuItem icon={<HardDrive size={16} className="text-muted" />} label="Хранилище чатов" hint="папка истории, перенос на другой диск" onClick={go(() => { toggleSidebar(false); openWindow('storage') })} />
           {!inTelegram && <>
             <MenuDivider />
             <MenuItem icon={<LogOut size={16} className="text-muted" />} label="Выйти" onClick={go(logout)} />
@@ -345,6 +346,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const chats = useChatSessions()
   const running = useStore((s) => s.running)
   const unread = useStore((s) => s.unread)
+  const limitWaits = useStore((s) => s.limitWaits)
   const current = useStore((s) => s.current)
   const focusedAgent = useAgents((s) => s.focus?.sid === current ? s.focus.id : null)
   const agentPanelOpen = useStore((s) => s.activeTool === 'agents')
@@ -474,16 +476,19 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
     const selected = current === s.id
     const selectedChat = selected && !(agentPanelOpen && focusedAgent)
     const isUnread = unread.has(s.id)
+    const wait = running.has(s.id) ? undefined : limitWaits[s.id]
     return (
       <ChatBranch key={s.id} session={s} selected={selected}>
         <button type="button"
           onClick={() => select(s.id)}
           aria-current={selectedChat || undefined}
-          title={`${s.title}\n${agent} · ${timeAgo(s.updated)}`}
+          title={`${s.title}\n${agent} · ${timeAgo(s.updated)}${wait ? `\nЛимит исчерпан, продолжит ${when(wait.until)}` : ''}`}
           className={`mb-px flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-[5px] text-left max-md:py-2 ${selectedChat ? 'bg-surface2' : 'hover:bg-surface'}`}
         >
+          {s.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
           <span className={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-semibold text-fg' : selected ? 'text-fg' : 'text-fg/75'}`}>{s.title}</span>
           {tag && <span className="meta max-w-[38%] shrink-0 truncate text-[10.5px]">{tag}</span>}
+          {wait && <Clock size={12} aria-label="Ждёт сброса лимита" className="shrink-0 text-warn" />}
           <span className="flex min-w-9 shrink-0 items-center justify-end whitespace-nowrap text-[11px] tabular-nums text-faint">
             {running.has(s.id)
               ? <span className="spin-star text-sm leading-none text-accent" title="Работает">✻</span>
