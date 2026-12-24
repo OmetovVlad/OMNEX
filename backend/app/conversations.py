@@ -55,19 +55,31 @@ class Conversations:
             except (OSError, ValueError, KeyError):
                 log.exception("Cannot read conversation %s", path)
 
-    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None):
+    def workspace(self, sid: str, create: bool = True) -> str:
+        """Рабочая папка простого чата (без папки проекта)."""
+        path = self.mgr.cfg.data_dir / "chats" / sid
+        if create:
+            path.mkdir(parents=True, exist_ok=True)
+        return str(path)
+
+    def project_id_for(self, folder: str | None) -> str | None:
+        """Проект, которому принадлежит папка (для чатов, созданных из нативных сессий)."""
+        projects = getattr(self.mgr, "projects", None)
+        project = projects.find_by_folder(folder) if projects and folder else None
+        return project["id"] if project else None
+
+    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None, project_id: str | None = None):
         if not re.fullmatch(r"[\w-]{1,128}", sid, flags=re.ASCII) or engine not in ENGINES:
             raise ValueError("Некорректная сессия или агент")
         folder = cwd or None
         if folder is None:
-            workspace = self.mgr.cfg.data_dir / "workspaces" / sid
-            workspace.mkdir(parents=True, exist_ok=True)
-            cwd = str(workspace)
+            cwd = self.workspace(sid)
         now = int(time.time() * 1000)
         accounts = dict(self.mgr.accounts.defaults)
         if child_sid:
             accounts[engine] = self.mgr.accounts.owner(child_sid, engine)
-        chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "engine": engine,
+        chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "projectId": project_id or None,
+            "engine": engine,
             "created": now, "updated": now, "title": "Новый чат", "accounts": accounts,
             "profile": accounts["claude"],
             "items": copy.deepcopy(items or []), "agents": {}})
@@ -114,14 +126,26 @@ class Conversations:
         worker = self.mgr.workers.get(sid)
         if worker and (worker.busy or not worker.queue.empty()):
             raise ValueError("Дождитесь окончания ответа перед первым переключением агента")
-        chat = self.create(sid, cwd, engine, items, sid)
+        chat = self.create(sid, cwd, engine, items, sid, project_id=self.project_id_for(cwd))
         if title:
             chat.data["title"] = title
             chat.save()
         return chat
 
+    def detach_project(self, project_id: str) -> int:
+        """Снять проект с чатов (папка чата остаётся): после удаления проекта."""
+        changed = 0
+        for chat in self.chats.values():
+            if chat.data.get("projectId") == project_id:
+                chat.data["projectId"] = None
+                if not chat.data.get("deleted"):
+                    chat.save()
+                changed += 1
+        return changed
+
     def session_list(self):
-        return [{"id": c.sid, "cwd": c.data["cwd"], "folder": c.data.get("folder", c.data["cwd"]), "title": c.data["title"],
+        return [{"id": c.sid, "cwd": c.data["cwd"], "folder": c.data.get("folder", c.data["cwd"]),
+                 "projectId": c.data.get("projectId") or None, "title": c.data["title"],
                  "created": c.data["created"], "updated": c.data["updated"],
                  "engine": c.engine, "engines": list(c.data["agents"]), "unified": True,
                  "accounts": c.account_ids(), "profile": c.account_ids()["claude"],
@@ -193,19 +217,17 @@ class Conversation:
             self.mgr.prefs.initialize(sid, engine)
         return agents[engine]["sid"]
 
-    def set_folder(self, folder: str | None):
+    def set_folder(self, folder: str | None, project_id: str | None = None):
         if self.items or self.busy or not self.queue.empty() or (self.task and not self.task.done()):
             raise ValueError("Папку можно выбрать до первого сообщения")
-        workspace = self.mgr.cfg.data_dir / "workspaces" / self.sid
-        if not folder:
-            workspace.mkdir(parents=True, exist_ok=True)
-        cwd = folder or str(workspace)
+        folder = folder or None
+        cwd = folder or self.store.workspace(self.sid)
         for engine, agent in self.data["agents"].items():
             if engine == "codex":
                 data = self.mgr.codex.get(agent["sid"])
                 data["cwd"] = cwd
                 self.mgr.codex.save(data)
-        self.data.update(cwd=cwd, folder=folder or None)
+        self.data.update(cwd=cwd, folder=folder, projectId=project_id or None)
         self.save()
 
     def save(self):
@@ -223,6 +245,7 @@ class Conversation:
     def snapshot(self):
         return {"type": "snapshot", "sid": self.sid, "cwd": self.data["cwd"],
                 "folder": self.data.get("folder", self.data["cwd"]),
+                "projectId": self.data.get("projectId") or None,
                 "items": copy.deepcopy(self.items), "engine": self.engine, "unified": True, "accounts": self.account_ids(),
                 "seq": self.seq, "state": self.state(),
                 "prefs": self.mgr.prefs.get(self.ensure_agent(self.engine))}

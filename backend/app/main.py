@@ -24,10 +24,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocke
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .config import ENV_PATH, PERMISSION_MODES, load_config
+from .config import ENV_PATH, PERMISSION_MODES, load_config, norm_path
 from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets, ui_prefs
 from . import argus
-from .accounts import cli_binary
+from .accounts import cli_binary, read_json, save_json
 from .codex import codex_models
 from .codex_app import codex_modes
 from .browser import Browser, BrowserError
@@ -286,22 +286,148 @@ async def meta(request: Request) -> dict:
             # имя рабочего ПК для интерфейса; PC_NAME в .env задаёт понятное имя вместо системного
             "host": os.getenv("PC_NAME", "").strip() or socket.gethostname()}
 
+def _scan_known_folders() -> list[dict]:
+    """Старый плоский список папок из PROJECT_ROOTS и их подпапок — для подсказок в пикерах."""
+    out = []
+    for root in cfg.project_roots:
+        r = Path(root)
+        if not r.is_dir():
+            continue
+        out.append({"path": str(r), "name": r.name or str(r), "root": True})
+        for d in sorted(r.iterdir(), key=lambda p: p.name.lower()):
+            if d.is_dir() and not d.name.startswith("."):
+                out.append({"path": str(d), "name": d.name, "root": False})
+    return out
+
+
+@app.get("/api/projects/known-folders", dependencies=[Depends(require_auth)])
+async def projects_known_folders() -> list[dict]:
+    return await asyncio.to_thread(_scan_known_folders)
+
+
 @app.get("/api/projects", dependencies=[Depends(require_auth)])
-async def projects() -> list[dict]:
-    def scan() -> list[dict]:
-        out = []
-        for root in cfg.project_roots:
-            r = Path(root)
-            if not r.is_dir():
-                continue
-            out.append({"path": str(r), "name": r.name or str(r), "root": True})
-            for d in sorted(r.iterdir(), key=lambda p: p.name.lower()):
-                if d.is_dir() and not d.name.startswith("."):
-                    out.append({"path": str(d), "name": d.name, "root": False})
-        return out
-    return await asyncio.to_thread(scan)
+async def projects_list() -> list[dict]:
+    """Проекты с папками (data/projects.json)."""
+    return mgr.projects.public()
 
 
+class ProjectIn(BaseModel):
+    name: str | None = None  # не задано — имя по первой папке
+    folders: list[str] = []
+
+
+class ProjectName(BaseModel):
+    name: str
+
+
+class ProjectFolder(BaseModel):
+    path: str
+
+
+class ProjectHidden(BaseModel):
+    hidden: bool
+    at: int | None = None  # вернуть прежний момент скрытия (отмена повторного удаления)
+
+
+@app.post("/api/projects", dependencies=[Depends(require_auth)])
+async def project_create(body: ProjectIn) -> dict:
+    try:
+        return mgr.projects.create(body.name, body.folders)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.patch("/api/projects/{project_id}", dependencies=[Depends(require_auth)])
+async def project_rename(project_id: str, body: ProjectName) -> dict:
+    try:
+        return mgr.projects.update(project_id, body.name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def _folder_in_use(path: str) -> bool:
+    """Есть ли чаты, рабочая папка которых — эта папка (любого движка)."""
+    key = norm_path(path)
+    for chat in mgr.conversations.chats.values():
+        if chat.data.get("deleted"):
+            continue
+        folder = chat.data.get("folder", chat.data.get("cwd"))
+        if folder and norm_path(folder) == key:
+            return True
+    for row in mgr.codex.list():
+        if row.get("cwd") and norm_path(row["cwd"]) == key:
+            return True
+    for file in (cfg.data_dir / "api_sessions").glob("*.json"):
+        data = read_json(file, None)
+        if isinstance(data, dict) and data.get("cwd") and norm_path(data["cwd"]) == key:
+            return True
+    return False
+
+
+def _detach_project(project_id: str) -> None:
+    """Снять проект с чатов: они остаются на месте со своими папками, но вне проекта."""
+    mgr.conversations.detach_project(project_id)
+    for folder in (cfg.data_dir / "codex", cfg.data_dir / "api_sessions"):
+        for file in folder.glob("*.json"):
+            data = read_json(file, None)
+            if isinstance(data, dict) and data.get("projectId") == project_id:
+                data["projectId"] = None
+                save_json(file, data)
+
+
+@app.delete("/api/projects/{project_id}", dependencies=[Depends(require_auth)])
+async def project_delete(project_id: str) -> dict:
+    if not mgr.projects.exists(project_id):
+        raise HTTPException(404, "Проект не найден")
+    _detach_project(project_id)
+    mgr.projects.delete(project_id)
+    return {"ok": True}
+
+
+@app.post("/api/projects/{project_id}/folders", dependencies=[Depends(require_auth)])
+async def project_add_folder(project_id: str, body: ProjectFolder) -> dict:
+    try:
+        return mgr.projects.add_folder(project_id, body.path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.delete("/api/projects/{project_id}/folders", dependencies=[Depends(require_auth)])
+async def project_remove_folder(project_id: str, path: str) -> dict:
+    project = mgr.projects.get(project_id)
+    if project is None:
+        raise HTTPException(400, "Проект не найден")
+    key = norm_path(path)
+    target = next((folder for folder in project["folders"] if norm_path(folder["path"]) == key), None)
+    if target is None:
+        raise HTTPException(400, "Папки нет в проекте")
+    if target["primary"]:
+        raise HTTPException(400, "Нельзя убрать основную папку — сначала назначьте основную другую")
+    if _folder_in_use(path):
+        raise HTTPException(409, "В папке есть чаты — сначала перенесите их в другую папку")
+    try:
+        return mgr.projects.remove_folder(project_id, path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.post("/api/projects/{project_id}/primary", dependencies=[Depends(require_auth)])
+async def project_set_primary(project_id: str, body: ProjectFolder) -> dict:
+    try:
+        return mgr.projects.set_primary(project_id, body.path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.post("/api/projects/{project_id}/hidden", dependencies=[Depends(require_auth)])
+async def project_hide(project_id: str, body: ProjectHidden) -> dict:
+    try:
+        return mgr.projects.set_hidden(project_id, body.hidden, body.at)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+# Старый контракт скрытых проектов по пути — остаётся до обновления левой панели.
 class ProjectVisibility(BaseModel):
     path: str | None = None  # None — группа «Без папки»
     hidden: bool
@@ -338,8 +464,16 @@ def _listed_workspace(cwd: str | None) -> bool:
     return cfg.path_allowed(cwd) and not sessinfo.is_internal_workspace(cwd, cfg.data_dir)
 
 
+def _folder_valid(folder: str | None) -> bool:
+    """Папка чата: разрешена, существует и не служебный каталог OMNEX."""
+    if not folder or not cfg.path_allowed(folder) or not os.path.isdir(folder):
+        return False
+    return not Path(norm_path(folder)).is_relative_to(Path(norm_path(str(cfg.data_dir))))
+
+
 @app.get("/api/sessions", dependencies=[Depends(require_auth)])
-async def sessions(cwd: str | None = None, limit: int | None = None) -> list[dict]:
+async def sessions(cwd: str | None = None, limit: int | None = None, projectId: str | None = None) -> list[dict]:
+    """Сессии всех движков. projectId=null — только чаты без проекта."""
     if cwd is not None and not cfg.path_allowed(cwd):
         raise HTTPException(403, "Папка не разрешена")
     items = await asyncio.to_thread(sessinfo.list_sessions, cwd, None)
@@ -358,6 +492,14 @@ async def sessions(cwd: str | None = None, limit: int | None = None) -> list[dic
     out = [s for s in out if s["id"] not in mgr.conversations.owners]
     out.extend(s for s in mgr.conversations.session_list() if _listed_workspace(s["cwd"])
                and (cwd is None or os.path.normcase(os.path.normpath(s["cwd"])) == os.path.normcase(os.path.normpath(cwd))))
+    # Проект: из данных чата, а для нативных сессий — по папке.
+    for s in out:
+        if not s.get("projectId"):
+            project = mgr.projects.find_by_folder(s.get("folder", s.get("cwd")))
+            s["projectId"] = project["id"] if project else None
+    if projectId is not None:
+        wanted = None if projectId in ("null", "none", "") else projectId
+        out = [s for s in out if (s.get("projectId") or None) == wanted]
     # Чаты запусков показываются внутри своего задания, а не в общем списке
     links = await asyncio.to_thread(_job_links, codex_sessions)
     scenario_links = scenarios.session_links()
@@ -381,20 +523,55 @@ def _job_links(codex_sessions: list[dict]) -> dict[str, dict]:
 class NewSession(BaseModel):
     cwd: str | None = None
     engine: Literal["claude", "codex", "api"] = "claude"
+    projectId: str | None = None
 
 @app.post("/api/sessions", dependencies=[Depends(require_auth)])
 async def new_session(body: NewSession) -> dict:
-    if body.cwd and (not cfg.path_allowed(body.cwd) or not os.path.isdir(body.cwd)):
+    folder = body.cwd or None
+    project_id = body.projectId or None
+    if project_id:
+        if mgr.projects.get(project_id) is None:
+            raise HTTPException(400, "Проект не найден")
+        folder = folder or mgr.projects.primary_of(project_id)
+        if not folder or not mgr.projects.contains(project_id, folder):
+            raise HTTPException(400, "Папка не входит в проект")
+    elif folder and not _folder_valid(folder):
         raise HTTPException(400, "Папка не существует или не разрешена")
     sid = str(uuid.uuid4())
-    chat = mgr.conversations.create(sid, body.cwd, body.engine)
+    chat = mgr.conversations.create(sid, folder, body.engine, project_id=project_id)
     accounts = chat.account_ids()
     return {"id": sid, "cwd": chat.data["cwd"], "folder": chat.data["folder"],
+            "projectId": chat.data.get("projectId"),
             "accounts": accounts, "profile": accounts["claude"], "engine": body.engine}
 
 
 class SessionFolder(BaseModel):
-    cwd: str | None
+    cwd: str | None = None
+    projectId: str | None = None
+
+
+def _resolve_session_folder(chat, body: SessionFolder) -> tuple[str | None, str | None]:
+    """Папка и проект чата после PATCH: не переданные поля остаются как были."""
+    fields = body.model_fields_set
+    current_project = chat.data.get("projectId") or None
+    current_folder = chat.data.get("folder")
+    project_id = (body.projectId or None) if "projectId" in fields else current_project
+    if "cwd" in fields:
+        folder = body.cwd or None
+    elif project_id and project_id != current_project:
+        folder = mgr.projects.primary_of(project_id)
+    elif project_id:
+        folder = current_folder or mgr.projects.primary_of(project_id)
+    else:
+        folder = current_folder
+    if project_id:
+        if mgr.projects.get(project_id) is None:
+            raise HTTPException(400, "Проект не найден")
+        if not folder or not mgr.projects.contains(project_id, folder):
+            raise HTTPException(400, "Папка не входит в проект")
+    elif folder is not None and not _folder_valid(folder):
+        raise HTTPException(400, "Папка не существует или не разрешена")
+    return folder, project_id
 
 
 @app.patch("/api/sessions/{sid}/folder", dependencies=[Depends(require_auth)])
@@ -405,10 +582,9 @@ async def session_folder(sid: str, body: SessionFolder) -> dict:
         raise HTTPException(404, "Сессия не найдена") from None
     if chat is None or not cfg.path_allowed(chat.data["cwd"]):
         raise HTTPException(404, "Сессия не найдена")
-    if body.cwd and (not cfg.path_allowed(body.cwd) or not os.path.isdir(body.cwd)):
-        raise HTTPException(400, "Папка не существует или не разрешена")
+    folder, project_id = _resolve_session_folder(chat, body)
     try:
-        chat.set_folder(body.cwd)
+        chat.set_folder(folder, project_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return chat.snapshot()
