@@ -201,6 +201,7 @@ function ChatMenu({ session }: { session: SessionInfo }) {
         <FolderPicker
           anchor={btn}
           selected={folder}
+          selectedProject={session.projectId ?? null}
           onClose={close}
           onPick={async (path) => { await setSessionFolder(session.id, path, null) }}
         />

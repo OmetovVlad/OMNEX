@@ -960,6 +960,17 @@ class Manager:
         else:
             worker.send(text, images or [])
 
+    async def close_worker(self, sid: str) -> None:
+        """Остановить воркер сессии и дождаться его закрытия (например, перед сменой папки чата)."""
+        worker = self.workers.get(sid)
+        if worker is None:
+            return
+        if getattr(self, "browser", None):
+            self.browser.finish(sid)
+        if not worker.task.done():
+            worker.task.cancel()
+            await asyncio.gather(worker.task, return_exceptions=True)
+
     async def stop(self, sid: str, *, _native: bool = False) -> bool:
         if sid in self.workers:
             self.delegation.interrupt(sid)

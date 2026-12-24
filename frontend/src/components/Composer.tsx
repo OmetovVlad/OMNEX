@@ -446,12 +446,13 @@ export function Composer({ view }: { view: SessionView }) {
           <div className="flex items-center gap-1 px-3.5 pb-1.5 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
             {/* на телефоне чипы — одна строка с прокруткой, отправка закреплена справа */}
             <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] max-md:pr-10 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-44px),transparent_calc(100%-12px))] md:flex-wrap md:overflow-visible [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-            {view.loaded && view.items.length === 0 && <>
+            {view.loaded && <>
             <button ref={folderBtn} type="button" aria-label="Папка или проект сессии" aria-haspopup="menu" aria-expanded={folderMenu}
-              disabled={changingFolder || conn !== 'online'} title={folderTitle} onClick={() => setFolderMenu(!folderMenu)}
+              disabled={changingFolder || conn !== 'online' || view.state.running}
+              title={view.state.running ? 'Дождитесь окончания ответа, чтобы сменить папку' : folderTitle} onClick={() => setFolderMenu(!folderMenu)}
               className="flex h-9 min-w-0 max-w-[11rem] items-center gap-1 rounded-full border border-line px-2.5 text-xs text-muted hover:bg-surface2 hover:text-fg disabled:opacity-50 md:h-7">
               {changingFolder ? <Loader2 size={14} className="shrink-0 animate-spin" /> : <FolderOpen size={14} className="shrink-0" />}
-              <span className="cq-label truncate">{project ? project.name : folder ? folderLabel(folder) : 'Выбрать папку'}</span>
+              <span className="cq-label truncate">{project ? project.name : folder ? folderLabel(folder) : view.items.length ? 'Без папки' : 'Выбрать папку'}</span>
               <ChevronDown size={11} className="shrink-0 opacity-60" />
             </button>
             {folderMenu && <FolderPicker anchor={folderBtn} selected={folder} selectedProject={view.projectId ?? null} onClose={() => setFolderMenu(false)} onPick={async (path, picked, projectId) => {

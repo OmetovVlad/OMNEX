@@ -742,8 +742,27 @@ export async function newSession(folder: string | null = null, engine: AgentEngi
   select(id)
 }
 
-/** Сменить папку и/или проект чата (только до первого сообщения). Поля, которые не переданы, остаются как были. */
+/** Предупреждение перед сменой папки у чата с сообщениями: у Claude нативная сессия начинается заново. */
+function folderChangeWarning(sid: string, cwd?: string | null, projectId?: string | null): string | null {
+  const s = get()
+  const view = s.views[sid]
+  if (!view || !view.items.length) return null
+  const engines = s.sessions.find((session) => session.id === sid)?.engines || [view.engine || 'claude']
+  const sameFolder = cwd === undefined || (cwd || null) === (view.folder ?? null)
+  const sameProject = projectId === undefined || (projectId || null) === (view.projectId ?? null)
+  if (sameFolder && sameProject) return null
+  const parts: string[] = []
+  if (engines.includes('claude')) parts.push('Claude начнёт новую нативную сессию в новой папке — история чата перейдёт в неё при следующем сообщении.')
+  if (engines.includes('codex')) parts.push('Codex продолжит текущий тред в новой папке.')
+  if (engines.includes('api')) parts.push('API-агент продолжит этот чат в новой папке.')
+  return `Сменить папку у чата с сообщениями?\n\n${parts.join('\n')}`
+}
+
+/** Сменить папку и/или проект чата. У пустого — сразу, у чата с сообщениями — с переносом сессии (после подтверждения). */
 export async function setSessionFolder(sid: string, cwd?: string | null, projectId?: string | null) {
+  // Смена папки у чата с сообщениями необратимо начинает новую нативную сессию Claude — спрашиваем пользователя.
+  const warning = folderChangeWarning(sid, cwd, projectId)
+  if (warning && !confirm(warning)) return
   const body: Record<string, unknown> = {}
   if (cwd !== undefined) body.cwd = cwd
   if (projectId !== undefined) body.projectId = projectId

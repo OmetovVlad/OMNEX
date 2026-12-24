@@ -30,16 +30,18 @@ export function FolderPicker({ anchor, selected, selectedProject, onPick, onClos
   const [query, setQuery] = useState('')
   const [browse, setBrowse] = useState(false)
   const [busy, setBusy] = useState(false)
+  const visibleProjects = useMemo(() => projects.filter((project) => !project.hidden), [projects])
   const recent = useMemo(() => {
     const seen: string[] = []
+    const projectFolders = new Set(visibleProjects.flatMap((project) => project.folders.map((folder) => foldPath(folder.path))))
     for (const session of visibleSessions(listedSessions(sessions, hiddenProjects), chatFilter, engine, account)) {
       const folder = sessionFolder(session)
-      if (folder && !seen.some((path) => foldPath(path) === foldPath(folder))) seen.push(folder)
+      // папки проектов уже показаны в разделе «Проекты» — в «Недавних папках» они значили бы чат без проекта
+      if (folder && !projectFolders.has(foldPath(folder)) && !seen.some((path) => foldPath(path) === foldPath(folder))) seen.push(folder)
     }
     return seen.slice(0, 6)
-  }, [sessions, hiddenProjects, chatFilter, engine, account])
+  }, [sessions, hiddenProjects, chatFilter, engine, account, visibleProjects])
   const search = query.trim().toLowerCase()
-  const visibleProjects = projects.filter((project) => !project.hidden)
   const filteredProjects = visibleProjects.filter((project) => !search
     || project.name.toLowerCase().includes(search)
     || project.folders.some((folder) => folder.path.toLowerCase().includes(search)))

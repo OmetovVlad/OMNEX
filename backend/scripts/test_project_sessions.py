@@ -110,15 +110,22 @@ class ProjectSessionTests(unittest.TestCase):
         self.assertIsNone(response.json()["folder"])
         self.assertEqual(response.json()["cwd"], str(self.data_dir / "chats" / sid))
 
-    def test_folder_cannot_change_after_first_message(self):
+    def test_folder_can_change_after_first_message_with_live_session(self):
+        # Фаза 2: папку и проект можно менять и у непустого чата (подробности — test_live_folder_change).
         sid = self.client.post("/api/sessions", json={"engine": "claude"}).json()["id"]
         chat = self.mgr.conversations.get(sid)
+        old_child = chat.data["agents"]["claude"]["sid"]
         chat.items.append({"kind": "user", "id": "u1", "text": "привет"})
         response = self.client.patch(f"/api/sessions/{sid}/folder", json={"cwd": str(self.a)})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("до первого сообщения", response.json()["detail"])
-        # Отвязка тоже запрещена.
-        self.assertEqual(self.client.patch(f"/api/sessions/{sid}/folder", json={"cwd": None}).status_code, 400)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["folder"], str(self.a))
+        # Claude начинает новую нативную сессию в новой папке, история остаётся в общем чате.
+        self.assertNotEqual(chat.data["agents"]["claude"]["sid"], old_child)
+        self.assertEqual(chat.data["agents"]["claude"]["cursor"], 0)
+        response = self.client.patch(f"/api/sessions/{sid}/folder", json={"cwd": None, "projectId": None})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["folder"])
+        self.assertEqual(response.json()["cwd"], str(self.data_dir / "chats" / sid))
 
     def test_codex_child_agent_gets_new_folder(self):
         sid = self.client.post("/api/sessions", json={"engine": "codex"}).json()["id"]

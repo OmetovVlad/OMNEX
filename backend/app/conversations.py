@@ -227,8 +227,73 @@ class Conversation:
                 data = self.mgr.codex.get(agent["sid"])
                 data["cwd"] = cwd
                 self.mgr.codex.save(data)
+            elif engine == "api":
+                data = self.mgr.api.get(agent["sid"])
+                if data is not None:
+                    data["cwd"] = cwd
+                    self.mgr.api.save(data)
         self.data.update(cwd=cwd, folder=folder, projectId=project_id or None)
         self.save()
+
+    async def move(self, folder: str | None, project_id: str | None = None):
+        """Сменить папку (и проект) у чата, в котором уже есть сообщения.
+
+        Воркеры всех агентов останавливаются: они держат старую рабочую папку.
+        Codex и API продолжают собственную сессию в новой папке (Codex — тот же тред,
+        `exec resume <thread> -C <новая папка>`). Claude начинает новую нативную сессию
+        в новой папке: история перейдёт в неё при следующем сообщении механизмом общего чата
+        (cursor и seen_users сбрасываются, поэтому handoff включается целиком).
+        """
+        if self.busy or not self.queue.empty() or (self.task and not self.task.done()):
+            raise ValueError("Дождитесь окончания ответа, чтобы сменить папку")
+        folder = folder or None
+        project_id = project_id or None
+        cwd = folder or self.store.workspace(self.sid)
+        changed_folder = cwd != self.data["cwd"]
+        changed_project = (self.data.get("projectId") or None) != project_id
+        if not changed_folder:
+            if changed_project:
+                self.data["projectId"] = project_id
+                self.save()
+                self._publish_snapshot()
+            return
+        for agent in list(self.data["agents"].values()):
+            await self.mgr.close_worker(agent["sid"])
+        for engine, agent in list(self.data["agents"].items()):
+            child = agent["sid"]
+            if engine == "codex":
+                data = self.mgr.codex.get(child)
+                if data is not None:
+                    data["cwd"] = cwd
+                    self.mgr.codex.save(data)
+            elif engine == "api":
+                data = self.mgr.api.get(child)
+                if data is not None:
+                    data["cwd"] = cwd
+                    self.mgr.api.save(data)
+            else:
+                self._restart_claude(agent)
+        self.data.update(cwd=cwd, folder=folder, projectId=project_id)
+        self.save()
+        self._publish_snapshot()
+
+    def _restart_claude(self, agent: dict) -> None:
+        """Новая нативная сессия Claude в текущей папке чата; история уйдёт в неё при следующем ходе."""
+        old = agent["sid"]
+        prefs = dict(getattr(self.mgr.prefs, "data", {}).get(old) or {})
+        self.store.owners.pop(old, None)
+        new = str(uuid.uuid4())
+        agent.update(sid=new, cursor=0, seen_users=[])
+        agent.pop("state", None)
+        self.store.owners[new] = self
+        self.mgr.accounts.bind(new, self.data.get("accounts", {}).get("claude"))
+        self.mgr.prefs.initialize(new, "claude")
+        if prefs:
+            self.mgr.prefs.set(new, **{k: v for k, v in prefs.items() if k in ("model", "mode", "effort") and v is not None})
+
+    def _publish_snapshot(self) -> None:
+        self.mgr._publish(self.sid, self.snapshot())
+        self.mgr.publish_all({"type": "sessions_changed"})
 
     def save(self):
         self.data["running"] = self.busy

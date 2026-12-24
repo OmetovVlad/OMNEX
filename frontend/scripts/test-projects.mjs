@@ -26,7 +26,7 @@ const chat = (id, title, folder, projectId) => ({
   accounts: { claude: 'c1', codex: null }, profile: 'c1', running: false,
 })
 const sessions = [
-  chat('c1', 'Работа в доп. папке', A2, 'alpha'),
+  { ...chat('c1', 'Работа в доп. папке', A2, 'alpha'), hasMessages: true },
   chat('c2', 'Заметки в папке', NOTES, null),
   chat('c3', 'Просто чат', null, null),
   chat('c4', 'Чат Beta', B1, 'beta'),
@@ -49,7 +49,8 @@ const newProject = (name, folders) => {
 }
 const snapshot = (session) => ({
   type: 'snapshot', sid: session.id, cwd: session.cwd, folder: session.folder, projectId: session.projectId ?? null,
-  engine: session.engine, unified: true, accounts: session.accounts, seq: 0, items: [],
+  engine: session.engine, unified: true, accounts: session.accounts, seq: 0,
+  items: session.hasMessages ? [{ kind: 'text', id: 'answer', text: 'Ответ ассистента' }] : [],
   prefs: { model: null, mode: 'default', effort: null }, state: { running: false, queued: 0, model: null, started: null },
 })
 let socket
@@ -293,6 +294,54 @@ try {
   await page.getByRole('heading', { name: /Чат в проекте «Omega»/ }).waitFor()
 
   // В «Избранном» проекта больше нет — и в списке чатов тоже.
+  // Фаза 2: у чата с сообщениями папку тоже можно сменить — с предупреждением о новой нативной сессии Claude.
+  await nav.getByRole('button').filter({ hasText: 'Работа в доп. папке' }).click()
+  await page.getByText('Ответ ассистента', { exact: true }).waitFor()
+  const liveFolderBtn = page.getByRole('button', { name: 'Папка или проект сессии' })
+  await liveFolderBtn.waitFor()
+  assert.equal(await liveFolderBtn.isDisabled(), false)
+  const dialogs = []
+  let acceptNext = false
+  page.on('dialog', async (dialog) => {
+    dialogs.push(dialog.message())
+    if (acceptNext) await dialog.accept()
+    else await dialog.dismiss()
+  })
+  const bindsBefore = calls.filter((call) => call.call === 'bindSession').length
+  await liveFolderBtn.click()
+  await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).click()
+  await page.waitForTimeout(100)
+  assert.equal(dialogs.length, 1, 'Отмена в предупреждении не меняет папку')
+  assert.match(dialogs[0], /Claude начнёт новую нативную сессию/)
+  assert.equal(calls.filter((call) => call.call === 'bindSession').length, bindsBefore, 'PATCH не отправлен после отмены')
+  acceptNext = true
+  await liveFolderBtn.click()
+  const liveBind = page.waitForResponse((r) => r.url().endsWith('/api/sessions/c1/folder') && r.request().method() === 'PATCH')
+  await page.getByRole('menuitemradio', { name: /^Beta/ }).first().click()
+  assert.equal((await liveBind).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: 'c1', cwd: B1, projectId: 'beta' })
+  await liveFolderBtn.getByText('Beta', { exact: true }).waitFor()
+  // Чат переехал в проект Beta.
+  await page.waitForFunction(() => {
+    const nav = document.querySelector('nav[aria-label="Чаты и проекты"]')
+    const text = nav ? nav.innerText : ''
+    return text.indexOf('Работа в доп. папке') > text.indexOf('Beta')
+  })
+  // Пока агент отвечает, кнопка смены папки недоступна.
+  const stateEvent = (seq, running) => JSON.stringify({
+    type: 'event', sid: 'c1', seq, ev: { op: 'state', running, queued: 0, model: null, started: null },
+  })
+  socket.send(stateEvent(1, true))
+  await page.waitForFunction(() => {
+    const button = document.querySelector('button[aria-label="Папка или проект сессии"]')
+    return !!button && button.disabled
+  })
+  socket.send(stateEvent(2, false))
+  await page.waitForFunction(() => {
+    const button = document.querySelector('button[aria-label="Папка или проект сессии"]')
+    return !!button && !button.disabled
+  })
+
   assert.deepEqual(errors, [])
   console.log('projects: ok')
 } finally {

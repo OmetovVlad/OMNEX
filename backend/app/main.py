@@ -555,7 +555,12 @@ async def session_folder(sid: str, body: SessionFolder) -> dict:
         raise HTTPException(404, "Сессия не найдена")
     folder, project_id = _resolve_session_folder(chat, body)
     try:
-        chat.set_folder(folder, project_id)
+        if chat.items:
+            # Смена папки/проекта у непустого чата: воркеры останавливаются, cwd обновляется,
+            # Claude получает новую нативную сессию, Codex продолжает тред в новой папке.
+            await chat.move(folder, project_id)
+        else:
+            chat.set_folder(folder, project_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return chat.snapshot()
