@@ -240,9 +240,9 @@ try {
   await page.getByRole('menuitem', { name: 'Настроить проект…' }).click()
   const edit = page.getByRole('dialog', { name: 'Проект «Alpha»' })
   await edit.getByLabel('Название').fill('Alpha Pro')
-  // Проводник открыт на основной папке проекта: выбираем вложенную папку Delta.
+  // Выбор папки открыт на основной папке проекта: выбираем вложенную папку Delta.
   const editExplorer = edit.locator('.explorer')
-  await editExplorer.locator('[data-entry]').filter({ hasText: 'Delta' }).click()
+  await editExplorer.locator('[aria-label="Вложенные папки"]').getByRole('button', { name: 'Delta', exact: true }).click()
   await editExplorer.getByRole('button', { name: 'Добавить папку' }).click()
   const deltaRow = edit.locator('div.flex.items-center.gap-2.rounded-xl.border').filter({ hasText: DELTA })
   await deltaRow.getByRole('button', { name: 'Основная' }).click()
@@ -275,7 +275,6 @@ try {
   const newDialog = page.getByRole('dialog', { name: 'Новый проект' })
   await newDialog.getByLabel('Название').fill('Omega')
   const omegaExplorer = newDialog.locator('.explorer')
-  await omegaExplorer.getByRole('button', { name: 'Рабочий ПК' }).first().click()
   await omegaExplorer.getByRole('button', { name: /Omega/ }).first().click()
   await omegaExplorer.getByRole('button', { name: 'Добавить папку' }).click()
   const createOmega = page.waitForResponse((r) => r.url().endsWith('/api/projects') && r.request().method() === 'POST')

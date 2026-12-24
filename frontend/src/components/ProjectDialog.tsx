@@ -5,12 +5,12 @@ import { folderLabel, primaryFolder } from '../lib/sessions'
 import { addProjectFolder, closeProjectDialog, createProject, deleteProject, removeProjectFolder, renameProject, setProjectPrimary, setSessionFolder, toast, useStore } from '../store'
 
 import { errorBox, ghost, input, primary } from './Accounts'
-import { FileExplorer } from './FileExplorer'
+import { FolderChooser } from './FolderChooser'
 import { Window, WindowBody } from './Window'
 
 /**
- * Окно проекта: название и папки (одна основная). Папка добавляется в проводнике — том же, что и
- * в панели «Рабочий ПК»; видны только разрешённые папки. Для нового проекта папки ещё не сохранены —
+ * Окно проекта: название и папки (одна основная). Папка выбирается в компактном списке разрешённых
+ * папок (те же PROJECT_ROOTS, что и в панели «Рабочий ПК»). Для нового проекта папки ещё не сохранены —
  * кнопка «Создать проект» записывает проект в data/projects.json. Файлы на диске не удаляются.
  * Если окно открыто для пустого чата (dialog.sessionId), после создания проекта чат сразу
  * привязывается к его основной папке.
@@ -160,18 +160,17 @@ export function ProjectDialog() {
                 </div>
               )
             })}
-            {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — выберите её в проводнике ниже</div>}
+            {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — выберите её ниже</div>}
           </div>
         </div>
         <div>
           <div className="overflow-hidden rounded-xl border border-line">
-            <div className="h-[320px]">
-              <FileExplorer
-                mode="folder"
-                title="Выбрать папку"
-                pickLabel="Добавить папку"
+            <div className="h-[320px] min-h-0">
+              <FolderChooser
                 initialPath={folders[0] || undefined}
-                onPickFolder={(path) => addFolder(path)}
+                added={folders}
+                pickLabel="Добавить папку"
+                onPick={(path) => addFolder(path)}
               />
             </div>
           </div>
