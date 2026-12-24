@@ -51,18 +51,18 @@ backend/data/
   → `data/chats/<sid>` с обновлением `cwd` и переносом транскриптов Claude
   (`claude_agent_sdk._internal.sessions._sanitize_path`). Ничего не удаляем; при сбое переноса
   оставляем старый путь и пишем warning. DoD: `scripts/test_projects_migration.py`.
-- [ ] **3. API (1.5 д).** `GET/POST /api/projects`, `PATCH/DELETE /api/projects/{id}`,
+- [x] **3. API (1.5 д).** `GET/POST /api/projects`, `PATCH/DELETE /api/projects/{id}`,
   `POST/DELETE /api/projects/{id}/folders`, `POST /api/projects/{id}/primary`,
   `POST /api/projects/{id}/hidden`, `GET /api/projects/known-folders` (старый плоский скан
   `PROJECT_ROOTS`). `POST /api/sessions {cwd?, projectId?, engine}`; `PATCH /api/sessions/{sid}/folder
   {cwd?, projectId?}` (только пустой чат); `/api/sessions` отдаёт `projectId` и фильтр
   `?projectId=null`. Старые `GET /api/projects`-скан и `/api/projects/hidden` удаляются.
   DoD: `scripts/test_projects_api.py`.
-- [ ] **4. Чаты и `data/chats` (1–1.5 д).** `Conversations.create`/`set_folder`: `folder: null` →
+- [x] **4. Чаты и `data/chats` (1–1.5 д).** `Conversations.create`/`set_folder`: `folder: null` →
   `data/chats/<sid>`; `projectId` в JSON, `session_list`, `snapshot`. Семантика
   `new_session`/`session_folder` в `main.py`. DoD: `scripts/test_conversations.py`,
   `scripts/test_project_sessions.py`.
-- [ ] **5. Движки и инструменты (2–3 д).** `add_dirs` в `runner.py`/`codex.py`; `providers.py` и
+- [x] **5. Движки и инструменты (2–3 д).** `add_dirs` в `runner.py`/`codex.py`; `providers.py` и
   `api_tools.inside` — все папки проекта; `skills`/`agent_defs` и `/caps` — агрегация по папкам
   (простой чат — только user scope); `delegation` — ключ по `projectId`; git-репозиторий проекта;
   терминал, задания, сценарии, chat_files/browser. DoD: `test_agent_defs`, `test_caps`,

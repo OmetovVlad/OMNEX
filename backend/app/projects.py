@@ -41,6 +41,24 @@ def suggest_name(path: str) -> str:
     return Path(path).name or str(path)
 
 
+def extra_folders(folders, cwd: str | None, *extra: str) -> list[str]:
+    """Папки, которые движку надо добавить помимо основной cwd: остальные папки проекта и extra.
+
+    Порядок сохраняется, дубликаты (включая саму cwd) убираются.
+    """
+    seen = {norm_path(cwd)} if cwd else set()
+    out = []
+    for path in (*(folders or ()), *extra):
+        if not path:
+            continue
+        key = norm_path(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(path)
+    return out
+
+
 class Projects:
     def __init__(self, cfg, on_change: Callable[[list[dict]], None] | None = None):
         self.cfg = cfg

@@ -992,6 +992,7 @@ async def skills_all(engine: Literal["claude", "codex"] = "claude") -> dict:
     def collect() -> dict:
         dirs = [s.cwd for s in sessinfo.list_sessions(None, None) if s.cwd and cfg.path_allowed(s.cwd)]
         dirs += [s["cwd"] for s in mgr.codex.list() if s.get("cwd") and cfg.path_allowed(s["cwd"])]
+        dirs += [f["path"] for p in mgr.projects.public() for f in p["folders"] if cfg.path_allowed(f["path"])]
         for root in cfg.project_roots:
             r = Path(root)
             if root != "*" and r.is_dir():
@@ -1065,6 +1066,7 @@ async def agent_defs_all(engine: Literal["claude", "codex"] = "claude") -> dict:
     def collect() -> dict:
         dirs = [s.cwd for s in sessinfo.list_sessions(None, None) if s.cwd and cfg.path_allowed(s.cwd)]
         dirs += [s["cwd"] for s in mgr.codex.list() if s.get("cwd") and cfg.path_allowed(s["cwd"])]
+        dirs += [f["path"] for p in mgr.projects.public() for f in p["folders"] if cfg.path_allowed(f["path"])]
         for root in cfg.project_roots:
             r = Path(root)
             if root != "*" and r.is_dir():
@@ -1362,7 +1364,13 @@ class GitStash(GitPath):
 
 @app.post("/api/git/repos", dependencies=[Depends(require_auth)])
 async def git_repos(body: GitRepos) -> list[dict]:
-    return await asyncio.to_thread(gitops.repos, cfg, body.paths)
+    # Репозиторий проекта может быть в любой из его папок, а не только в папке чата.
+    paths = list(body.paths)
+    for path in body.paths:
+        project = mgr.projects.find_by_folder(path)
+        if project:
+            paths += [folder["path"] for folder in project["folders"]]
+    return await asyncio.to_thread(gitops.repos, cfg, paths)
 
 @app.get("/api/git/status", dependencies=[Depends(require_auth)])
 async def git_status(path: str) -> dict:
