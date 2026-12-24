@@ -47,7 +47,8 @@ backend/data/
   WS `projects_changed`. DoD: `scripts/test_projects.py`.
 - [x] **2. Миграция (1 д).** `backend/app/projects_migrate.py`, однократно при старте без
   `projects.json`: папки из чатов/codex/api → проекты (папки-контейнеры, внутри которых лежат другие
-  папки-кандидаты, проектами не становятся — их чаты остаются чатами с папкой); `projectId` всем
+  папки-кандидаты, проектами не становятся — их чаты остаются чатами с папкой; папка со своим
+  git-репозиторием — всегда проект); `projectId` всем
   чатам; `hidden-projects.json`
   → `hidden/hiddenAt` (запись `{path: null}` игнорируется); `data/workspaces/<sid>` простых чатов
   → `data/chats/<sid>` с обновлением `cwd` и переносом транскриптов Claude

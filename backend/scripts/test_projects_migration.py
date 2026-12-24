@@ -222,6 +222,28 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(read_json(self.data_dir / "conversations" / "c-nested.json")["projectId"],
                          projects.find_by_folder(str(nested))["id"])
 
+    def test_git_repository_with_nested_chat_folder_is_a_project(self):
+        # Чат в подпапке (docs) не превращает сам репозиторий в каталог проектов.
+        repo, worktree = self.projects_root / "repo", self.projects_root / "worktree"
+        for folder in (repo, worktree):
+            (folder / "docs").mkdir(parents=True)
+            for name, path in ((folder.name, folder), (f"{folder.name}-docs", folder / "docs")):
+                write_json(self.data_dir / "conversations" / f"c-{name}.json",
+                           {"id": f"c-{name}", "cwd": str(path), "folder": str(path), "items": []})
+        (repo / ".git").mkdir()
+        (worktree / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        # общая папка над ними — без репозитория, она по-прежнему контейнер
+        write_json(self.data_dir / "conversations" / "c-root.json",
+                   {"id": "c-root", "cwd": str(self.projects_root), "folder": str(self.projects_root), "items": []})
+        self.run_migration()
+        projects = Projects(self.cfg)
+        for folder in (repo, worktree):
+            for name, path in ((folder.name, folder), (f"{folder.name}-docs", folder / "docs")):
+                self.assertEqual(read_json(self.data_dir / "conversations" / f"c-{name}.json")["projectId"],
+                                 projects.find_by_folder(str(path))["id"])
+        self.assertIsNone(projects.find_by_folder(str(self.projects_root)))
+        self.assertNotIn("projectId", read_json(self.data_dir / "conversations" / "c-root.json"))
+
     def test_same_folder_names_get_distinct_project_names(self):
         other = self.projects_root / "group"
         duplicate = other / "alpha"

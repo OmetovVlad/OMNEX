@@ -175,11 +175,13 @@ def _move_workspace(cfg, refs: dict[str, list[tuple[str, Path, dict]]], claude_d
 def _without_containers(candidates: dict[str, str]) -> dict[str, str]:
     """Убирает папки-контейнеры: в них лежат другие папки-кандидаты, это каталог проектов, а не проект.
 
-    Чаты в такой папке остаются чатами с папкой без проекта.
+    Папка со своим git-репозиторием — проект, даже если чаты открывали и в её подпапках (например, в docs).
+    Чаты в папке-контейнере остаются чатами с папкой без проекта.
     """
     paths = {key: Path(key) for key in candidates}
     containers = {key for key, path in paths.items()
-                  if any(other != key and other_path.is_relative_to(path) for other, other_path in paths.items())}
+                  if any(other != key and other_path.is_relative_to(path) for other, other_path in paths.items())
+                  and not (Path(candidates[key]) / ".git").exists()}  # у worktree и submodule .git — файл
     if containers:
         log.info("Папки-контейнеры остаются без проекта: %s",
                  ", ".join(sorted(candidates[key] for key in containers)))
