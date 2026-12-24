@@ -57,6 +57,8 @@ export function FolderChooser({ initialPath, pickLabel = 'Добавить па�
   }, [path, revision])
 
   const ready = !loading && !error && !!listing && samePath(listing.requested, path)
+  // Родитель разрешённых папок показывается только как путь к ним — выбрать его нельзя.
+  const selectable = ready && listing.allowed !== false
   const currentPath = listing?.path || path
   const folders = useMemo(() => sortEntries((listing?.entries || []).filter((entry) => entry.dir), 'name', false), [listing])
   const crumbs = useMemo(() => breadcrumbs(currentPath), [currentPath])
@@ -203,13 +205,13 @@ export function FolderChooser({ initialPath, pickLabel = 'Добавить па�
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs text-muted" title={currentPath || ''}>{currentPath || 'Выберите папку'}</div>
           <div className="mt-0.5 truncate text-[10px] text-faint">
-            {path ? (ready ? `Вложенных папок: ${folders.length}` : loading ? 'Загрузка…' : '') : 'Начните с разрешённой папки'}
+            {path ? (ready ? (selectable ? `Вложенных папок: ${folders.length}` : 'Откройте папку из цепочки ниже') : loading ? 'Загрузка…' : '') : 'Начните с разрешённой папки'}
           </div>
         </div>
-        <button type="button" className="explorer-primary inline-flex items-center gap-1.5" disabled={!ready || !currentPath || already}
+        <button type="button" className="explorer-primary inline-flex items-center gap-1.5" disabled={!selectable || !currentPath || already}
           title={already ? 'Эта папка уже есть в проекте' : currentPath || undefined}
           onClick={() => onPick(currentPath)}>
-          <FolderOpen size={14} /> {already ? 'Уже в проекте' : pickLabel}
+          <FolderOpen size={14} /> {already ? 'Уже в проекте' : selectable ? pickLabel : 'Выберите папку из списка'}
         </button>
       </footer>
     </section>

@@ -48,7 +48,8 @@ class FilesystemTests(unittest.TestCase):
         listing = fs.listing(self.cfg, str(self.allowed))
         self.assertEqual([e['name'] for e in listing['entries']], ['project', 'readme.txt'])
         self.assertEqual(listing['hidden_count'], 1)
-        self.assertIsNone(listing['parent'])
+        # Родитель разрешённой папки доступен как путь к ней (см. test_ancestor_folders_*).
+        self.assertEqual(listing['parent'], str(self.root.resolve()))
         self.assertEqual(len(fs.listing(self.cfg, str(self.allowed), True)['entries']), 3)
 
     def test_preview_encodings_and_html_are_plain_text(self):
@@ -89,10 +90,27 @@ class FilesystemTests(unittest.TestCase):
         outside = self.root / 'outside.txt'
         outside.write_text('outside')
         self.assert_status(403, fs.preview, self.cfg, str(outside))
-        self.assert_status(403, fs.listing, self.cfg, str(self.root))
+        sibling = self.root / 'sibling'
+        sibling.mkdir()
+        self.assert_status(403, fs.listing, self.cfg, str(sibling))
         self.assert_status(403, fs.resolve, self.cfg, str(self.allowed / '..' / 'outside.txt'))
         self.assert_status(404, fs.preview, self.cfg, str(self.allowed / 'missing.txt'))
         self.assert_status(400, fs.preview, self.cfg, str(self.allowed))
+
+    def test_ancestor_folders_show_only_the_way_to_allowed_roots(self):
+        # Как /home/user над /home/user/Projects и /home/user/Obsidian: видна только цепочка к разрешённым папкам.
+        other = self.root / 'other'
+        other.mkdir()
+        (other / 'secret.txt').write_text('secret', 'utf-8')
+        (self.root / 'note.txt').write_text('note', 'utf-8')
+        parent = fs.listing(self.cfg, str(self.root))
+        self.assertEqual([e['name'] for e in parent['entries']], [self.allowed.name])
+        self.assertTrue(parent['entries'][0]['dir'])
+        self.assertFalse(parent['allowed'])
+        self.assertTrue(fs.listing(self.cfg, str(self.allowed))['allowed'])
+        self.assertEqual(parent['parent'], str(self.root.resolve().parent))
+        self.assertEqual(fs.resolve(self.cfg, str(self.root))['dir'], True)
+        self.assert_status(403, fs.preview, self.cfg, str(other / 'secret.txt'))
 
     def test_full_access_opens_files_outside_project_roots(self):
         outside = self.root / 'outside.txt'
