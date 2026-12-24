@@ -527,6 +527,10 @@ class ApiModelSelection(BaseModel):
     enabled: bool
 
 
+class ApiManualOnly(BaseModel):
+    enabled: bool
+
+
 @app.put("/api/accounts/{account_id}/models/manual", dependencies=[Depends(require_auth)])
 async def accounts_set_manual_model(account_id: str, body: ApiModelSelection) -> dict:
     try:
@@ -535,6 +539,18 @@ async def accounts_set_manual_model(account_id: str, body: ApiModelSelection) ->
         raise HTTPException(400, str(exc)) from None
     except OSError:
         raise HTTPException(500, "Не удалось сохранить модель") from None
+    mgr.accounts_changed()
+    return mgr.accounts.public()
+
+
+@app.put("/api/accounts/{account_id}/models/manual-only", dependencies=[Depends(require_auth)])
+async def accounts_set_manual_only(account_id: str, body: ApiManualOnly) -> dict:
+    try:
+        mgr.accounts.set_api_manual_only(account_id, body.enabled)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except OSError:
+        raise HTTPException(500, "Не удалось сохранить настройку") from None
     mgr.accounts_changed()
     return mgr.accounts.public()
 

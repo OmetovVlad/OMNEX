@@ -39,7 +39,6 @@ export function Providers({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [modelId, setModelId] = useState('')
-  const [showOnlyManual, setShowOnlyManual] = useState(false)
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key)
@@ -80,6 +79,14 @@ export function Providers({ onClose }: { onClose: () => void }) {
     }))
     if (enabled) setModelId('')
     toast(enabled ? 'Модель добавлена' : 'Модель убрана из добавленных вручную')
+  })
+  const toggleManualOnly = (account: AccountInfo) => run('manual-only', async () => {
+    const enabled = !(account.only_manual_models ?? false)
+    applyAccounts(await api<AccountsState>(`/api/accounts/${account.id}/models/manual-only`, {
+      method: 'PUT',
+      json: { enabled },
+    }))
+    toast(enabled ? 'Показываю только добавленные вручную' : 'Показываю все модели')
   })
   const remove = (account: AccountInfo) => {
     if (!window.confirm(`Удалить API-провайдер «${account.name}»? Чаты останутся, но этот агент в них станет недоступен.`)) return
@@ -194,13 +201,13 @@ export function Providers({ onClose }: { onClose: () => void }) {
                             </form>
                             {models.length > 0 && (
                               <div className="space-y-2">
-                                <button type="button" onClick={() => setShowOnlyManual(!showOnlyManual)}
-                                  className={`flex items-center gap-2 rounded-full border px-2 py-1 text-xs ${showOnlyManual ? 'bg-surface2 text-fg border-accent' : 'border-line text-muted hover:bg-surface2 hover:text-fg'}`}>
-                                  <EyeOff size={12} className={showOnlyManual ? 'text-accent' : 'text-muted'} />
-                                  <span>{showOnlyManual ? 'Все модели' : 'Только вручную'}</span>
+                                <button type="button" onClick={() => toggleManualOnly(a)}
+                                  className={`flex items-center gap-2 rounded-full border px-2 py-1 text-xs ${a.only_manual_models ? 'bg-surface2 text-fg border-accent' : 'border-line text-muted hover:bg-surface2 hover:text-fg'}`}>
+                                  <EyeOff size={12} className={a.only_manual_models ? 'text-accent' : 'text-muted'} />
+                                  <span>{a.only_manual_models ? 'Все модели' : 'Только вручную'}</span>
                                 </button>
                                 <div className="max-h-48 overflow-y-auto rounded-xl border border-line bg-surface px-3 py-2 text-xs">
-                                  {(showOnlyManual ? models.filter((m) => m.manual) : models).map((m) => (
+                                  {((a.only_manual_models ?? false) ? models.filter((m) => m.manual) : models).map((m) => (
                                     <div key={m.value} className="flex min-h-7 items-center gap-2">
                                       <div className="min-w-0 flex-1" title={m.value}>
                                         <div className="truncate">{m.displayName}</div>
@@ -214,7 +221,7 @@ export function Providers({ onClose }: { onClose: () => void }) {
                                       </>}
                                     </div>
                                   ))}
-                                  {showOnlyManual && !models.some((m) => m.manual) && <div className="text-faint">Нет моделей, добавленных вручную</div>}
+                                  {(a.only_manual_models ?? false) && !models.some((m) => m.manual) && <div className="text-faint">Нет моделей, добавленных вручную</div>}
                                 </div>
                               </div>
                             )}

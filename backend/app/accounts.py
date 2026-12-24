@@ -107,6 +107,7 @@ class Account:
     base_url: str | None = None
     models: tuple = ()
     manual_model_ids: tuple[str, ...] = ()
+    only_manual_models: bool = False
 
     @property
     def home(self) -> Path:
@@ -587,6 +588,15 @@ class Accounts:
             self.items[account_id] = account
             raise
 
+    def set_api_manual_only(self, account_id: str, enabled: bool) -> None:
+        account = self.require(account_id, "api")
+        self.items[account_id] = replace(account, only_manual_models=bool(enabled))
+        try:
+            self._save()
+        except OSError:
+            self.items[account_id] = account
+            raise
+
     @staticmethod
     def valid_name(name: str) -> str:
         if not 0 < len(name.strip()) <= 120:
@@ -650,7 +660,7 @@ class Accounts:
             {"id": a.id, "engine": a.engine, "name": a.name, "email": a.email, "kind": a.kind,
              "isDefault": a.id == self.defaults[a.engine],
              "status": self._cache.get(a.id, (0, "logged_out" if a.kind == "managed" else "error"))[1],
-             **({"base_url": a.base_url, "models": _public_models(a)} if a.engine == "api" else {})}
+             **({"base_url": a.base_url, "models": _public_models(a), "only_manual_models": a.only_manual_models} if a.engine == "api" else {})}
             for a in self.items.values()]}
 
     def local_login_available(self) -> bool:

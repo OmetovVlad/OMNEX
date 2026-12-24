@@ -53,7 +53,7 @@ export type AccountIds = Record<Engine, string | null> & { api?: string | null }
 export type AccountInfo = {
   id: string; engine: AgentEngine; name: string; email: string | null
   /** Только у API-провайдеров. */
-  base_url?: string | null; models?: ModelInfo[]
+  base_url?: string | null; models?: ModelInfo[]; only_manual_models?: boolean
   kind: 'system' | 'managed' | 'token' | 'api'; status: 'ok' | 'logged_out' | 'expired' | 'error'; isDefault: boolean
 }
 export type AccountsState = { accounts: AccountInfo[]; defaultAccount: AccountIds }
