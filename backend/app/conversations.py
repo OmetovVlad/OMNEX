@@ -319,10 +319,13 @@ class Conversation:
         self.add(item)
         if self.data["title"] == "Новый чат":
             self.data["title"] = text[:100] or "Вложения"
+        self.data["updated"] = int(time.time() * 1000)
         self.queue.put_nowait((child, engine, text, images, index, api_mentions))
         self.busy = True
         self.save()
         self.emit({"op": "state", **self.state()})
+        # чат со своим сообщением сразу виден в списке чатов — без ожидания ответа модели
+        self.mgr.publish_all({"type": "sessions_changed"})
         self.mgr._publish_all({"type": "status", "sid": self.sid, "running": True})
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self.run(), name=f"conversation:{self.sid}")

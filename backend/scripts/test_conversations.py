@@ -155,6 +155,19 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         restored = Conversations(self.mgr).get("shared")
         self.assertEqual(restored.snapshot()["folder"], self.temp.name)
 
+    async def test_chat_with_first_message_is_listed_before_model_reply(self):
+        FakeWorker.gate = asyncio.Event()  # модель ещё не ответила
+        self.assertEqual([s for s in self.mgr.conversations.session_list() if s["id"] == "shared"], [])
+        await self.mgr.send("shared", "hello right now", None, engine="claude")
+        listed = next(s for s in self.mgr.conversations.session_list() if s["id"] == "shared")
+        self.assertEqual(listed["title"], "hello right now")
+        messages = []
+        while not self.conn.queue.empty():
+            messages.append(self.conn.queue.get_nowait())
+        self.assertIn({"type": "sessions_changed"}, messages)
+        FakeWorker.gate.set()
+        await self.finish()
+
     async def test_roundtrip_handoff_and_reload(self):
         await self.mgr.send("shared", "Design it", None, engine="claude")
         await self.finish()

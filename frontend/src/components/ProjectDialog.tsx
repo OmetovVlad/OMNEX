@@ -1,31 +1,28 @@
-import { Check, FolderOpen, Plus, Star, Trash2 } from '../lib/icons'
-import { useMemo, useState } from 'react'
+import { Check, FolderOpen, Star, Trash2 } from '../lib/icons'
+import { useState } from 'react'
 import { foldPath } from '../lib/format'
 import { folderLabel, primaryFolder } from '../lib/sessions'
 import { addProjectFolder, closeProjectDialog, createProject, deleteProject, removeProjectFolder, renameProject, setProjectPrimary, toast, useStore } from '../store'
 
 import { errorBox, ghost, input, primary } from './Accounts'
-import { FileBrowser } from './FileBrowser'
+import { FileExplorer } from './FileExplorer'
 import { Window, WindowBody } from './Window'
 
 /**
- * Окно проекта: название и папки (одна основная). Для нового проекта папки ещё не сохранены —
- * кнопка «Создать проект» записывает проект в data/projects.json. Файлы на диске не трогаются.
+ * Окно проекта: название и папки (одна основная). Папка добавляется в проводнике — том же, что и
+ * в панели «Рабочий ПК»; видны только разрешённые папки. Для нового проекта папки ещё не сохранены —
+ * кнопка «Создать проект» записывает проект в data/projects.json. Файлы на диске не удаляются.
  */
 export function ProjectDialog() {
   const dialog = useStore((s) => s.projectDialog)
   const projects = useStore((s) => s.projects)
-  const knownFolders = useStore((s) => s.knownFolders)
   const project = dialog?.id ? projects.find((item) => item.id === dialog.id) : undefined
   const [name, setName] = useState(project?.name ?? '')
   const [folders, setFolders] = useState<string[]>(() => (project ? project.folders.map((folder) => folder.path) : []))
   const [primaryPath, setPrimaryPath] = useState<string | null>(project ? primaryFolder(project) : null)
-  const [draft, setDraft] = useState('')
-  const [browse, setBrowse] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const close = () => closeProjectDialog()
-  const suggestions = useMemo(() => knownFolders.filter((folder) => !folders.some((path) => foldPath(path) === foldPath(folder.path))), [knownFolders, folders])
 
   const addFolder = (path: string) => {
     const value = path.trim()
@@ -37,7 +34,6 @@ export function ProjectDialog() {
     setError('')
     setFolders((previous) => [...previous, value])
     setPrimaryPath((previous) => previous ?? value)
-    setDraft('')
   }
 
   const removeFolder = (path: string) => {
@@ -100,18 +96,6 @@ export function ProjectDialog() {
     }
   }
 
-  if (browse) {
-    return (
-      <FileBrowser
-        mode="folder"
-        title="Папка проекта"
-        pickLabel="Выбрать папку"
-        onClose={() => setBrowse(false)}
-        onPickFolder={(path) => { setBrowse(false); addFolder(path) }}
-      />
-    )
-  }
-
   return (
     <Window
       id="project-dialog"
@@ -119,7 +103,7 @@ export function ProjectDialog() {
       icon={<FolderOpen size={16} />}
       onClose={close}
       mobile="sheet"
-      size={{ w: 520, h: 560 }}
+      size={{ w: 600, h: 700 }}
       min={{ w: 380, h: 320 }}
     >
       <WindowBody className="space-y-4 pt-4">
@@ -164,27 +148,20 @@ export function ProjectDialog() {
                 </div>
               )
             })}
-            {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — добавьте хотя бы одну</div>}
+            {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — выберите её в проводнике ниже</div>}
           </div>
-          <div className="mt-2 flex items-center gap-2">
-            <input
-              className={input}
-              list="project-folders-known"
-              placeholder="Путь к папке на ПК…"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFolder(draft) } }}
-              disabled={busy}
-            />
-            <datalist id="project-folders-known">
-              {suggestions.map((folder) => <option key={folder.path} value={folder.path}>{folder.name}</option>)}
-            </datalist>
-            <button type="button" className={ghost} disabled={busy || !draft.trim()} onClick={() => addFolder(draft)} title="Добавить папку">
-              <Plus size={14} /> Добавить
-            </button>
-            <button type="button" className={ghost} disabled={busy} onClick={() => setBrowse(true)} title="Выбрать папку в проводнике">
-              <FolderOpen size={14} /> Обзор…
-            </button>
+        </div>
+        <div>
+          <div className="overflow-hidden rounded-xl border border-line">
+            <div className="h-[320px]">
+              <FileExplorer
+                mode="folder"
+                title="Выбрать папку"
+                pickLabel="Добавить папку"
+                initialPath={folders[0] || undefined}
+                onPickFolder={(path) => addFolder(path)}
+              />
+            </div>
           </div>
           <p className="mt-1.5 text-[11px] leading-relaxed text-faint">
             Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.

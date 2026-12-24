@@ -59,6 +59,7 @@ await page.route('**/api/**', async (route) => {
   const path = url.pathname
   const method = request.method()
   const body = request.postData() ? request.postDataJSON() : undefined
+  if (path === '/api/ui-prefs' && method === 'PATCH') return route.fulfill({ json: { ok: true } })
   // --- проекты ---
   if (path === '/api/projects' && method === 'POST') {
     const created = newProject(body.name, body.folders)
@@ -112,6 +113,20 @@ await page.route('**/api/**', async (route) => {
     session.projectId = projectItem ? projectItem.id : null
     record('bindSession', { id: session.id, ...body })
     return route.fulfill({ json: snapshot(session) })
+  }
+  // --- проводник: разрешённые папки и содержимое каталогов ---
+  if (path === '/api/fs/roots') {
+    return route.fulfill({ json: { drives: [], places: [
+      { name: 'Gamma', path: GAMMA }, { name: 'Delta', path: DELTA }, { name: 'Alpha', path: A1 },
+    ] } })
+  }
+  if (path === '/api/fs/list') {
+    const target = url.searchParams.get('path') || ''
+    const entries = {
+      [A1]: [{ name: 'Delta', path: DELTA, dir: true, size: 0, mtime: 0, hidden: false }],
+      [GAMMA]: [], [DELTA]: [], [A2]: [], [B1]: [], [NOTES]: [],
+    }[target] || []
+    return route.fulfill({ json: { path: target, parent: null, entries, truncated: false, hidden_count: 0 } })
   }
   const data = {
     '/api/auth/me': { authenticated: true, totp: false },
@@ -205,13 +220,14 @@ try {
   assert.deepEqual(calls.at(-1), { call: 'bindSession', id: sessions[0].id, cwd: null, projectId: null })
   await folderBtn.getByText('Выбрать папку', { exact: true }).waitFor()
 
-  // Новый проект из кнопки «+» над списком проектов.
+  // Новый проект из кнопки «+» над списком проектов; папка выбирается в проводнике.
   await nav.getByRole('button', { name: 'Новый проект', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Новый проект' })
   await dialog.getByLabel('Название').fill('Gamma Project')
-  await dialog.getByPlaceholder('Путь к папке на ПК…').fill(GAMMA)
-  await dialog.getByRole('button', { name: 'Добавить' }).click()
-  await dialog.getByText('Gamma', { exact: true }).waitFor()
+  const explorer = dialog.locator('.explorer')
+  await explorer.getByRole('button', { name: new RegExp(GAMMA) }).first().click()
+  await explorer.getByRole('button', { name: 'Добавить папку' }).click()
+  await dialog.locator('div.flex.items-center.gap-2.rounded-xl.border').filter({ hasText: GAMMA }).waitFor()
   const createProject = page.waitForResponse((r) => r.url().endsWith('/api/projects') && r.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Создать проект' }).click()
   assert.equal((await createProject).status(), 200)
@@ -223,8 +239,10 @@ try {
   await page.getByRole('menuitem', { name: 'Настроить проект…' }).click()
   const edit = page.getByRole('dialog', { name: 'Проект «Alpha»' })
   await edit.getByLabel('Название').fill('Alpha Pro')
-  await edit.getByPlaceholder('Путь к папке на ПК…').fill(DELTA)
-  await edit.getByRole('button', { name: 'Добавить' }).click()
+  // Проводник открыт на основной папке проекта: выбираем вложенную папку Delta.
+  const editExplorer = edit.locator('.explorer')
+  await editExplorer.locator('[data-entry]').filter({ hasText: 'Delta' }).click()
+  await editExplorer.getByRole('button', { name: 'Добавить папку' }).click()
   const deltaRow = edit.locator('div.flex.items-center.gap-2.rounded-xl.border').filter({ hasText: DELTA })
   await deltaRow.getByRole('button', { name: 'Основная' }).click()
   const save = page.waitForResponse((r) => r.url().includes('/api/projects/') && r.request().method() !== 'GET' && r.url().endsWith('/primary'))

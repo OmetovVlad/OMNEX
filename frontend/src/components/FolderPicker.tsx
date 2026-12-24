@@ -22,7 +22,6 @@ export function FolderPicker({ anchor, selected, selectedProject, onPick, onClos
   onClose: () => void
 }) {
   const projects = useStore((s) => s.projects)
-  const knownFolders = useStore((s) => s.knownFolders)
   const sessions = useChatSessions()
   const hiddenProjects = useStore((s) => s.hiddenProjects)
   const engine = useStore((s) => s.engine)
@@ -44,8 +43,6 @@ export function FolderPicker({ anchor, selected, selectedProject, onPick, onClos
   const filteredProjects = visibleProjects.filter((project) => !search
     || project.name.toLowerCase().includes(search)
     || project.folders.some((folder) => folder.path.toLowerCase().includes(search)))
-  const filtered = knownFolders.filter((p) => p.path.toLowerCase().includes(search)
-    && (search || !recent.some((path) => foldPath(path) === foldPath(p.path))))
   const pick = async (folder: string | null, files: Uploaded[] = [], projectId: string | null = null) => {
     if (busy) return
     setBusy(true)
@@ -103,11 +100,7 @@ export function FolderPicker({ anchor, selected, selectedProject, onPick, onClos
         <div className="px-3 pt-2 pb-1 text-xs text-faint">Недавние папки</div>
         {recent.map((folder) => row(folder))}
       </>}
-      {filtered.length > 0 && <>
-        <div className="px-3 pt-2 pb-1 text-xs text-faint">Папки</div>
-        {filtered.map((p) => row(p.path, p.root ? p.path : p.name))}
-      </>}
-      {search && filtered.length === 0 && filteredProjects.length === 0 && <div className="px-3 py-4 text-center text-sm text-faint">Ничего не найдено</div>}
+      {search && filteredProjects.length === 0 && <div className="px-3 py-4 text-center text-sm text-faint">Ничего не найдено</div>}
     </div>
     <div className="border-t border-line px-1 pt-1">
       <button disabled={busy} onClick={() => setBrowse(true)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-surface2">

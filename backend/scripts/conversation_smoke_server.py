@@ -14,9 +14,12 @@ from fastapi.responses import RedirectResponse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 TEMP = tempfile.TemporaryDirectory(prefix="conversation-smoke-")
-os.environ.update(DATA_DIR=TEMP.name, AUTH_USER="smoke", AUTH_PASSWORD_HASH="unused",
+DATA, ROOT, DEMO = (Path(TEMP.name) / name for name in ("data", "projects", "projects/demo"))
+for folder in (DATA, DEMO):
+    folder.mkdir(parents=True, exist_ok=True)
+os.environ.update(DATA_DIR=str(DATA), AUTH_USER="smoke", AUTH_PASSWORD_HASH="unused",
     SECRET_KEY=secrets.token_hex(32), ALLOWED_ORIGINS="http://127.0.0.1:8792", PORT="8792",
-    PROJECT_ROOTS=TEMP.name, TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
+    PROJECT_ROOTS=str(ROOT), TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
 from test_conversations import FakeWorker
 
 # Accounts are migrated inside the temporary DATA_DIR; no CLI login is needed.
@@ -27,7 +30,9 @@ main.sessinfo.get_session_info = lambda *args: None
 main.mgr.codex_limits.get = AsyncMock(return_value=None)
 patch("app.runner.Worker", FakeWorker).start()
 patch("app.runner.CodexWorker", FakeWorker).start()
-chat = main.mgr.conversations.create("smoke-chat", TEMP.name, "claude")
+patch("app.runner.make_codex_worker", FakeWorker).start()  # Codex запускается через фабрику app-server
+project = main.mgr.projects.create("Демо", [str(DEMO)])
+chat = main.mgr.conversations.create("smoke-chat", str(DEMO), "claude", project_id=project["id"])
 
 
 @asynccontextmanager

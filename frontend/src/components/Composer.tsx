@@ -595,6 +595,7 @@ export function Composer({ view }: { view: SessionView }) {
               {running && !hasContent ? (
                 <button
                   title="Остановить (Esc)"
+                  aria-label="Остановить"
                   onClick={() => stop(view.sid)}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-surface2 text-fg hover:bg-line"
                 >
@@ -603,6 +604,7 @@ export function Composer({ view }: { view: SessionView }) {
               ) : (
                 <button
                   title={running ? 'Поставить в очередь (Enter)' : 'Отправить (Enter) · Shift+Enter — новая строка'}
+                  aria-label={running ? 'Поставить в очередь' : 'Отправить'}
                   disabled={switching || changingFolder || uploading || !hasContent || conn !== 'online'}
                   onClick={submit}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-accent text-on-accent transition-colors hover:bg-accent-hi disabled:bg-surface2 disabled:text-faint"
