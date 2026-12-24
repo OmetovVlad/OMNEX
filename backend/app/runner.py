@@ -18,7 +18,7 @@ from typing import Any
 
 import claude_agent_sdk as sdk
 
-from . import addons, sessinfo
+from . import addons, sessinfo, skills
 from .config import PERMISSION_MODES, Config
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
@@ -866,7 +866,7 @@ class Manager:
             self.publish(sid, snap)
             if info is None:
                 self.publish_all({"type": "sessions_changed"})
-        if skill_mentions and isinstance(worker, CodexWorker):
+        if skill_mentions and isinstance(worker, (CodexWorker, ApiWorker)):
             worker.send(text, images or [], skill_mentions=skill_mentions)
         else:
             worker.send(text, images or [])
@@ -920,9 +920,19 @@ class Manager:
             sid, cwd = chat.ensure_agent(chat.engine), chat.data["cwd"]
         if self.api.exists(sid):
             worker = self.workers.get(sid)
-            return {"engine": "api", "supports_compact": False, "supports_agents": False, "commands": [],
+            data = self.api.get(sid) or {}
+            cwd = cwd if chat else data.get("cwd")
+            if not self.cfg.path_allowed(cwd):
+                raise ValueError("Папка проекта не разрешена")
+            catalog = await asyncio.to_thread(skills.api_skills, cwd)
+            commands = [
+                {"name": name, "description": skill["description"], "builtin": False, "aliases": [],
+                 "argumentHint": "Codex" if skill["engine"] == "codex" else "Claude"}
+                for name, skill in catalog.items()
+            ]
+            return {"engine": "api", "supports_compact": False, "supports_agents": False, "commands": commands,
                     "agents": [], "mcp": [], "output_style": None,
-                    "context": {"categories": [], "total": worker.context if worker else (self.api.get(sid) or {}).get("context"),
+                    "context": {"categories": [], "total": worker.context if worker else data.get("context"),
                                 "max": None, "percentage": None}}
         if self.codex.exists(sid):
             data = self.codex.get(sid) or {}

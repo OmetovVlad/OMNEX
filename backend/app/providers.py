@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import api_tools
+from . import api_tools, skills
 
 if TYPE_CHECKING:
     from .runner import Manager
@@ -145,12 +145,14 @@ def fetch_models(base_url: str, token: str) -> list[dict]:
 
 def model_list(account) -> list[dict]:
     """Модели аккаунта в едином виде (старые записи хранились как id/name)."""
-    out = []
-    for m in account.models or ():
-        value = m.get("value") or m.get("id")
+    models = {}
+    for model in account.models or ():
+        value = model.get("value") or model.get("id")
         if value:
-            out.append({**m, "value": value, "displayName": m.get("displayName") or m.get("name") or value})
-    return out
+            models[value] = {**model, "value": value, "displayName": model.get("displayName") or model.get("name") or value}
+    for value in account.manual_model_ids:
+        models.setdefault(value, {"value": value, "displayName": value})["manual"] = True
+    return list(models.values())
 
 
 def protocol_for(model: str) -> str:
@@ -533,10 +535,10 @@ class ApiWorker:
                     continue
                 if job is None:
                     continue
-                text, images = job
+                text, images, skill_mentions = job
                 self._set_busy(True)
                 try:
-                    await self._turn(text, images)
+                    await self._turn(text, images, skill_mentions)
                 except ApiError as exc:
                     name = self.account.name if self.account else "Провайдер"
                     self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}",
@@ -573,7 +575,7 @@ class ApiWorker:
         self.cwd = cwd
         return cwd
 
-    async def _turn(self, text: str, images: list[dict]) -> None:
+    async def _turn(self, text: str, images: list[dict], skill_mentions: list[str] | None = None) -> None:
         self.account = account = self.mgr.account_for(self.sid, "api")
         model, info = self._model(account)
         self.model = model
@@ -595,6 +597,16 @@ class ApiWorker:
         turn_start = len(history)
         note = f"\n\n[приложено изображений: {len(images)}]" if images else ""
         turn: list[dict] = [{"role": "user", "content": (text or "(изображение)") + note}]
+        skill_context = ""
+        if skill_mentions:
+            catalog = await asyncio.to_thread(skills.api_skills, cwd, skill_mentions)
+            selected = [{"name": name, "path": catalog[name]["path"], "instructions": catalog[name]["body"]}
+                        for name in skill_mentions if name in catalog]
+            if selected:
+                skill_context = ("\n\nЛокальные скиллы, вызванные пользователем. Применяй их к текущей задаче "
+                                 "с учётом доступных инструментов и разрешений чата. "
+                                 "Относительные пути в скилле отсчитывай от его папки.\n"
+                                 + json.dumps(selected, ensure_ascii=False))
         total: dict[str, int] = {}
         open_items: dict[str, dict] = {}
         streamed = [False]
@@ -614,8 +626,12 @@ class ApiWorker:
             loop.call_soon_threadsafe(on_delta, kind, delta)
 
         async def request(proto: str, imgs: list[dict], tl) -> dict:
+            messages = history + turn
+            if skill_context:
+                user_message = messages[turn_start]
+                messages[turn_start] = {**user_message, "content": user_message["content"] + skill_context}
             return await asyncio.to_thread(stream_step, proto, account.base_url or "", account.token or "", model,
-                                           system_prompt(cwd, tl, model, account.name), history + turn, imgs, turn_start, tl,
+                                           system_prompt(cwd, tl, model, account.name), messages, imgs, turn_start, tl,
                                            self.cancel, emit, self.calls)
 
         def close_streams() -> None:
@@ -762,10 +778,10 @@ class ApiWorker:
                 fut.set_result(("deny", message, None))
 
     # --- управление ---
-    def send(self, text: str, images: list[dict]) -> None:
+    def send(self, text: str, images: list[dict], *, skill_mentions: list[str] | None = None) -> None:
         media = [f"data:{im['media_type']};base64,{im['data']}" for im in images]
         self._add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media})
-        self.queue.put_nowait((text, images))
+        self.queue.put_nowait((text, images, skill_mentions))
         if self.busy:
             self._emit({"op": "state", **self.state()})
 

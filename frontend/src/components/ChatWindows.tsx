@@ -21,10 +21,10 @@ export function ChatWindows() {
   const insert = (text: string) => { if (view) insertIntoComposer(view.sid, text) }
 
   return <>
-    {capsOpen && (view && view.engine !== 'api'
+    {capsOpen && (view
       ? <CapsPanel key={`${folder || ''}|${view.engine}`} sid={view.sid} onClose={() => closeWindow('caps')} onInsert={insert} />
       : <Placeholder id="caps" title="Возможности" icon={<Sparkles size={16} />}
-          text={view ? 'У API-провайдера нет скиллов, субагентов и MCP — они есть у Claude и Codex.' : 'Откройте чат — здесь появятся скиллы, агенты и MCP его проекта.'} />)}
+          text="Откройте чат — здесь появятся скиллы, агенты и MCP его проекта." />)}
     {teamOpen && (view && folder && supportsDelegation
       ? <DelegationDialog cwd={folder} onClose={() => closeWindow('team')} onInsert={insert} />
       : <Placeholder id="team" title="Исполнители проекта" icon={<UsersRound size={16} />}

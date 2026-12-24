@@ -84,9 +84,11 @@ export function ModelPicker({ view }: { view: SessionView }) {
   const isApi = view.engine === 'api'
   // У API-провайдера свой список моделей; у Claude и Codex — модели их CLI.
   const provider = useSessionAccountId(view.sid, 'api')
+  const providerAccount = useStore((s) => s.accounts.find((a) => a.id === provider))
   const providerModels = useStore((s) => s.accounts.find((a) => a.id === provider)?.models)
   const cliModels = useStore((s) => (view.engine === 'codex' ? s.meta?.codex_models : s.meta?.models))
   const models = (isApi ? providerModels : cliModels) || []
+  const onlyManual = providerAccount?.only_manual_models ?? false
   const [open, setOpen] = useState(false)
   const [more, setMore] = useState(false)
   const [query, setQuery] = useState('')
@@ -96,7 +98,8 @@ export function ModelPicker({ view }: { view: SessionView }) {
   const value = isApi ? apiCurrent?.value || 'default' : view.prefs.model || 'default'
   const q = query.trim().toLowerCase()
   // основные — алиасы (opus, sonnet…), прошлые версии — полные идентификаторы claude-…
-  const main = isApi ? models.filter((m) => !q || `${m.displayName} ${m.value}`.toLowerCase().includes(q)) : models.filter((m) => !m.value.startsWith('claude-'))
+  const apiOnly = isApi ? (onlyManual ? models.filter((m) => m.manual) : models) : models
+  const main = isApi ? apiOnly.filter((m) => !q || `${m.displayName} ${m.value}`.toLowerCase().includes(q)) : models.filter((m) => !m.value.startsWith('claude-'))
   const legacy = isApi ? [] : models.filter((m) => m.value.startsWith('claude-'))
   const row = (m: ModelInfo) => (
     <button

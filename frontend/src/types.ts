@@ -53,7 +53,7 @@ export type AccountIds = Record<Engine, string | null> & { api?: string | null }
 export type AccountInfo = {
   id: string; engine: AgentEngine; name: string; email: string | null
   /** Только у API-провайдеров. */
-  base_url?: string | null; models?: ModelInfo[]
+  base_url?: string | null; models?: ModelInfo[]; only_manual_models?: boolean
   kind: 'system' | 'managed' | 'token' | 'api'; status: 'ok' | 'logged_out' | 'expired' | 'error'; isDefault: boolean
 }
 export type AccountsState = { accounts: AccountInfo[]; defaultAccount: AccountIds }
@@ -90,7 +90,7 @@ export type Job = {
 export type Project = { path: string; name: string; root: boolean }
 /** Проект, убранный из левой панели: path null — группа «Без папки», at — момент удаления (мс). */
 export type HiddenProject = { path: string | null; at: number }
-export type ModelInfo = { value: string; displayName: string; description?: string; resolvedModel?: string; supportedEffortLevels?: string[]; vision?: boolean | null; context?: number | null }
+export type ModelInfo = { value: string; displayName: string; description?: string; resolvedModel?: string; supportedEffortLevels?: string[]; vision?: boolean | null; context?: number | null; manual?: boolean }
 export type Meta = { models: ModelInfo[]; codex_models?: ModelInfo[]; codex_modes?: string[]; efforts: string[]; modes: string[]; default_model: string | null; default_mode: string; roots: string[]; supports_delegation?: boolean; host?: string; terminal?: boolean; terminal_telegram?: boolean }
 
 export type SessionView = {

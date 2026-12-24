@@ -106,6 +106,8 @@ class Account:
     created: float = field(default_factory=time.time)
     base_url: str | None = None
     models: tuple = ()
+    manual_model_ids: tuple[str, ...] = ()
+    only_manual_models: bool = False
 
     @property
     def home(self) -> Path:
@@ -328,7 +330,8 @@ def _public_models(account: Account) -> list[dict]:
     from .providers import model_list
 
     return [{"value": m["value"], "displayName": m["displayName"], "description": m.get("description") or "",
-             "vision": m.get("vision"), "context": m.get("context")} for m in model_list(account)]
+             "vision": m.get("vision"), "context": m.get("context"), "manual": m.get("manual", False)}
+            for m in model_list(account)]
 
 
 class Accounts:
@@ -348,6 +351,7 @@ class Accounts:
             if a.get("kind") == "api":
                 a["engine"] = "api"  # раньше провайдеры хранились как аккаунты Claude
             a["models"] = tuple(a.get("models") or ())
+            a["manual_model_ids"] = tuple(a.get("manual_model_ids") or ())
         self.items = {a["id"]: Account(**a) for a in data["accounts"]}
         self.defaults = {engine: data["default"].get(engine) for engine in ENGINES}
         for engine in ENGINES:
@@ -543,13 +547,13 @@ class Accounts:
             raise ValueError("Провайдер не вернул ни одной модели")
         return models
 
-    def create_api(self, name: str, base_url: str, token: str) -> Account:
+    async def create_api(self, name: str, base_url: str, token: str) -> Account:
         from .providers import normalize_url
 
         name, base_url, token = self.valid_name(name), normalize_url(base_url), token.strip()
         if not token:
             raise ValueError("Введите API-ключ")
-        models = self._provider_models(base_url, token)
+        models = await asyncio.to_thread(self._provider_models, base_url, token)
         account = Account("a_" + uuid.uuid4().hex, "api", name, "api", token=token, base_url=base_url,
                           models=tuple(models))
         self.items[account.id] = account
@@ -558,13 +562,40 @@ class Accounts:
         self._cache[account.id] = (time.monotonic(), "ok")
         return account
 
-    def refresh_api(self, account_id: str) -> Account:
+    async def refresh_api(self, account_id: str) -> Account:
         account = self.require(account_id, "api")
-        models = self._provider_models(account.base_url or "", account.token or "")
+        models = await asyncio.to_thread(self._provider_models, account.base_url or "", account.token or "")
         account = self.items[account_id] = replace(self.require(account_id, "api"), models=tuple(models))
         self._save()
         self._cache[account.id] = (time.monotonic(), "ok")
         return account
+
+    def set_api_model(self, account_id: str, model_id: str, enabled: bool) -> None:
+        account = self.require(account_id, "api")
+        model_id = model_id.strip()
+        if (not 0 < len(model_id) <= 256 or model_id == "default" or not model_id.isprintable()
+                or any(char.isspace() for char in model_id)):
+            raise ValueError("Введите ID модели без пробелов (до 256 символов)")
+
+        ids = account.manual_model_ids
+        if enabled == (model_id in ids):
+            return
+        ids = (*ids, model_id) if enabled else tuple(value for value in ids if value != model_id)
+        self.items[account_id] = replace(account, manual_model_ids=ids)
+        try:
+            self._save()
+        except OSError:
+            self.items[account_id] = account
+            raise
+
+    def set_api_manual_only(self, account_id: str, enabled: bool) -> None:
+        account = self.require(account_id, "api")
+        self.items[account_id] = replace(account, only_manual_models=bool(enabled))
+        try:
+            self._save()
+        except OSError:
+            self.items[account_id] = account
+            raise
 
     @staticmethod
     def valid_name(name: str) -> str:
@@ -629,7 +660,7 @@ class Accounts:
             {"id": a.id, "engine": a.engine, "name": a.name, "email": a.email, "kind": a.kind,
              "isDefault": a.id == self.defaults[a.engine],
              "status": self._cache.get(a.id, (0, "logged_out" if a.kind == "managed" else "error"))[1],
-             **({"base_url": a.base_url, "models": _public_models(a)} if a.engine == "api" else {})}
+             **({"base_url": a.base_url, "models": _public_models(a), "only_manual_models": a.only_manual_models} if a.engine == "api" else {})}
             for a in self.items.values()]}
 
     def local_login_available(self) -> bool:
