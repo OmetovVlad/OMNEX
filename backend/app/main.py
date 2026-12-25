@@ -551,6 +551,16 @@ async def session_folder(sid: str, body: SessionFolder) -> dict:
         chat = mgr.conversations.get(sid)
     except ValueError:
         raise HTTPException(404, "Сессия не найдена") from None
+    if chat is None:
+        # Нативная сессия Claude/Codex (или старый чат Codex) ещё не общий чат: превращаем её
+        # в чат приложения, чтобы у неё появились папка и проект.
+        native = mgr.codex.exists(sid) or await asyncio.to_thread(sessinfo.get_session_info, sid) is not None
+        if not native:
+            raise HTTPException(404, "Сессия не найдена")
+        try:
+            chat = await mgr.conversations.promote(sid, None)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
     if chat is None or not cfg.path_allowed(chat.data["cwd"]):
         raise HTTPException(404, "Сессия не найдена")
     folder, project_id = _resolve_session_folder(chat, body)

@@ -69,12 +69,15 @@ backend/data/
   (простой чат — только user scope); `delegation` — ключ по `projectId`; git-репозиторий проекта;
   терминал, задания, сценарии, chat_files/browser. DoD: `test_agent_defs`, `test_caps`,
   `test_delegation`, `test_webapp_tasks`, `scripts/test_project_folders.py`.
-- [x] **6. Фронтенд (2.5–3.5 д).** Секции «Чаты» и «Проекты» в сайдбаре; меню чата («Привязать к
-  проекту…», «Привязать папку…», «Переименовать», «Удалить»); `ProjectDialog`; `FolderPicker` →
+- [x] **6. Фронтенд (2.5–3.5 д).** Секции «Чаты» и «Проекты» в сайдбаре; меню чата («Добавить в
+  проект…» / «Переместить в проект…», «Привязать папку…», «Переименовать», «Удалить»); `ProjectDialog`; `FolderPicker` →
   «Привязать к проекту/папке»; `Composer`/`Chat`/`Office`/`App`; потребители старого
   `/api/projects` → `/api/projects/known-folders`; стор и типы; мобильная раскладка и a11y.
   DoD: `npm run build`, `npm run lint`, `node scripts/test-*.mjs`.
 - [x] **7. Фаза 2 — привязка/смена папки в любой момент (4–6 д).**
+  Меню «…» у чата работает для любых чатов, включая нативные сессии Claude/Codex и старые чаты
+  Codex: `PATCH /api/sessions/{sid}/folder` сначала превращает такую сессию в общий чат
+  (`Conversations.promote`), затем меняет папку/проект.
   Остановить воркер, обновить `cwd`, пересоздать воркер. API — просто `data["cwd"]`; Codex —
   `exec resume <thread> -C <newcwd>`; Claude — новая нативная сессия в новой папке + перенос
   истории по механизму общего чата (`CONVERSATIONS.md`), UI-предупреждение. Смена состава папок

@@ -136,6 +136,51 @@ class ProjectSessionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.mgr.codex.get(codex_sid)["cwd"], str(self.b))
 
+    # --- привязка нативных сессий ---
+    def test_native_codex_chat_can_be_added_to_project(self):
+        legacy = self.projects_root / "legacy"
+        legacy.mkdir()
+        sid = "legacy-codex"
+        self.mgr.codex.save({"id": sid, "cwd": str(legacy), "created": 1, "updated": 1, "thread": None,
+                             "items": [{"kind": "user", "id": "u1", "text": "привет"}]})
+        response = self.client.patch(f"/api/sessions/{sid}/folder", json={"projectId": self.project["id"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["projectId"], self.project["id"])
+        self.assertEqual(data["folder"], str(self.a))
+        self.assertEqual(data["cwd"], str(self.a))
+        # Чат стал общим: у него появились папка проекта и прежняя история.
+        chat = self.mgr.conversations.get(sid)
+        self.assertEqual(chat.data["projectId"], self.project["id"])
+        self.assertEqual([item["text"] for item in chat.items if item["kind"] == "user"], ["привет"])
+        self.assertEqual(self.mgr.codex.get(sid)["cwd"], str(self.a))
+
+    def test_native_claude_chat_can_be_added_to_project(self):
+        legacy = self.projects_root / "legacy"
+        legacy.mkdir()
+        sid = "native-claude"
+
+        class FakeInfo:
+            session_id = sid
+            custom_title = "Старый чат"
+            summary = None
+            first_prompt = None
+            cwd = str(legacy)
+            last_modified = 1
+            created_at = 1
+            git_branch = None
+
+        with patch.object(main.sessinfo, "get_session_info", return_value=FakeInfo()), \
+             patch.object(self.mgr, "_load", return_value=([{"kind": "user", "id": "u1", "text": "привет"}], FakeInfo())):
+            response = self.client.patch(f"/api/sessions/{sid}/folder", json={"projectId": self.project["id"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["projectId"], self.project["id"])
+        self.assertEqual(data["folder"], str(self.a))
+        chat = self.mgr.conversations.get(sid)
+        self.assertNotEqual(chat.data["agents"]["claude"]["sid"], sid, "Claude начинает нативную сессию в папке проекта")
+        self.assertEqual(chat.data["agents"]["claude"]["cursor"], 0)
+
     # --- список сессий ---
     def test_sessions_list_has_project_id_and_filter(self):
         plain = self.client.post("/api/sessions", json={"engine": "codex"}).json()["id"]
