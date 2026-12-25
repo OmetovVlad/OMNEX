@@ -860,12 +860,15 @@ class Manager:
         if chat:
             if not self.cfg.path_allowed(chat.data["cwd"]):
                 raise ValueError("Папка проекта не разрешена")
+            # Диск читаем до снимка: после него ни одного await — снимок чата, исполнители и подписка
+            # попадают в очередь одним шагом, и события хода (например, снятие streaming) не теряются.
+            agents_snap = await self.agents.snapshot(sid)
             conn.queue.put_nowait(chat.snapshot())
-            conn.queue.put_nowait(await self.agents.snapshot(sid))
-            conn.subs.add(sid)
-            self.subs.setdefault(sid, set()).add(conn)
+            conn.queue.put_nowait(agents_snap)
+            self._attach(conn, sid)
             return
         worker = self.workers.get(sid)
+        snap = None
         if worker is None and self.codex.exists(sid):
             data = await asyncio.to_thread(self.codex.get, sid) or {}
             if not self.cfg.path_allowed(data.get("cwd")):
@@ -885,11 +888,18 @@ class Manager:
                 snap = {"type": "snapshot", "sid": sid, "cwd": (info.cwd if info else cwd), "items": items, "engine": "claude",
                         "seq": 0, "state": {"running": False, "queued": 0, "model": None, "started": None, "context": ctx},
                         "prefs": self.prefs.get(sid)}
-        if worker is not None:
-            snap = worker.snapshot()
+        agents_snap = await self.agents.snapshot(sid)
+        current = self.workers.get(sid)  # мог запуститься или закрыться, пока читали исполнителей
+        if current is not None:
+            snap = current.snapshot()
+        elif snap is None and worker is not None:
+            snap = worker.snapshot()  # воркер закрылся во время чтения — отдаём его последний снимок
         snap["accounts"] = self.account_ids(sid)
         conn.queue.put_nowait(snap)
-        conn.queue.put_nowait(await self.agents.snapshot(sid))
+        conn.queue.put_nowait(agents_snap)
+        self._attach(conn, sid)
+
+    def _attach(self, conn: Conn, sid: str) -> None:
         conn.subs.add(sid)
         self.subs.setdefault(sid, set()).add(conn)
 

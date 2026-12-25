@@ -700,6 +700,9 @@ class Conversation:
             for item in self.items:
                 if item.get("streaming"):
                     item["streaming"] = False
+                    # Снятие флага тоже событием: подписчики не должны ждать следующего снимка,
+                    # иначе размышление остаётся «идущим» и не сворачивается.
+                    self.emit({"op": "patch", "id": item["id"], "set": {"streaming": False}})
             self.busy, self.started = False, None
             self.save()
             self.emit({"op": "state", **self.state()})

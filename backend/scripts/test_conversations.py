@@ -450,6 +450,74 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             restored.get("shared")
 
+    @staticmethod
+    def apply_messages(messages):
+        """Как клиент: снимок чата, затем события подряд по seq; разрыв seq — ошибка."""
+        snapshot, items, seq = None, None, None
+        for msg in messages:
+            if msg.get("type") == "snapshot":
+                snapshot, items, seq = msg, json.loads(json.dumps(msg["items"])), msg["seq"]
+            elif msg.get("type") == "event" and snapshot is not None:
+                assert msg["seq"] == seq + 1, (seq, msg["seq"])
+                seq = msg["seq"]
+                ev = msg["ev"]
+                if ev["op"] == "add" and ev["item"]["kind"] != "user":
+                    items.append(ev["item"])
+                elif ev["op"] == "patch":
+                    item = next(i for i in items if i["id"] == ev["id"])
+                    item.update(ev["set"])
+                elif ev["op"] == "delta":
+                    item = next(i for i in items if i["id"] == ev["id"])
+                    item["text"] += ev["text"]
+        assert snapshot is not None
+        return snapshot, items
+
+    async def test_subscribe_during_turn_keeps_completion_events(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "work", None, engine="claude")
+        await asyncio.sleep(.02)
+        real = self.mgr.agents.snapshot
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_snapshot(sid):
+            entered.set()
+            await release.wait()
+            return await real(sid)
+
+        late = Conn()
+        self.mgr.connect(late)
+        with patch.object(self.mgr.agents, "snapshot", side_effect=slow_snapshot):
+            sub = asyncio.create_task(self.mgr.subscribe(late, "shared"))
+            await entered.wait()
+            FakeWorker.gate.set()  # ход завершается, пока читаются исполнители
+            await asyncio.sleep(.05)
+            release.set()
+            await sub
+        await self.finish()
+        messages = []
+        while not late.queue.empty():
+            messages.append(late.queue.get_nowait())
+        _, items = self.apply_messages(messages)
+        reply = next((i for i in items if i.get("id", "").endswith(":reply")), None)
+        self.assertIsNotNone(reply, "подписчик пропустил ответ хода")
+        self.assertEqual(reply["text"], "reply completed")
+        self.assertFalse(reply.get("streaming"))
+        self.assertIn("shared", [c.sid for c in self.mgr.conversations.chats.values() if c.sid == "shared"])
+
+    async def test_finish_clears_stuck_streaming_with_patch_event(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "work", None, engine="claude")
+        await asyncio.sleep(.02)
+        self.chat.add({"kind": "thinking", "id": "stuck", "text": "думаю", "streaming": True})
+        FakeWorker.gate.set()
+        await self.finish()
+        messages = []
+        while not self.conn.queue.empty():
+            messages.append(self.conn.queue.get_nowait())
+        _, items = self.apply_messages(messages)
+        stuck = next(i for i in items if i["id"] == "stuck")
+        self.assertFalse(stuck.get("streaming"))
+
     async def test_invalid_legacy_id_cannot_write_outside_store(self):
         with self.assertRaises(ValueError):
             await self.mgr.conversations.promote("../outside", self.temp.name)
