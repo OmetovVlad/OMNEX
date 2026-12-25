@@ -248,6 +248,7 @@ def webapp_mcp_args(mgr, sid: str) -> list[str]:
         ("browser", "webapp_browser", ("browser",), 1900),
         ("delegation", "webapp_delegation", ("list_workers", "delegate"), 260),
         ("chat_files", "webapp_chat", ("send_files",), 120),
+        ("chat_history", "webapp_chats", ("chats",), 60),
     ):
         bridge = getattr(mgr, service, None)
         if bridge is not None:

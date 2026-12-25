@@ -1485,6 +1485,22 @@ async def chat_files_agent(request: Request) -> dict:
         raise HTTPException(400, str(exc)) from None
 
 
+@app.post("/api/chats/agent")
+async def chat_history_agent(request: Request) -> dict:
+    """Инструмент chats: история чатов OMNEX по проекту для агента (мост chat_history_mcp.py)."""
+    body = await request.json()
+    sid = body.get("sid") if isinstance(body, dict) else None
+    if not isinstance(sid, str) or not mgr.chat_history.authorized(sid, request.headers.get("authorization", "")):
+        raise HTTPException(401, "Нет доступа к истории чатов")
+    if sid not in mgr.workers:
+        raise HTTPException(403, "Нет активной сессии агента")
+    args = {key: value for key, value in body.items() if key != "sid"}
+    try:
+        return await asyncio.to_thread(mgr.chat_history.query, sid, args)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @app.post("/api/browser/agent")
 async def browser_agent(request: Request):
     # A process-local credential is supplied only to the child MCP bridge.

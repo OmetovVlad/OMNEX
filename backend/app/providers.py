@@ -454,13 +454,18 @@ def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider:
                  "и не выдавай себя за другую модель или другую компанию.\n")
     if not tools:
         return base + "Инструменты недоступны: отвечай по тексту разговора. Отвечай на языке пользователя."
-    return base + (
+    prompt = base + (
         f"Доступные инструменты: {names}.\n"
         "Работай с проектом сам через инструменты: не проси пользователя прислать файлы — найди и прочитай их "
         "(Glob, Grep, Read). Для чтения и поиска не используй команды оболочки. Перед правкой файла прочитай его; "
         "правь через Edit (точный уникальный фрагмент) или Write. Пути — абсолютные или относительно рабочей папки. "
         "Если инструмент вернул ошибку, исправь вызов и продолжай. Многошаговую работу веди по плану через TodoWrite: перед финальным ответом обязательно обнови план — отметь выполненные пункты completed, а неактуальные убери. "
         "Когда задача выполнена, кратко сообщи результат. Если вёл план через TodoWrite, к финальному ответу незавершённых пунктов остаться не должно. Отвечай на языке пользователя.")
+    if "Chats" in names:
+        prompt += ("\nДиалоги (история чатов OMNEX) этого проекта доступны инструментом Chats; это не файлы в папке "
+                   "проекта. Для отчётов и вопросов о переписке сначала вызови Chats с action=list (since/until — "
+                   "местное время), затем action=read с chat_id, а не ищи чаты по файлам.")
+    return prompt
 
 
 # --- агент чата ---
@@ -769,6 +774,16 @@ class ApiWorker:
                 result = (text, True)
             elif self.cancel.is_set():
                 result = ("Остановлено пользователем", True)
+            elif name == "Chats":
+                bridge = getattr(self.mgr, "chat_history", None)
+                if bridge is None:
+                    result = ("История чатов OMNEX недоступна", True)
+                else:
+                    try:
+                        data = await asyncio.to_thread(bridge.query, self.sid, args)
+                        result = (json.dumps(data, ensure_ascii=False), bool(isinstance(data, dict) and data.get("error")))
+                    except ValueError as exc:
+                        result = (str(exc), True)
             else:
                 result = await asyncio.to_thread(api_tools.run, name, args, cwd, self.cancel)
         self._patch(item["id"], result={"text": result[0], "is_error": result[1]})
