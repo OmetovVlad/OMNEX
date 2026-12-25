@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Select } from './Dropdown'
 import { api } from '../api'
 import { baseName, foldPath, when } from '../lib/format'
+import { accountLabel, AGENT_ENGINES } from '../lib/sessions'
 import { loadJobs, select, toast, toggleSidebar, useStore } from '../store'
 import type { AccountInfo, AgentEngine, Job, Meta, ModelInfo, Schedule } from '../types'
 import { MODES } from './Composer'
@@ -33,6 +34,39 @@ function jobModel(engine: AgentEngine, accounts: AccountInfo[], meta: Meta | nul
     return models.some((m) => m.value === current) ? current! : models[0]?.value || ''
   }
   return current || (engine === 'codex' ? 'default' : meta?.default_model || 'default')
+}
+/** Готовые аккаунты движка: API-провайдеру вход не нужен, у CLI аккаунт без входа не выбрать. */
+const readyAccounts = (accounts: AccountInfo[], engine: AgentEngine) => accounts.filter((a) => a.engine === engine && (engine === 'api' || a.status === 'ok'))
+/** Аккаунт движка по умолчанию — тот, которого возьмёт сервер, если в задании аккаунт не указан. */
+const defaultAccountId = (accounts: AccountInfo[], engine: AgentEngine) => accounts.find((a) => a.engine === engine && a.isDefault)?.id
+  ?? (engine === 'api' ? null : accounts.find((a) => a.engine === engine && a.kind === 'system')?.id ?? null)
+type AgentChoice = { engine: AgentEngine; account: AccountInfo | null }
+/** Выбор агента и аккаунта — как в чате: каждый готовый аккаунт (и каждый API-провайдер) своей кнопкой. */
+function agentChoices(accounts: AccountInfo[], keep?: { engine: AgentEngine; account?: string | null }): AgentChoice[] {
+  const choices: AgentChoice[] = AGENT_ENGINES.flatMap((engine): AgentChoice[] => {
+    const list = readyAccounts(accounts, engine)
+    if (list.length) return list.map((account) => ({ engine, account }))
+    return engine === 'api' ? [] : [{ engine, account: null }]
+  })
+  // Задание могло остаться на аккаунте, который сейчас не готов, или на движке без провайдеров — показываем его тоже.
+  if (keep) {
+    const account = keep.account ? accounts.find((a) => a.id === keep.account && a.engine === keep.engine) : undefined
+    if (account && !choices.some((c) => c.account?.id === account.id)) choices.unshift({ engine: keep.engine, account })
+    if (!choices.some((c) => c.engine === keep.engine)) choices.push({ engine: keep.engine, account: null })
+  }
+  return choices
+}
+/** Подпись кнопки: у API-провайдера — его имя, у CLI — имя движка (и аккаунта, если аккаунтов несколько). */
+function choiceLabel(choice: AgentChoice, multiple: boolean) {
+  const { engine, account } = choice
+  if (engine === 'api') return account?.name || AGENT.api
+  return account && multiple ? `${AGENT[engine]} · ${accountLabel(account)}` : AGENT[engine]
+}
+/** Агент задания для карточки и редактора: для API — имя подключённого провайдера. */
+function jobAgentLabel(accounts: AccountInfo[], engine: AgentEngine, accountId?: string | null) {
+  if (engine === 'api') return apiProvider(accounts, accountId)?.name || AGENT.api
+  const account = accounts.find((a) => a.id === accountId)
+  return account && readyAccounts(accounts, engine).length > 1 ? `${AGENT[engine]} · ${accountLabel(account)}` : AGENT[engine]
 }
 
 function LastRun({ at }: { at: number | null }) {
@@ -147,21 +181,28 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
   const engine = d.engine
   const codex = engine === 'codex'
   const isApi = engine === 'api'
-  const agentOrder: AgentEngine[] = accounts.some((a) => a.engine === 'api') || isApi ? ['claude', 'codex', 'api'] : ['claude', 'codex']
-  const defaultProvider = apiProvider(accounts)
-  const provider = apiProvider(accounts, d.account)
+  const choices = agentChoices(accounts, d)
+  const provider = isApi ? apiProvider(accounts, d.account) : null
   const models = jobModels(engine, accounts, meta, d.account)
   const modelValue = jobModel(engine, accounts, meta, d.account, d.model)
-  const agentName = isApi ? provider?.name || 'API-провайдер' : AGENT[engine]
+  const agentName = isApi ? provider?.name || AGENT.api : jobAgentLabel(accounts, engine, d.account)
+  // Выбранная кнопка: аккаунт задания или аккаунт по умолчанию движка (для API — подключённый провайдер, напр. OpenRouter)
+  const selectedAccount = d.account ?? defaultAccountId(accounts, engine) ?? (isApi ? provider?.id ?? null : null)
   const up = (patch: Partial<Draft>) => setD({ ...d, ...patch })
-  // у агентов разные режимы и модели: при смене агента сбрасываем то, чего у него нет
-  const switchEngine = (next: AgentEngine) => {
-    if (next === engine) return
+  // Сверху выбирается агент и аккаунт сразу: у каждого аккаунта свои режимы и модели, лишнего — сбрасываем
+  const chooseAgent = (choice: AgentChoice) => {
+    const next = choice.engine
+    // Аккаунт по умолчанию в задание не записываем: задание следует за аккаунтом по умолчанию движка
+    const chosen = choice.account?.id ?? null
+    const account = chosen && chosen !== defaultAccountId(accounts, next) ? chosen : null
+    if (next === engine && account === (d.account ?? null)) return
     const modes = next === 'codex' ? ['plan', 'acceptEdits', 'bypassPermissions'] : meta?.modes || Object.keys(MODES)
+    const providerId = next === 'api' ? account ?? defaultAccountId(accounts, 'api') : null
     setD({
-      ...d, engine: next, account: null,
+      ...d, engine: next, account,
       mode: modes.includes(d.mode) ? d.mode : 'acceptEdits',
-      model: jobModel(next, accounts, meta, null),
+      // при смене агента модель берём свежую, при смене провайдера — сохраняем, если она есть у нового
+      model: jobModel(next, accounts, meta, providerId, next === engine ? d.model : null),
     })
   }
 
@@ -187,21 +228,30 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
     <Window id="job-editor" title={d.id ? 'Изменить задание' : 'Новое задание'} size={{ w: 600, h: 720 }} min={{ w: 420, h: 360 }} onClose={onClose}>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pt-4 pb-4">
           <div>
-            <label className={label}>Агент</label>
+            <label className={label}>Агент и аккаунт</label>
             {d.id ? (
-              <div className="text-sm">{AGENT[engine]} <span className="text-xs text-faint">· агент существующего задания не меняется</span></div>
+              <div className="text-sm">{jobAgentLabel(accounts, engine, d.account)} <span className="text-xs text-faint">· агент существующего задания не меняется</span></div>
             ) : (
               <div className="flex flex-wrap gap-1.5">
-                {agentOrder.map((e) => (
-                  <button
-                    key={e}
-                    onClick={() => switchEngine(e)}
-                    className={`rounded-full border px-3 py-1 text-xs ${engine === e ? 'border-accent bg-accent/15 text-fg' : 'border-line text-muted hover:border-faint'}`}
-                  >
-                    {AGENT[e]}
-                  </button>
-                ))}
+                {choices.map((choice) => {
+                  const multiple = choices.filter((c) => c.engine === choice.engine).length > 1
+                  const selected = choice.engine === engine && (choice.account?.id ?? null) === selectedAccount
+                  return (
+                    <button
+                      key={choice.account?.id || choice.engine}
+                      type="button"
+                      title={choice.engine === 'api' ? choice.account?.base_url?.replace(/^https?:\/\//, '') || undefined : choice.account?.email ?? undefined}
+                      onClick={() => chooseAgent(choice)}
+                      className={`rounded-full border px-3 py-1 text-xs ${selected ? 'border-accent bg-accent/15 text-fg' : 'border-line text-muted hover:border-faint'}`}
+                    >
+                      {choiceLabel(choice, multiple)}
+                    </button>
+                  )
+                })}
               </div>
+            )}
+            {!readyAccounts(accounts, 'api').length && (
+              <div className="mt-1 text-[11px] text-faint">API-провайдеры не подключены — добавьте их в разделе «Аккаунты» → «API-провайдеры».</div>
             )}
           </div>
           <div>
@@ -238,19 +288,6 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
             <label className={label}>Расписание</label>
             <ScheduleEditor value={d.schedule} onChange={(schedule) => up({ schedule })} />
             <div className="mt-2 text-[11px] text-faint">Время в часовом поясе ПК, на котором работает WebApp.</div>
-          </div>
-          <div>
-            <label className={label}>Аккаунт</label>
-            <Select className={input} title="Аккаунт задания"
-              value={accounts.some((a) => a.id === d.account && a.engine === engine) ? d.account! : 'default'}
-              onChange={(id) => {
-                const account = id === 'default' ? null : id
-                up({ account, ...(isApi ? { model: jobModel('api', accounts, meta, account) } : {}) })
-              }}
-              options={[{ value: 'default', label: 'По умолчанию', hint: isApi ? defaultProvider?.name : undefined },
-                ...accounts.filter((a) => a.engine === engine).map((a) => ({ value: a.id, label: a.name,
-                  hint: a.engine === 'api' ? a.base_url?.replace(/^https?:\/\//, '') || undefined : a.email ?? undefined }))]}
-            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -290,7 +327,7 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
           <div className="flex items-start gap-2 rounded-lg bg-surface2/60 px-3 py-2 text-xs text-muted">
             <Monitor size={14} className="mt-0.5 shrink-0" />
             {isApi
-              ? `Задание выполняется через API-провайдера «${agentName}». ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу.`
+              ? `Задание выполняется через API-провайдера${provider ? ` «${provider.name}»` : ''}. ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу.`
               : `Задание выполняется через ${codex ? 'Codex CLI' : 'Claude Code CLI'}. ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу. С заданиями приложения ${codex ? 'Codex' : 'Claude Desktop'} не синхронизируется.`}
           </div>
         </div>
@@ -317,8 +354,7 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
   // история раскрыта, пока в ней есть что посмотреть: идущий запуск или непрочитанный ответ
   const [open, setOpen] = useState(busy || fresh)
   const engine = job.engine || 'claude'
-  const provider = engine === 'api' ? apiProvider(accounts, job.account) : null
-  const agentLabel = engine === 'api' ? provider?.name || AGENT.api : AGENT[engine]
+  const agentLabel = jobAgentLabel(accounts, engine, job.account)
   const url = `/api/jobs/${job.id}`
   const query = `?engine=${engine}`
   const act = (fn: () => Promise<unknown>) => fn().then(() => loadJobs()).catch((e) => toast(e.message))
@@ -415,8 +451,12 @@ export function Jobs() {
     engine: newEngine, name: '', prompt: '', cwd: '', schedule: { kind: 'daily', time: '09:00' }, enabled: true,
     mode: 'acceptEdits', model: jobModel(newEngine, accounts, meta, null),
   }
+  // Один подключённый API-провайдер — вкладка называется его именем (как в карточках и модалке), их несколько — «API»
+  const apiProviders = accounts.filter((a) => a.engine === 'api')
+  const apiLabel = apiProviders.length === 1 ? apiProviders[0].name : AGENT.api
+  const filterName = (f: Filter) => (f === 'api' ? apiLabel : f === 'all' ? 'Все' : AGENT[f])
   const filters: [Filter, string, number][] = [['all', 'Все', all.length], ['claude', 'Claude', count('claude')], ['codex', 'Codex', count('codex')],
-    ...(accounts.some((a) => a.engine === 'api') || count('api') ? [['api', 'API', count('api')] as [Filter, string, number]] : [])]
+    ...(apiProviders.length || count('api') ? [['api', apiLabel, count('api')] as [Filter, string, number]] : [])]
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <header className="pt-safe flex h-12 shrink-0 items-center gap-2 border-b border-line/60 px-2 md:px-4">
@@ -453,7 +493,7 @@ export function Jobs() {
               <AlarmClock size={40} className="mb-3 text-accent" />
               <div className="text-lg font-medium">Пока нет заданий</div>
               <div className="mt-1 max-w-sm text-sm text-muted">
-                {filter === 'all' ? 'Здесь собраны задания Claude, Codex и API-провайдеров. ' : `Создайте задание для ${AGENT[filter]}: выберите проект, промпт и расписание. `}
+                {filter === 'all' ? 'Здесь собраны задания Claude, Codex и API-провайдеров. ' : `Создайте задание для ${filterName(filter)}: выберите проект, промпт и расписание. `}
                 Например: «каждое утро проверь логи сервера и пришли сводку».
               </div>
               <button onClick={() => setEdit(blank)} className="mt-5 flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 font-medium text-on-accent hover:bg-accent-hi">
