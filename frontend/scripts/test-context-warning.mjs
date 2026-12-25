@@ -26,6 +26,8 @@ try {
         writes.push(url.pathname)
         return route.fulfill({ json: { ok: true } })
       }
+      // Other parts of the page may read their own data; unexpected writes are errors.
+      if (route.request().method() === 'GET') return route.fulfill({ status: 404, json: { detail: 'Not found' } })
       throw new Error(`Unexpected API request: ${url.pathname}`)
     })
     await page.goto(base)
@@ -43,44 +45,52 @@ try {
       await page.evaluate(async view => {
         const { useStore } = await import('/src/store.ts')
         useStore.setState({ auth: 'in', conn: 'online', current: view.sid, views: { [view.sid]: view },
-          engine: 'claude', sessions: [], limits: null })
+          engine: 'claude', sessions: [], limits: {} })
       }, next)
     }
     const warning = page.locator('[data-context-warning]')
+    const alert = page.locator('[data-context-warning][data-level="alert"]')
+    const details = page.locator('[data-context-details]')
+    const more = warning.getByRole('button', { name: 'Подробнее о контексте' })
+    const costs = details.getByRole('button', { name: 'Как считается расход' })
+    const closeDetails = async () => {
+      await page.keyboard.press('Escape')
+      await details.waitFor({ state: 'detached' })
+    }
     await show({ state: { context: 99999 } })
     assert.equal(await warning.count(), 0)
     await show({ state: { context: 3717378, context_usage: undefined, context_window: undefined } })
     assert.equal(await warning.count(), 0)
     await show()
     await warning.waitFor()
-    assert.match(await warning.innerText(), /119k.*475k.*25%/)
-    assert.match(await warning.innerText(), /Кэш последнего запроса: 98.9%/)
-    assert.equal(await warning.locator('[class~="border-warn/40"]').count(), 0)
-    await warning.getByRole('button', { name: 'Как считается расход' }).click()
-    assert.match(await warning.innerText(), /7\.2k/)
-    assert.match(await warning.innerText(), /кэш стоит 5%/)
-    assert.match(await warning.innerText(), /По контексту нельзя точно рассчитать процент подписки/)
+    // On narrow screens the window size gives way to the percentage.
+    assert.match(await warning.innerText(), mobile ? /119k\s*· 25%/ : /119k из 475k · 25%/)
+    assert.equal(await alert.count(), 0)
+    // One line: it must not push the conversation away.
+    assert.ok((await warning.boundingBox()).height < 50)
+    await more.click()
+    assert.match(await details.innerText(), /кэш 98.9%/)
+    await costs.click()
+    assert.match(await details.innerText(), /7\.2k/)
+    assert.match(await details.innerText(), /кэш стоит 5%/)
+    assert.match(await details.innerText(), /По контексту нельзя точно рассчитать процент подписки/)
 
     // A missing model gets the observed cache stats, without guessed prices.
     await show({ state: { context_model: 'custom-model' } })
-    assert.equal(await warning.getByText('Эквивалент обычного входа ≈').count(), 0)
-    assert.match(await warning.innerText(), /Вход из кэша/)
+    assert.equal(await details.getByText('Эквивалент обычного входа ≈').count(), 0)
+    assert.match(await details.innerText(), /Вход из кэша/)
     await show({ state: { context_model: 'gpt-6-sol' } })
-    assert.match(await warning.innerText(), /13k/)
+    assert.match(await details.innerText(), /13k/)
+    if (mobile) await page.screenshot({ path: '../screenshots/codex-context-details-mobile.png' })
+    await closeDetails()
 
     await show({ state: { context: 220000 } })
-    await warning.locator('[class~="border-warn/40"]').waitFor()
+    await alert.waitFor()
     // Layout remains within the phone width, with a usable composer below.
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
     const box = await warning.boundingBox()
-    assert.ok(box.height < (mobile ? 490 : 600))
-    await warning.getByRole('button', { name: 'Как считается расход' }).click()
-    if (mobile) {
-      await page.screenshot({ path: '../screenshots/codex-context-mobile.png' })
-      await warning.getByRole('button', { name: 'Как считается расход' }).click()
-      await page.screenshot({ path: '../screenshots/codex-context-details-mobile.png' })
-      await warning.getByRole('button', { name: 'Как считается расход' }).click()
-    }
+    assert.ok(box.height < 50)
+    if (mobile) await page.screenshot({ path: '../screenshots/codex-context-mobile.png' })
 
     // Busy, queued, and compacting sessions must not send duplicate compactions.
     for (const state of [{ running: true }, { queued: 1 }, { compacting: true }]) {
@@ -89,7 +99,7 @@ try {
     }
     await show({ state: { context: 220000 } })
     const compactResponse = page.waitForResponse(response => response.url().endsWith('/compact'))
-    await warning.getByRole('button', { name: 'Сжать (/compact)' }).click()
+    await warning.getByRole('button', { name: 'Сжать' }).click()
     await compactResponse
     assert.deepEqual(writes, ['/api/sessions/context-test/compact'])
     await show({ state: { context: null, context_usage: null } })
@@ -97,19 +107,23 @@ try {
 
     // A small model still warns near capacity, even below the absolute threshold.
     await show({ state: { context: 85000, context_window: 100000 } })
-    await warning.locator('[class~="border-warn/40"]').waitFor()
-    assert.match(await warning.innerText(), /Окно почти заполнено/)
+    await alert.waitFor()
+    assert.match(await warning.innerText(), /85%/)
+    if (!mobile) assert.match(await warning.innerText(), /окно почти заполнено/)
     await show({ engine: 'claude', state: { context: 220000 } })
     await warning.waitFor({ state: 'detached' })
     await show({ engine: 'claude', state: { context: 350000 } })
     await warning.waitFor()
-    assert.match(await warning.innerText(), /Сессия большая/)
-    assert.equal(await warning.getByRole('button', { name: 'Как считается расход' }).count(), 0)
+    assert.match(await warning.innerText(), /Контекст 350k/)
+    await more.click()
+    assert.match(await details.innerText(), /Настройки только для Claude/)
+    assert.equal(await costs.count(), 0)
+    await closeDetails()
     await show()
-    await warning.getByRole('button', { name: 'Пороги предупреждения Codex' }).click()
-    assert.match(await warning.innerText(), /Настройки только для Codex/)
+    await more.click()
+    assert.match(await details.innerText(), /Настройки только для Codex/)
     // Raising the soft threshold also raises the hard threshold if necessary.
-    await warning.getByRole('button', { name: '100k', exact: true }).click()
+    await details.getByRole('button', { name: '100k', exact: true }).click()
     await page.getByRole('menuitem', { name: '300k', exact: true }).click()
     await warning.waitFor({ state: 'detached' })
     assert.deepEqual(await page.evaluate(() => [localStorage.getItem('ctxWarn:codex'), localStorage.getItem('ctxAlert:codex'), localStorage.getItem('ctxWarn'), localStorage.getItem('ctxAlert')]), ['300000', '300000', '300000', '500000'])
@@ -117,7 +131,7 @@ try {
     await show({ sid: 'another-chat', state: { context: 220000 } })
     assert.equal(await warning.count(), 0)
     await show({ sid: 'another-chat', state: { context: 350000 } })
-    await warning.locator('[class~="border-warn/40"]').waitFor()
+    await alert.waitFor()
 
     const estimateChecks = await page.evaluate(async () => {
       const { codexInputEstimate } = await import('/src/lib/context-cost.ts')
