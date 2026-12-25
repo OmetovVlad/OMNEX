@@ -2,7 +2,7 @@ import { Check, FolderOpen, Plus, Star, Trash2 } from '../lib/icons'
 import { useState } from 'react'
 import { foldPath } from '../lib/format'
 import { folderLabel, primaryFolder } from '../lib/sessions'
-import { addProjectFolder, closeProjectDialog, createProject, deleteProject, removeProjectFolder, renameProject, setProjectPrimary, setSessionFolder, toast, useStore } from '../store'
+import { addProjectFolder, closeProjectDialog, createProject, deleteProject, newSession, removeProjectFolder, renameProject, setProjectPrimary, setSessionFolder, toast, useStore } from '../store'
 
 import { errorBox, ghost, input, primary } from './Accounts'
 import { FolderChooser } from './FolderChooser'
@@ -24,9 +24,12 @@ export function ProjectDialog() {
   const [primaryPath, setPrimaryPath] = useState<string | null>(project ? primaryFolder(project) : null)
   // Выбор папки открывается по кнопке, а не сразу: окно проекта не должно пугать пустым проводником.
   const [browse, setBrowse] = useState(false)
+  // Высота выборщика папок растёт вместе с окном, но не больше, чем нужно его содержимому.
+  const [chooserMax, setChooserMax] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const close = () => closeProjectDialog()
+  const hideBrowse = () => { setBrowse(false); setChooserMax(null) }
 
   const addFolder = (path: string) => {
     const value = path.trim()
@@ -66,9 +69,21 @@ export function ProjectDialog() {
             close()
             return
           }
+          close()
+          toast(`Проект «${created.name}» создан`)
+          return
         }
+        // Новый проект из общего списка: сразу открываем новый чат в нём, чтобы можно было писать.
         close()
         toast(`Проект «${created.name}» создан`)
+        const primary = primaryFolder(created)
+        if (primary) {
+          try {
+            await newSession(primary, undefined, [], created.id)
+          } catch (e: any) {
+            toast(e?.message || 'Проект создан, но новый чат не удалось создать')
+          }
+        }
         return
       }
       let current = project
@@ -120,9 +135,9 @@ export function ProjectDialog() {
       size={{ w: 600, h: 700 }}
       min={{ w: 380, h: 320 }}
     >
-      <WindowBody className="space-y-4 pt-4">
-        {error && <div className={errorBox}>{error}</div>}
-        <label className="block text-[13px] text-muted">
+      <WindowBody className="flex flex-col gap-4 pt-4">
+        {error && <div className={`${errorBox} shrink-0`}>{error}</div>}
+        <label className="block shrink-0 text-[13px] text-muted">
           Название
           <input
             className={`${input} mt-1.5`}
@@ -132,7 +147,7 @@ export function ProjectDialog() {
             disabled={busy}
           />
         </label>
-        <div>
+        <div className="shrink-0">
           <div className="mb-1.5 text-[13px] text-muted">Папки проекта</div>
           <div className="space-y-1">
             {folders.map((path) => {
@@ -165,36 +180,40 @@ export function ProjectDialog() {
             {folders.length === 0 && <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-sm text-faint">Папок пока нет — добавьте первую</div>}
           </div>
           {!browse && (
-            <button type="button" disabled={busy} onClick={() => setBrowse(true)} title="Выбрать папку из разрешённых"
+            <button type="button" disabled={busy} onClick={() => { setChooserMax(null); setBrowse(true) }} title="Выбрать папку из разрешённых"
               className={`${ghost} mt-2`}>
               <Plus size={14} /> Добавить папку…
             </button>
           )}
         </div>
         {browse && (
-          <div>
-            <div className="overflow-hidden rounded-xl border border-line">
-              <div className="h-[320px] min-h-0">
-                <FolderChooser
-                  initialPath={folders[0] || undefined}
-                  added={folders}
-                  pickLabel="Добавить папку"
-                  onPick={(path) => { addFolder(path); setBrowse(false) }}
-                />
-              </div>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between gap-2">
-              <p className="text-[11px] leading-relaxed text-faint">
-                Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.
-              </p>
-              <button type="button" className={ghost} onClick={() => setBrowse(false)}>Скрыть выбор</button>
+          <div
+            className="flex min-h-[320px] min-w-0 flex-1 flex-col"
+            style={chooserMax !== null ? { maxHeight: chooserMax } : undefined}
+          >
+            <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-line">
+              <FolderChooser
+                initialPath={folders[0] || undefined}
+                added={folders}
+                pickLabel="Добавить папку"
+                onNaturalHeight={(height) => setChooserMax(Math.max(320, height))}
+                onPick={(path) => { addFolder(path); hideBrowse() }}
+              />
             </div>
           </div>
         )}
-        {!browse && <p className="text-[11px] leading-relaxed text-faint">
+        {browse && (
+          <div className="flex shrink-0 items-center justify-between gap-2">
+            <p className="text-[11px] leading-relaxed text-faint">
+              Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.
+            </p>
+            <button type="button" className={ghost} onClick={hideBrowse}>Скрыть выбор</button>
+          </div>
+        )}
+        {!browse && <p className="shrink-0 text-[11px] leading-relaxed text-faint">
           Агенты чатов проекта видят все его папки: основная — рабочая, остальные доступны для чтения и правок.
         </p>}
-        <div className="flex items-center gap-2 border-t border-line pt-3">
+        <div className={`flex shrink-0 items-center gap-2 border-t border-line pt-3${browse ? '' : ' mt-auto'}`}>
           <button className={primary} disabled={busy || !folders.length} onClick={() => void save()}>
             <Check size={15} /> {project ? 'Сохранить' : 'Создать проект'}
           </button>

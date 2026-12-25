@@ -1,5 +1,5 @@
 import { ArrowUp, ChevronRight, Folder, FolderOpen, HardDrive, Loader2, Monitor } from '../lib/icons'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import { breadcrumbs, samePath, sortEntries, type Listing, type Roots } from '../lib/explorer'
 
@@ -7,12 +7,14 @@ import { breadcrumbs, samePath, sortEntries, type Listing, type Roots } from '..
  * Компактный выбор папки: только разрешённые папки, навигация по вложенным папкам
  * и кнопка «Добавить папку». Без файлов, фильтров, сортировок и прочей обвязки проводника.
  */
-export function FolderChooser({ initialPath, pickLabel = 'Добавить папку', added = [], onPick }: {
+export function FolderChooser({ initialPath, pickLabel = 'Добавить папку', added = [], onPick, onNaturalHeight }: {
   initialPath?: string
   pickLabel?: string
   /** Уже добавленные папки: повторно выбрать ту же нельзя. */
   added?: string[]
   onPick: (path: string) => void
+  /** Высота, нужная, чтобы показать всё содержимое списка без прокрутки (шапка, список, подвал). */
+  onNaturalHeight?: (height: number) => void
 }) {
   const [roots, setRoots] = useState<Roots | null>(null)
   const [rootsError, setRootsError] = useState('')
@@ -22,6 +24,23 @@ export function FolderChooser({ initialPath, pickLabel = 'Добавить па�
   const [loading, setLoading] = useState(!!initialPath)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const rootRef = useRef<HTMLElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  // Высота содержимого не зависит от высоты самого списка: считаем шапку, подвал и детей списка,
+  // чтобы окно проекта могло растить выбор папки только до этой высоты.
+  useLayoutEffect(() => {
+    if (!onNaturalHeight || !rootRef.current || !listRef.current) return
+    const root = rootRef.current, list = listRef.current
+    const style = getComputedStyle(list)
+    let height = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+    for (const child of Array.from(root.children)) {
+      height += child === list
+        ? Array.from(list.children).reduce((sum, item) => sum + item.getBoundingClientRect().height, 0)
+        : child.getBoundingClientRect().height
+    }
+    onNaturalHeight(Math.ceil(height))
+  })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -76,7 +95,7 @@ export function FolderChooser({ initialPath, pickLabel = 'Добавить па�
   }
 
   return (
-    <section aria-label="Выбор папки" className="explorer flex h-full min-h-0 flex-col bg-bg">
+    <section ref={rootRef} aria-label="Выбор папки" className="explorer flex h-full min-h-0 flex-col bg-bg">
       {path && (places.length > 0 || (roots?.drives.length || 0) > 0) && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line/60 bg-surface px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {places.map((place) => (
@@ -115,7 +134,7 @@ export function FolderChooser({ initialPath, pickLabel = 'Добавить па�
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-1.5" aria-busy={loading}>
+      <div ref={listRef} className="min-h-0 flex-1 overflow-auto overscroll-contain p-1.5" aria-busy={loading}>
         {!path ? (
           rootsError ? (
             <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-sm text-bad" role="alert">
