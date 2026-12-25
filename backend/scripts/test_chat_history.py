@@ -1,7 +1,9 @@
 """История чатов OMNEX для агентов: инструмент Chats/webapp_chats, MCP-мост и границы проекта."""
+import asyncio
 import io
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +14,7 @@ from app import api_tools, chat_history_mcp
 from app.chat_history import ChatHistory
 from app.codex import webapp_mcp_args
 from app.config import Config
-from app.providers import system_prompt
+from app.providers import ApiWorker, system_prompt
 from app.runner import Manager
 
 
@@ -105,6 +107,21 @@ class ChatHistoryTests(unittest.IsolatedAsyncioTestCase):
         result = self.history.query("plain", {"action": "list"})
         self.assertIn("error", result)
 
+    async def test_api_worker_runs_chats_tool_without_permission_prompt(self):
+        self.chat("reader", project_id=self.project["id"])
+        self.chat("today", project_id=self.project["id"], updated=1798166458307, items=self.messages("Отчёт", "Готово"))
+        worker = ApiWorker.__new__(ApiWorker)
+        worker.mgr = SimpleNamespace(prefs=SimpleNamespace(get=lambda sid: {"mode": "default"}),
+                                     chat_history=self.history, publish=lambda *a: None, cfg=self.cfg)
+        worker.sid, worker.items, worker.index, worker.seq = "reader", [], {}, 0
+        worker.always, worker.cancel = set(), threading.Event()
+        content, is_error = await worker._run_tool({"id": "call-1", "name": "Chats", "input": {"action": "list"}}, str(self.folder))
+        result = json.loads(content)
+        self.assertFalse(is_error)
+        self.assertEqual([c["id"] for c in result["chats"]], ["today"])
+        self.assertEqual(worker.items[0]["name"], "Chats")
+        self.assertFalse(worker.items[0]["result"]["is_error"])
+
     def test_credentials_and_cli_wiring(self):
         token = self.history.token("s1")
         self.assertTrue(self.history.authorized("s1", f"Bearer {token}"))
@@ -115,6 +132,7 @@ class ChatHistoryTests(unittest.IsolatedAsyncioTestCase):
         env = next(a for a in args if a.startswith("mcp_servers.webapp_chats.env="))
         self.assertIn('"WEBAPP_CHATS_SID" = "sid-1"', env)
         prompts = system_prompt(str(self.folder), api_tools.definitions())
+        self.assertIn("местное время ПК", prompts)
         self.assertIn("Chats", prompts)
         self.assertIn("инструментом Chats", prompts)
         names = [tool["name"] for tool in api_tools.definitions()]

@@ -441,7 +441,7 @@ def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider:
     names = ", ".join(t["name"] for t in tools or [])
     shell = ("Windows; команды — через Bash (Git Bash) или PowerShell" if os.name == "nt" else "Unix; команды — через Bash")
     base = (f"Ты — ИИ-агент в веб-приложении для работы с проектами. Рабочая папка проекта: {cwd}\n"
-            f"Система: {shell}. Сегодня {time.strftime('%Y-%m-%d')}.\n")
+            f"Система: {shell}. Сегодня {time.strftime('%Y-%m-%d')}, местное время ПК {time.strftime('%H:%M')}.\n")
     extra = [folder for folder in (folders or ()) if folder and norm_path(folder) != norm_path(cwd)]
     if extra:
         # проект из нескольких папок: остальные тоже доступны, относительные пути — от рабочей папки
