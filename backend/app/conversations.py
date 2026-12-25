@@ -68,7 +68,8 @@ class Conversations:
         project = projects.find_by_folder(folder) if projects and folder else None
         return project["id"] if project else None
 
-    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None, project_id: str | None = None):
+    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None, project_id: str | None = None,
+               account: str | None = None):
         if not re.fullmatch(r"[\w-]{1,128}", sid, flags=re.ASCII) or engine not in ENGINES:
             raise ValueError("Некорректная сессия или агент")
         folder = cwd or None
@@ -78,6 +79,8 @@ class Conversations:
         accounts = dict(self.mgr.accounts.defaults)
         if child_sid:
             accounts[engine] = self.mgr.accounts.owner(child_sid, engine)
+        elif account:  # запуск задания с выбранным аккаунтом (например, API-провайдером)
+            accounts[engine] = self.mgr.accounts.normalize(engine, account)
         chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "projectId": project_id or None,
             "engine": engine,
             "created": now, "updated": now, "title": "Новый чат", "accounts": accounts,

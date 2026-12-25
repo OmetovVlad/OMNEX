@@ -8,7 +8,7 @@ import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus, openUpdate } from './update'
 import { chatSessions, hiddenFromProjects, jobKey, projectKey, sessionFolder } from './lib/sessions'
-import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, Engine, HiddenProject, Item, Job, KnownFolder, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
+import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, HiddenProject, Item, Job, KnownFolder, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
 import { applyServerPrefs } from './lib/synced'
 import { handleScenariosMessage, loadScenarios, parseScenarioHash, routeHash, setScenarioRoute } from './scenarios/store'
 import type { ScenarioRoute } from './scenarios/types'
@@ -630,24 +630,27 @@ export function openJobs() {
   loadJobs()
 }
 
-type JobsResponse = { engine?: Engine; tasks: Job[] }
+type JobsResponse = { engine?: AgentEngine; tasks: Job[] }
 let jobsRequest = 0
 
-/** Задания обоих агентов. Если один источник недоступен, его задания остаются из прошлой загрузки. */
+/** Задания Claude, Codex и API-провайдеров. Если один источник недоступен, его задания остаются из прошлой загрузки. */
 export async function loadJobs() {
   const request = ++jobsRequest
-  const [claude, codex] = await Promise.allSettled([
+  const [claude, codex, apiJobs] = await Promise.allSettled([
     api<JobsResponse>('/api/jobs?engine=claude'),
     api<JobsResponse>('/api/jobs?engine=codex'),
+    api<JobsResponse>('/api/jobs?engine=api'),
   ])
   if (request !== jobsRequest) return
   const prev = get().jobs
-  let claudeJobs = prev.filter((j) => j.engine !== 'codex')
-  let codexJobs = prev.filter((j) => j.engine === 'codex')
-  // во время обновления старый сервер мог ответить заданиями Desktop — такой ответ не годится
-  if (claude.status === 'fulfilled' && claude.value.engine === 'claude') claudeJobs = claude.value.tasks
-  if (codex.status === 'fulfilled' && codex.value.engine === 'codex') codexJobs = codex.value.tasks
-  set({ jobsLoaded: true, jobs: [...claudeJobs, ...codexJobs].sort((a, b) => (a.created || 0) - (b.created || 0)) })
+  let claudeTasks = prev.filter((j) => (j.engine || 'claude') === 'claude')
+  let codexTasks = prev.filter((j) => j.engine === 'codex')
+  let apiTasks = prev.filter((j) => j.engine === 'api')
+  // во время обновления старый сервер мог ответить заданиями Desktop или не знать про API — такой ответ не годится
+  if (claude.status === 'fulfilled' && claude.value.engine === 'claude') claudeTasks = claude.value.tasks
+  if (codex.status === 'fulfilled' && codex.value.engine === 'codex') codexTasks = codex.value.tasks
+  if (apiJobs.status === 'fulfilled' && apiJobs.value.engine === 'api') apiTasks = apiJobs.value.tasks
+  set({ jobsLoaded: true, jobs: [...claudeTasks, ...codexTasks, ...apiTasks].sort((a, b) => (a.created || 0) - (b.created || 0)) })
 }
 
 /** Сессии запусков из истории заданий. */

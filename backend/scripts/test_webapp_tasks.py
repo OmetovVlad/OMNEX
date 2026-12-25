@@ -15,6 +15,8 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="webapp-test-data-"))
 
 from app.webapp_tasks import WebAppTasks
 from app.codex import Store
+from app.config import Config
+from app.runner import Manager
 
 
 class TasksTests(unittest.IsolatedAsyncioTestCase):
@@ -392,3 +394,73 @@ class ClaudeTasksTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApiJobTests(unittest.IsolatedAsyncioTestCase):
+    """Задание API-провайдера — обычный общий чат: модель провайдера и хранение в data/conversations."""
+
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.projects, self.data = root / "Projects", root / "data"
+        self.projects.mkdir()
+        self.data.mkdir()
+        self.cwd = self.projects / "alpha"
+        self.cwd.mkdir()
+        self.cfg = SimpleNamespace(data_dir=self.data, project_roots=(str(self.projects),),
+                                   model=None, permission_mode="default")
+        self.cfg.path_allowed = lambda path: Config.path_allowed(self.cfg, path)
+        self.mgr = Manager(self.cfg)
+        with patch("app.providers.fetch_models", return_value=[
+                {"value": "vendor/one", "displayName": "One"},
+                {"value": "vendor/two", "displayName": "Two"}]):
+            self.account = await self.mgr.accounts.create_api("OpenRouter", "https://openrouter.ai/api/v1", "token-1")
+        self.jobs = WebAppTasks(self.cfg, self.mgr, "api")
+
+    def create(self, **patch):
+        return self.jobs.create({"name": "API сводка", "cwd": str(self.cwd), "prompt": "Проверь логи",
+                                 "schedule": {"kind": "daily", "time": "09:00"},
+                                 "mode": "acceptEdits", "model": "vendor/two", **patch})
+
+    async def test_api_job_creates_shared_chat_with_provider_model(self):
+        tid = self.create()
+        with patch.object(self.mgr, "send", new=AsyncMock()) as send:
+            sid = await self.jobs.run(tid)
+        chat = self.mgr.conversations.get(sid)
+        self.assertIsNotNone(chat, "запуск API-задания хранится как общий чат")
+        self.assertEqual((chat.engine, chat.data["title"]), ("api", "API сводка"))
+        self.assertEqual(chat.data["folder"], str(self.cwd))
+        self.assertEqual(chat.data["accounts"]["api"], self.account.id)
+        child = chat.data["agents"]["api"]["sid"]
+        self.assertEqual(self.mgr.api.get(child)["cwd"], str(self.cwd))
+        self.assertEqual(self.mgr.prefs.get(child)["mode"], "acceptEdits")
+        self.assertEqual(self.mgr.prefs.get(child)["model"], "vendor/two")
+        self.assertEqual((self.data / "conversations" / f"{sid}.json").exists(), True)
+        self.assertEqual((self.data / "api_sessions" / f"{child}.json").exists(), True)
+        self.assertEqual((self.data / "api-jobs.json").exists(), True)
+        send.assert_awaited_once()
+        args = send.call_args.args
+        self.assertEqual(args[0], sid)
+        self.assertNotIn("report_result", args[1], "у API-агента нет браузерных инструментов задания")
+        links = self.jobs.run_links()
+        self.assertEqual(links[sid], {"id": tid, "engine": "api", "name": "API сводка"})
+
+    async def test_api_job_uses_selected_account_and_tracks_worker_status(self):
+        with patch("app.providers.fetch_models", return_value=[{"value": "vendor/one"}]):
+            second = await self.mgr.accounts.create_api("Tooken Club", "https://tooken.test/v1", "token-2")
+        tid = self.create(account=second.id, model="vendor/one", enabled=False)
+        with patch.object(self.mgr, "send", new=AsyncMock()):
+            sid = await self.jobs.run(tid)
+        chat = self.mgr.conversations.get(sid)
+        self.assertEqual(chat.data["accounts"]["api"], second.id)
+        child = chat.data["agents"]["api"]["sid"]
+        # Воркер API живёт на дочерней сессии провайдера, а не на публичном sid чата.
+        self.mgr.workers[child] = SimpleNamespace(busy=True, queue=asyncio.Queue(), items=[])
+        self.assertEqual(self.jobs.list()["tasks"][0]["runs"][0]["status"], "running")
+        self.mgr.workers[child].busy = False
+        self.mgr.workers[child].items = [{"kind": "result", "is_error": False}]
+        await self.jobs.tick()
+        self.assertEqual(self.jobs.list()["tasks"][0]["runs"][0]["status"], "ok")
+        self.mgr.workers.clear()  # воркер закрылся после простоя
+        self.assertEqual(self.jobs.list()["tasks"][0]["runs"][0]["status"], "ok")

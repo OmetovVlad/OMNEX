@@ -89,7 +89,7 @@ def report_job_result(sid, command):
 browser.report_result = report_job_result
 browser.on_wait_change = lambda: mgr.publish_all({"type": "jobs_changed"})
 # Задания по расписанию выполняет сам сервер WebApp: Claude — через Claude Code CLI, Codex — через Codex CLI.
-jobs = {engine: WebAppTasks(cfg, mgr, engine) for engine in ("claude", "codex")}
+jobs = {engine: WebAppTasks(cfg, mgr, engine) for engine in ("claude", "codex", "api")}
 # Сценарии: конвейеры агентов (Linear → ветка → review-loop → «ОК» → публикация), см. SCENARIOS.md.
 scenarios = Scenarios(cfg, mgr)
 scenarios_api.configure(scenarios)
@@ -489,7 +489,7 @@ async def sessions(cwd: str | None = None, limit: int | None = None, projectId: 
 
 
 def _job_links(codex_sessions: list[dict]) -> dict[str, dict]:
-    return {**jobs["claude"].run_links(), **jobs["codex"].run_links(codex_sessions)}
+    return {**jobs["claude"].run_links(), **jobs["codex"].run_links(codex_sessions), **jobs["api"].run_links()}
 
 class NewSession(BaseModel):
     cwd: str | None = None
@@ -1218,24 +1218,29 @@ class JobIn(BaseModel):
     retry_policy: dict | None = None
     account: str | None = None
 
+def _check_job_account(account: str | None, engine: str) -> None:
+    """Аккаунт задания принадлежит движку; для API-движка нужен хотя бы один провайдер."""
+    if account:
+        mgr.accounts.require(account, engine)
+    elif engine == "api":
+        mgr.accounts.for_engine("api")  # понятная ошибка, если провайдеры не добавлены
+
 @app.get("/api/jobs", dependencies=[Depends(require_auth)])
-async def jobs_list(engine: Literal["claude", "codex"] = "claude") -> dict:
+async def jobs_list(engine: Literal["claude", "codex", "api"] = "claude") -> dict:
     return await asyncio.to_thread(jobs[engine].list)
 
 @app.post("/api/jobs", dependencies=[Depends(require_auth)])
-async def jobs_create(body: JobIn, engine: Literal["claude", "codex"] = "claude") -> dict:
+async def jobs_create(body: JobIn, engine: Literal["claude", "codex", "api"] = "claude") -> dict:
     try:
-        if body.account:
-            mgr.accounts.require(body.account, engine)
+        _check_job_account(body.account, engine)
         return {"id": jobs[engine].create(body.model_dump())}
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e)) from None
 
 @app.patch("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
-async def jobs_update(job_id: str, body: JobIn, engine: Literal["claude", "codex"] = "claude") -> dict:
+async def jobs_update(job_id: str, body: JobIn, engine: Literal["claude", "codex", "api"] = "claude") -> dict:
     try:
-        if body.account:
-            mgr.accounts.require(body.account, engine)
+        _check_job_account(body.account, engine)
         data = body.model_dump()
         if "account" not in body.model_fields_set:
             data.pop("account")
@@ -1247,7 +1252,7 @@ async def jobs_update(job_id: str, body: JobIn, engine: Literal["claude", "codex
     return {"ok": True}
 
 @app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
-async def jobs_delete(job_id: str, engine: Literal["claude", "codex"] = "claude") -> dict:
+async def jobs_delete(job_id: str, engine: Literal["claude", "codex", "api"] = "claude") -> dict:
     try:
         jobs[engine].delete(job_id)
     except KeyError:
@@ -1257,7 +1262,7 @@ async def jobs_delete(job_id: str, engine: Literal["claude", "codex"] = "claude"
     return {"ok": True}
 
 @app.post("/api/jobs/{job_id}/run", dependencies=[Depends(require_auth)])
-async def jobs_run(job_id: str, engine: Literal["claude", "codex"] = "claude") -> dict:
+async def jobs_run(job_id: str, engine: Literal["claude", "codex", "api"] = "claude") -> dict:
     """«Запустить сейчас»: тот же запуск, что по расписанию, без сдвига расписания."""
     try:
         return {"sid": await jobs[engine].run(job_id)}

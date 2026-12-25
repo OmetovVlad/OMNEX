@@ -4,15 +4,36 @@ import { useState } from 'react'
 import { Select } from './Dropdown'
 import { api } from '../api'
 import { baseName, foldPath, when } from '../lib/format'
-import { cliEngine } from '../lib/sessions'
 import { loadJobs, select, toast, toggleSidebar, useStore } from '../store'
-import type { Engine, Job, Schedule } from '../types'
+import type { AccountInfo, AgentEngine, Job, Meta, ModelInfo, Schedule } from '../types'
 import { MODES } from './Composer'
 import { UnreadBadge } from './UnreadBadge'
 
 const DAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
-const AGENT: Record<Engine, string> = { claude: 'Claude', codex: 'Codex' }
-type Filter = 'all' | Engine
+const AGENT: Record<AgentEngine, string> = { claude: 'Claude', codex: 'Codex', api: 'API-провайдер' }
+type Filter = 'all' | AgentEngine
+
+/** Провайдер задания: выбранный аккаунт, иначе основной API-провайдер. */
+function apiProvider(accounts: AccountInfo[], accountId?: string | null) {
+  return accounts.find((a) => a.engine === 'api' && (accountId ? a.id === accountId : a.isDefault))
+    || accounts.find((a) => a.engine === 'api')
+}
+/** Модели агента: у API-провайдера — его список (с учётом «только вручную»), у CLI — модели движка. */
+function jobModels(engine: AgentEngine, accounts: AccountInfo[], meta: Meta | null, accountId?: string | null): ModelInfo[] {
+  if (engine === 'api') {
+    const provider = apiProvider(accounts, accountId)
+    const models = provider?.models || []
+    return provider?.only_manual_models ? models.filter((m) => m.manual) : models
+  }
+  return (engine === 'codex' ? meta?.codex_models : meta?.models) || []
+}
+function jobModel(engine: AgentEngine, accounts: AccountInfo[], meta: Meta | null, accountId?: string | null, current?: string | null): string {
+  if (engine === 'api') {
+    const models = jobModels(engine, accounts, meta, accountId)
+    return models.some((m) => m.value === current) ? current! : models[0]?.value || ''
+  }
+  return current || (engine === 'codex' ? 'default' : meta?.default_model || 'default')
+}
 
 function LastRun({ at }: { at: number | null }) {
   return at ? <span className="text-xs text-faint">последний запуск: {when(at)}</span> : <span className="text-xs text-faint">ещё не запускалось</span>
@@ -114,7 +135,7 @@ function ScheduleEditor({ value, onChange }: { value: Schedule; onChange: (s: Sc
   )
 }
 
-type Draft = Pick<Job, 'name' | 'prompt' | 'cwd' | 'schedule' | 'enabled' | 'mode' | 'model' | 'account'> & { id?: string; engine: Engine }
+type Draft = Pick<Job, 'name' | 'prompt' | 'cwd' | 'schedule' | 'enabled' | 'mode' | 'model' | 'account'> & { id?: string; engine: AgentEngine }
 
 function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
   const projects = useStore((s) => s.projects)
@@ -125,15 +146,22 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const engine = d.engine
   const codex = engine === 'codex'
+  const isApi = engine === 'api'
+  const agentOrder: AgentEngine[] = accounts.some((a) => a.engine === 'api') || isApi ? ['claude', 'codex', 'api'] : ['claude', 'codex']
+  const defaultProvider = apiProvider(accounts)
+  const provider = apiProvider(accounts, d.account)
+  const models = jobModels(engine, accounts, meta, d.account)
+  const modelValue = jobModel(engine, accounts, meta, d.account, d.model)
+  const agentName = isApi ? provider?.name || 'API-провайдер' : AGENT[engine]
   const up = (patch: Partial<Draft>) => setD({ ...d, ...patch })
   // у агентов разные режимы и модели: при смене агента сбрасываем то, чего у него нет
-  const switchEngine = (next: Engine) => {
+  const switchEngine = (next: AgentEngine) => {
     if (next === engine) return
     const modes = next === 'codex' ? ['plan', 'acceptEdits', 'bypassPermissions'] : meta?.modes || Object.keys(MODES)
     setD({
       ...d, engine: next, account: null,
       mode: modes.includes(d.mode) ? d.mode : 'acceptEdits',
-      model: next === 'codex' ? 'default' : meta?.default_model || 'default',
+      model: jobModel(next, accounts, meta, null),
     })
   }
 
@@ -142,8 +170,8 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
     try {
       const server = await api<{ engine?: string }>(`/api/jobs?engine=${engine}`)
       if (server.engine !== engine) throw new Error('Сервер WebApp обновляется. Дождитесь перезапуска и повторите сохранение.')
-      const { id, name, prompt, cwd, schedule, enabled, mode, model, account } = d
-      const body = { name, prompt, cwd, schedule, enabled, mode, model, account: accounts.some((a) => a.id === account) ? account : null }
+      const { id, name, prompt, cwd, schedule, enabled, mode, account } = d
+      const body = { name, prompt, cwd, schedule, enabled, mode, model: modelValue || 'default', account: accounts.some((a) => a.id === account && a.engine === engine) ? account : null }
       if (id) await api(`/api/jobs/${id}?engine=${engine}`, { method: 'PATCH', json: body })
       else await api(`/api/jobs?engine=${engine}`, { method: 'POST', json: body })
       await loadJobs()
@@ -163,8 +191,8 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
             {d.id ? (
               <div className="text-sm">{AGENT[engine]} <span className="text-xs text-faint">· агент существующего задания не меняется</span></div>
             ) : (
-              <div className="flex gap-1.5">
-                {(['claude', 'codex'] as const).map((e) => (
+              <div className="flex flex-wrap gap-1.5">
+                {agentOrder.map((e) => (
                   <button
                     key={e}
                     onClick={() => switchEngine(e)}
@@ -214,10 +242,14 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
           <div>
             <label className={label}>Аккаунт</label>
             <Select className={input} title="Аккаунт задания"
-              value={accounts.some((a) => a.id === d.account) ? d.account! : 'default'}
-              onChange={(id) => up({ account: id === 'default' ? null : id })}
-              options={[{ value: 'default', label: 'По умолчанию' }, ...accounts.filter((a) => a.engine === engine)
-                .map((a) => ({ value: a.id, label: a.name, hint: a.email ?? undefined }))]}
+              value={accounts.some((a) => a.id === d.account && a.engine === engine) ? d.account! : 'default'}
+              onChange={(id) => {
+                const account = id === 'default' ? null : id
+                up({ account, ...(isApi ? { model: jobModel('api', accounts, meta, account) } : {}) })
+              }}
+              options={[{ value: 'default', label: 'По умолчанию', hint: isApi ? defaultProvider?.name : undefined },
+                ...accounts.filter((a) => a.engine === engine).map((a) => ({ value: a.id, label: a.name,
+                  hint: a.engine === 'api' ? a.base_url?.replace(/^https?:\/\//, '') || undefined : a.email ?? undefined }))]}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -236,10 +268,13 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
               <Select
                 className={input}
                 title="Модель"
-                value={d.model || 'default'}
-                onChange={(model) => up({ model })}
-                options={((codex ? meta?.codex_models : meta?.models) || []).map((m) => ({ value: m.value, label: m.value === 'default' ? 'По умолчанию' : m.displayName }))}
+                value={modelValue || 'default'}
+                onChange={(value) => up({ model: value })}
+                options={models.map((m) => isApi
+                  ? { value: m.value, label: m.displayName || m.value, hint: m.description || undefined }
+                  : { value: m.value, label: m.value === 'default' ? 'По умолчанию' : m.displayName })}
               />
+              {isApi && !models.length && <div className="mt-1 text-[11px] text-warn">У провайдера нет моделей — обновите список в разделе «API-провайдеры».</div>}
             </div>
           </div>
           {d.mode === 'default' && (
@@ -249,18 +284,20 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
           )}
           {d.mode === 'bypassPermissions' && (
             <div className="rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-xs text-bad">
-              «Без подтверждений»: {codex ? 'Codex' : 'Claude'} сможет выполнять любые команды на ПК без вашего ведома. Используйте только для проверенных промптов.
+              «Без подтверждений»: {isApi ? agentName : codex ? 'Codex' : 'Claude'} сможет выполнять любые команды на ПК без вашего ведома. Используйте только для проверенных промптов.
             </div>
           )}
           <div className="flex items-start gap-2 rounded-lg bg-surface2/60 px-3 py-2 text-xs text-muted">
             <Monitor size={14} className="mt-0.5 shrink-0" />
-            {`Задание выполняется через ${codex ? 'Codex CLI' : 'Claude Code CLI'}. ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу. С заданиями приложения ${codex ? 'Codex' : 'Claude Desktop'} не синхронизируется.`}
+            {isApi
+              ? `Задание выполняется через API-провайдера «${agentName}». ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу.`
+              : `Задание выполняется через ${codex ? 'Codex CLI' : 'Claude Code CLI'}. ПК и сервер WebApp должны работать; браузер можно закрыть. Изменения применяются сразу. С заданиями приложения ${codex ? 'Codex' : 'Claude Desktop'} не синхронизируется.`}
           </div>
         </div>
         <div className="safe-bottom flex shrink-0 justify-end gap-2 border-t border-line/60 px-5 py-3">
           <button className="rounded-lg px-4 py-2 text-sm text-muted hover:bg-surface2" onClick={onClose}>Отмена</button>
           <button
-            disabled={busy || !d.prompt.trim() || !d.cwd}
+            disabled={busy || !d.prompt.trim() || !d.cwd || (isApi && !models.length)}
             onClick={save}
             className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-hi disabled:opacity-50"
           >
@@ -274,11 +311,14 @@ function JobEditor({ job, onClose }: { job: Draft; onClose: () => void }) {
 function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
   const running = useStore((s) => s.running)
   const unread = useStore((s) => s.unread)
+  const accounts = useStore((s) => s.accounts)
   const busy = job.runs.some((r) => r.sid && running.has(r.sid))
   const fresh = job.runs.some((r) => r.sid && unread.has(r.sid) && !running.has(r.sid))
   // история раскрыта, пока в ней есть что посмотреть: идущий запуск или непрочитанный ответ
   const [open, setOpen] = useState(busy || fresh)
   const engine = job.engine || 'claude'
+  const provider = engine === 'api' ? apiProvider(accounts, job.account) : null
+  const agentLabel = engine === 'api' ? provider?.name || AGENT.api : AGENT[engine]
   const url = `/api/jobs/${job.id}`
   const query = `?engine=${engine}`
   const act = (fn: () => Promise<unknown>) => fn().then(() => loadJobs()).catch((e) => toast(e.message))
@@ -289,7 +329,7 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{job.name}</span>
-            <span className="shrink-0 rounded-full border border-line px-1.5 py-px text-[10px] text-muted">{AGENT[engine]}</span>
+            <span className="shrink-0 rounded-full border border-line px-1.5 py-px text-[10px] text-muted">{agentLabel}</span>
             {busy && <span className="spin-star shrink-0 text-xs text-accent" title="Выполняется">✻</span>}
           </div>
           <div className="mt-0.5 text-sm text-muted">{job.describe}</div>
@@ -361,20 +401,22 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
 }
 
 export function Jobs() {
-  const current = cliEngine(useStore((s) => s.engine))
+  const current = useStore((s) => s.engine)
   const all = useStore((s) => s.jobs)
   const meta = useStore((s) => s.meta)
-  // фильтр не запоминаем: страница всегда открывается со всеми заданиями обоих агентов
+  const accounts = useStore((s) => s.accounts)
+  // фильтр не запоминаем: страница всегда открывается со всеми заданиями всех агентов
   const [filter, setFilter] = useState<Filter>('all')
   const jobs = filter === 'all' ? all : all.filter((j) => (j.engine || 'claude') === filter)
-  const count = (e: Engine) => all.filter((j) => (j.engine || 'claude') === e).length
+  const count = (e: AgentEngine) => all.filter((j) => (j.engine || 'claude') === e).length
   const [edit, setEdit] = useState<Draft | null>(null)
-  const newEngine: Engine = filter === 'all' ? current : filter
+  const newEngine: AgentEngine = filter === 'all' ? current : filter
   const blank: Draft = {
     engine: newEngine, name: '', prompt: '', cwd: '', schedule: { kind: 'daily', time: '09:00' }, enabled: true,
-    mode: 'acceptEdits', model: newEngine === 'codex' ? 'default' : meta?.default_model || 'default',
+    mode: 'acceptEdits', model: jobModel(newEngine, accounts, meta, null),
   }
-  const filters: [Filter, string, number][] = [['all', 'Все', all.length], ['claude', 'Claude', count('claude')], ['codex', 'Codex', count('codex')]]
+  const filters: [Filter, string, number][] = [['all', 'Все', all.length], ['claude', 'Claude', count('claude')], ['codex', 'Codex', count('codex')],
+    ...(accounts.some((a) => a.engine === 'api') || count('api') ? [['api', 'API', count('api')] as [Filter, string, number]] : [])]
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <header className="pt-safe flex h-12 shrink-0 items-center gap-2 border-b border-line/60 px-2 md:px-4">
@@ -384,7 +426,7 @@ export function Jobs() {
         <AlarmClock size={16} className="text-accent" />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-medium">Задания по расписанию</div>
-          <div className="truncate text-[11px] text-faint">Задания Claude и Codex выполняет сервер WebApp на ПК</div>
+          <div className="truncate text-[11px] text-faint">Задания Claude, Codex и API-провайдеров выполняет сервер WebApp на ПК</div>
         </div>
         <button onClick={() => setEdit(blank)} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-accent-hi">
           <Plus size={15} /> Новое
@@ -411,7 +453,7 @@ export function Jobs() {
               <AlarmClock size={40} className="mb-3 text-accent" />
               <div className="text-lg font-medium">Пока нет заданий</div>
               <div className="mt-1 max-w-sm text-sm text-muted">
-                {filter === 'all' ? 'Здесь собраны задания Claude и Codex. ' : `Создайте задание для ${AGENT[filter]}: выберите проект, промпт и расписание. `}
+                {filter === 'all' ? 'Здесь собраны задания Claude, Codex и API-провайдеров. ' : `Создайте задание для ${AGENT[filter]}: выберите проект, промпт и расписание. `}
                 Например: «каждое утро проверь логи сервера и пришли сводку».
               </div>
               <button onClick={() => setEdit(blank)} className="mt-5 flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 font-medium text-on-accent hover:bg-accent-hi">

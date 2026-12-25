@@ -45,7 +45,7 @@ export type SessionInfo = {
   scenario?: { run: string; name: string } | null
 }
 
-export type JobLink = { id: string; engine: Engine; name: string }
+export type JobLink = { id: string; engine: AgentEngine; name: string }
 
 export type Engine = 'claude' | 'codex'
 /** Агент чата: CLI-движки и сторонние API-провайдеры. */
@@ -78,9 +78,9 @@ export type JobRun = { at: number; sid: string | null; title: string | null; sta
   browser_wait?: { position: number; reason: string } | null
   retry_attempt?: number; retry_state?: string; retry_at?: number }
 
-/** Задание по расписанию, которое выполняет сервер WebApp через Claude Code CLI или Codex CLI. */
+/** Задание по расписанию, которое выполняет сервер WebApp через CLI агента или API-провайдера. */
 export type Job = {
-  engine?: Engine
+  engine?: AgentEngine
   id: string; name: string; prompt: string; description: string; cwd: string; schedule: Schedule; enabled: boolean
   mode: string; model: string | null; next_run: number | null; last_run: number | null; created: number
   account?: string | null

@@ -3,6 +3,7 @@
     FRONTEND_DIST=<собранный фронт> .venv/Scripts/python.exe scripts/jobs_smoke_server.py
     node ../frontend/scripts/smoke-jobs.mjs
 """
+import asyncio
 import os
 import secrets
 import sys
@@ -58,6 +59,22 @@ main.jobs["codex"]._save()
 
 main.jobs["claude"].create({"name": "Claude сводка", "cwd": TEMP.name, "prompt": "Сводка по логам",
                             "schedule": {"kind": "daily", "time": "08:00"}})
+
+# API-провайдер и задание на нём: модели берутся из списка провайдера, запуск — общий чат.
+with patch("app.providers.fetch_models", return_value=[
+        {"value": "openrouter/sonoma", "displayName": "Sonoma"},
+        {"value": "openrouter/auto", "displayName": "Auto"}]):
+    api_account = asyncio.run(main.mgr.accounts.create_api("OpenRouter", "https://openrouter.ai/api/v1", "smoke-token"))
+api_job_id = main.jobs["api"].create({"name": "OpenRouter сводка", "cwd": TEMP.name, "prompt": "Сводка через API",
+                                       "schedule": {"kind": "daily", "time": "07:00"}, "mode": "acceptEdits",
+                                       "model": "openrouter/sonoma"})
+api_run = "api-run-1"
+main.mgr.conversations.create(api_run, TEMP.name, "api", items=[
+    {"kind": "user", "id": "u1", "text": "Запуск API-задания", "images": 0, "engine": "api"},
+    {"kind": "text", "id": "t1", "text": "Результат API-запуска", "engine": "api"},
+])
+main.jobs["api"].get(api_job_id)["runs"] = [{"at": now - 60, "sid": api_run, "title": "OpenRouter сводка", "status": "started"}]
+main.jobs["api"]._save()
 
 
 @asynccontextmanager

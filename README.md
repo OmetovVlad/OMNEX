@@ -196,7 +196,7 @@ EXPOSURE_MODE=local
 |---|---|---|
 | Веб-терминал | PowerShell | ваша оболочка (`$SHELL`) |
 | Встроенный браузер по умолчанию | Edge с окном (`desktop`) | Chromium без окна (`headless`) |
-| Задания по расписанию (Claude и Codex) | да | да |
+| Задания по расписанию (Claude, Codex и API-провайдеры) | да | да |
 
 </details>
 
