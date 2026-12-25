@@ -1,5 +1,5 @@
 import { Menu, Plus } from './lib/icons'
-import { lazy, Suspense, useEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { ProjectAvatar } from './components/ProjectAvatar'
 import { Chat } from './components/Chat'
 import { WorkspaceTools } from './components/WorkspaceTools'
@@ -148,6 +148,9 @@ export default function App() {
     checkAuth()
   }, [])
 
+  // Заставка из index.html стоит, пока не ясно, вошёл ли пользователь.
+  useLayoutEffect(() => { if (auth !== 'unknown') document.getElementById('splash')?.remove() }, [auth])
+
   useEffect(() => { if (auth === 'in') { void loadAddons(); void loadArgus() } }, [auth])
 
   // системная кнопка «Назад» в Telegram закрывает открытую панель
@@ -171,7 +174,7 @@ export default function App() {
     document.title = running ? `✻ ${view?.engine === 'codex' ? 'Codex' : view?.engine === 'api' ? 'API' : 'Claude'} работает…` : 'OMNEX'
   }, [view?.state.running, view?.engine])
 
-  if (auth === 'unknown') return <div className="flex h-full items-center justify-center text-4xl text-accent"><span className="spin-star">✻</span></div>
+  if (auth === 'unknown') return null
   if (auth === 'out') return <Login />
 
   return (

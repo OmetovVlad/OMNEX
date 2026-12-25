@@ -42,8 +42,23 @@
         document.querySelector('meta[name="theme-color"]').setAttribute('content', bg || (t === 'light' ? '#fafafa' : '#0e0f11'))
       })()
     </script>
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource/orbitron/files/orbitron-latin-600-normal.woff2" />
+    <style>
+      /* Заставка: видна до загрузки кода и пока проверяется вход, убирает её App.tsx */
+      #splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; user-select: none; -webkit-user-select: none; }
+      #splash img { width: 80px; height: 80px; animation: splash-breathe 1.6s ease-in-out infinite alternate; }
+      /* text-indent уравнивает пробел, который letter-spacing добавляет после последней буквы */
+      #splash span { font: 600 17px/1.5 var(--font-brand, sans-serif); letter-spacing: 0.24em; text-indent: 0.24em; animation: splash-text 1.6s ease-in-out infinite alternate; }
+      @keyframes splash-breathe { from { transform: scale(0.92); } to { transform: scale(1.06); } }
+      @keyframes splash-text { from { opacity: 0.3; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { #splash img { animation: none; } }
+    </style>
   </head>
   <body>
+    <div id="splash" role="status" aria-label="OMNEX загружается">
+      <img src="/logo.png" alt="" width="80" height="80" draggable="false" />
+      <span>OMNEX</span>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
