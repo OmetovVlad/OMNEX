@@ -164,7 +164,7 @@ export function ScenarioEditor({ id }: { id: string }) {
     return (
       <div className="flex h-full min-w-0 flex-1 flex-col">
         <PageHeader title="Сценарий" onBack={() => openScenarios({ view: 'list' })} />
-        <div className="py-20 text-center text-sm text-muted">{loaded ? 'Сценарий не найден' : <span className="spin-star text-3xl text-accent">✻</span>}</div>
+        <div className="py-20 text-center text-sm text-muted">{loaded ? 'Сценарий не найден' : <span className="busy-dot text-3xl" />}</div>
       </div>
     )
   }

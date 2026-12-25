@@ -494,6 +494,13 @@ CONTINUE_PROMPT = ("Твой предыдущий ответ оборвался 
 _NO_MAX_TOKENS: set[tuple[str, str]] = set()  # (аккаунт, модель), где провайдер отверг max_tokens
 
 
+def job_parts(job: tuple) -> tuple[str, list[dict], list[str] | None, str | None]:
+    """(text, images, skill_mentions, item_id) из сообщения очереди; старый формат без id тоже читается."""
+    if len(job) == 3:
+        return job[0], job[1], job[2], None
+    return job
+
+
 class ApiWorker:
     """Агент API-провайдера с тем же интерфейсом, что runner.Worker и CodexWorker."""
 
@@ -568,7 +575,8 @@ class ApiWorker:
                     continue
                 if job is None:
                     continue
-                text, images, skill_mentions = job
+                text, images, skill_mentions, item_id = job_parts(job)
+                self._clear_queued(item_id)
                 self._set_busy(True)
                 try:
                     await self._turn(text, images, skill_mentions)
@@ -865,21 +873,79 @@ class ApiWorker:
                 fut.set_result(("deny", message, None))
 
     # --- управление ---
+    def _take_entries(self) -> list:
+        entries = []
+        while not self.queue.empty():
+            entries.append(self.queue.get_nowait())
+        return entries
+
+    def _put_entries(self, entries: list) -> None:
+        for entry in entries:
+            self.queue.put_nowait(entry)
+
+    @staticmethod
+    def _entry_item_id(entry) -> str | None:
+        return None if entry is None else job_parts(entry)[3]
+
+    def _clear_queued(self, item_id: str | None) -> None:
+        if item_id and (item := self.index.get(item_id)) and item.get("queued"):
+            self._patch(item_id, queued=False)
+
+    def _cancel_queue(self) -> None:
+        for entry in self._take_entries():
+            item_id = self._entry_item_id(entry)
+            if item_id and (item := self.index.get(item_id)) and not item.get("cancelled"):
+                self._patch(item_id, queued=False, cancelled=True)
+
+    def cancel_queued(self, item_id: str) -> bool:
+        entries = self._take_entries()
+        target = next((e for e in entries if self._entry_item_id(e) == item_id), None)
+        if target is None:
+            self._put_entries(entries)
+            return False
+        self._put_entries([e for e in entries if e is not target])
+        self._patch(item_id, queued=False, cancelled=True)
+        self._emit({"op": "state", **self.state()})
+        return True
+
+    async def send_queued_now(self, item_id: str) -> bool:
+        entries = self._take_entries()
+        pos = next((i for i, e in enumerate(entries) if self._entry_item_id(e) == item_id), None)
+        if pos is None:
+            self._put_entries(entries)
+            return False
+        selected = entries[pos]
+        rest = entries[:pos] + entries[pos + 1:]
+        rest.insert(0, selected)
+        self._put_entries(rest)
+        self._emit({"op": "state", **self.state()})
+        await self.interrupt()
+        return True
+
+    async def interrupt(self) -> None:
+        """Прервать текущий ход, сохранив очередь."""
+        if not self.busy:
+            return
+        if getattr(self.mgr, "browser", None):
+            self.mgr.browser.finish(self.sid)
+        self.cancel.set()
+        self._deny_all("Пользователь остановил выполнение")
+        for call in list(self.calls):
+            await asyncio.to_thread(call.close)
+
     def send(self, text: str, images: list[dict], *, skill_mentions: list[str] | None = None) -> None:
         media = [f"data:{im['media_type']};base64,{im['data']}" for im in images]
-        self._add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media})
-        self.queue.put_nowait((text, images, skill_mentions))
-        if self.busy:
+        queued = self.busy or not self.queue.empty()
+        item = self._add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images),
+                          "media": media, **({"queued": True} if queued else {})})
+        self.queue.put_nowait((text, images, skill_mentions, item["id"]))
+        if self.busy or queued:
             self._emit({"op": "state", **self.state()})
 
     async def stop(self) -> None:
-        while not self.queue.empty():
-            self.queue.get_nowait()
-        if self.busy:
-            self.cancel.set()
-            self._deny_all("Пользователь остановил выполнение")
-            for call in list(self.calls):
-                await asyncio.to_thread(call.close)
+        self._cancel_queue()
+        self._emit({"op": "state", **self.state()})
+        await self.interrupt()
 
     async def apply_prefs(self, model: str | None, mode: str | None, effort_changed: bool = False) -> None:
         return None  # модель и режим читаются на каждом шаге

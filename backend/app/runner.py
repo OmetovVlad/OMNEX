@@ -68,6 +68,13 @@ RECOVER_NOTE = "Claude Code неожиданно завершился — пер
 RESTART_NOTE = "Сервер перезапускался — продолжаю прерванную фоновую работу"
 
 
+def job_parts(job: tuple) -> tuple[str, list[dict], str | None]:
+    """(text, images, item_id) из сообщения очереди; сообщения старого формата без id тоже читаются."""
+    if len(job) == 2:
+        return job[0], job[1], None
+    return job
+
+
 def interrupted_work(nodes: list[dict], turn: bool = False) -> str:
     """Список прерванной работы для сообщения агенту: что это и как его возобновить."""
     kinds = {"agent": "субагент", "shell": "команда", "cron": "пробуждение"}
@@ -265,7 +272,8 @@ class Worker:
         self.items: list[dict] = []
         self.index: dict[str, dict] = {}
         self.seq = 0
-        self.queue: asyncio.Queue[tuple[str, list[dict]]] = asyncio.Queue()
+        self.queue: asyncio.Queue[tuple[str, list[dict], str | None]] = asyncio.Queue()
+        self.held_job: tuple[str, list[dict], str | None] | None = None  # взят из очереди, ждёт конца хода
         self.busy = False
         self.idle = asyncio.Event()  # выставляется в конце каждого хода
         self.idle.set()
@@ -308,7 +316,8 @@ class Worker:
         self._emit({"op": "patch", "id": item_id, "set": fields})
 
     def state(self) -> dict:
-        return {"running": self.busy, "queued": self.queue.qsize(), "model": self.model,
+        queued = self.queue.qsize() + (1 if self.held_job is not None else 0) + (1 if self.pending_job is not None else 0)
+        return {"running": self.busy, "queued": queued, "model": self.model,
                 "started": self.started_turn if self.busy else None, "context": self.context}
 
     def _set_busy(self, busy: bool) -> None:
@@ -452,10 +461,19 @@ class Worker:
                     if job is False:  # простой без работы или процесс CLI завершился
                         self.closing = True
                         return False
+                    if job is not None:
+                        self.held_job = job
                     stops = self.stops
                     if not await self._wait_idle(reader):
+                        self.held_job = None
                         self.closing = True
                         return False
+                    if job is not None:
+                        job = self.held_job
+                        self.held_job = None
+                        if job is None:  # сообщение отменили, пока оно ждало конца хода
+                            self._emit({"op": "state", **self.state()})
+                            continue
                     if job is None:  # смена уровня размышления: переподключиться с новыми настройками
                         return not self.closing
                     if stops != self.stops:  # «Стоп», пока сообщение ждало конца хода CLI
@@ -464,7 +482,8 @@ class Worker:
                     if self.mgr.account_for(self.sid, "claude").id != self.account.id:
                         self.pending_job = job
                         return True
-                    text, images = job
+                    text, images, item_id = job_parts(job)
+                    self._clear_queued(item_id)
                     self._set_busy(True)
                     try:
                         await client.query(_prompt(text, images) if images else text)
@@ -651,25 +670,99 @@ class Worker:
                 self._patch(item["id"], streaming=False)
 
     # --- управление ---
+    def _take_entries(self) -> list:
+        """Все сообщения очереди: сначала отложенные (до переподключения и до конца хода), затем остальные."""
+        entries = []
+        if self.pending_job is not None:
+            entries.append(self.pending_job)
+            self.pending_job = None
+        if self.held_job is not None:
+            entries.append(self.held_job)
+            self.held_job = None
+        while not self.queue.empty():
+            entries.append(self.queue.get_nowait())
+        return entries
+
+    def _put_entries(self, entries: list) -> None:
+        self.held_job = None
+        for entry in entries:
+            self.queue.put_nowait(entry)
+
+    @staticmethod
+    def _entry_item_id(entry) -> str | None:
+        return None if entry is None else job_parts(entry)[2]
+
+    def _clear_queued(self, item_id: str | None) -> None:
+        if item_id and (item := self.index.get(item_id)) and item.get("queued"):
+            self._patch(item_id, queued=False)
+
+    def _cancel_queue(self) -> None:
+        """Снять с очереди все сообщения (текущий выполняющийся ход не трогаем)."""
+        for entry in self._take_entries():
+            item_id = self._entry_item_id(entry)
+            if item_id and (item := self.index.get(item_id)) and not item.get("cancelled"):
+                self._patch(item_id, queued=False, cancelled=True)
+
+    def cancel_queued(self, item_id: str) -> bool:
+        entries = self._take_entries()
+        target = next((e for e in entries if self._entry_item_id(e) == item_id), None)
+        if target is None:
+            self._put_entries(entries)
+            return False
+        self._put_entries([e for e in entries if e is not target])
+        self._patch(item_id, queued=False, cancelled=True)
+        self._emit({"op": "state", **self.state()})
+        return True
+
+    async def send_queued_now(self, item_id: str) -> bool:
+        """Поднять сообщение из очереди первым и прервать текущий ход, сохранив остальную очередь."""
+        entries = self._take_entries()
+        pos = next((i for i, e in enumerate(entries) if self._entry_item_id(e) == item_id), None)
+        if pos is None:
+            self._put_entries(entries)
+            return False
+        selected = entries[pos]
+        rest = entries[:pos] + entries[pos + 1:]
+        # перед остальными ходами, но после служебных меток (None — переподключение с новыми настройками)
+        insert = next((i for i, e in enumerate(rest) if e is not None), len(rest))
+        rest.insert(insert, selected)
+        self._put_entries(rest)
+        self._emit({"op": "state", **self.state()})
+        await self.interrupt()
+        return True
+
+    async def interrupt(self) -> None:
+        """Прервать текущий ход, не очищая очередь."""
+        if not self.busy:
+            return
+        if getattr(self.mgr, "browser", None):
+            self.mgr.browser.finish(self.sid)
+        self.interrupted = True
+        self._deny_all("Пользователь остановил выполнение")
+        if self.client:
+            await self.client.interrupt()
+
     def send(self, text: str, images: list[dict]) -> None:
         media = [f"data:{im['media_type']};base64,{im['data']}" for im in images]
-        self._add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media})
-        self.queue.put_nowait((text, images))
-        if self.busy:
+        queued = self.busy or self.held_job is not None or self.pending_job is not None or not self.queue.empty()
+        item = self._add({"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images),
+                          "media": media, **({"queued": True} if queued else {})})
+        self.queue.put_nowait((text, images, item["id"]))
+        if self.busy or queued:
             self._emit({"op": "state", **self.state()})
 
     def resume(self, prompt: str, note: str) -> None:
         """Служебный ход: в чате видна только заметка, агент получает поручение продолжить работу."""
         self._add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": note})
-        self.queue.put_nowait((prompt, []))
+        self.queue.put_nowait((prompt, [], None))
 
     async def stop(self) -> None:
         if getattr(self.mgr, "browser", None):
             self.mgr.browser.finish(self.sid)
         self.stops += 1
         self.interrupted = True
-        while not self.queue.empty():
-            self.queue.get_nowait()
+        self._cancel_queue()
+        self._emit({"op": "state", **self.state()})
         self._deny_all("Пользователь остановил выполнение")
         if self.client and self.busy:
             await self.client.interrupt()
@@ -1252,6 +1345,22 @@ class Manager:
             return False
         await worker.stop()
         return True
+
+    def cancel_queued(self, sid: str, item_id: str) -> bool:
+        chat = self.conversations.get(sid)
+        if chat:
+            return chat.cancel_queued(item_id)
+        worker = self.workers.get(sid)
+        return worker.cancel_queued(item_id) if worker is not None and hasattr(worker, "cancel_queued") else False
+
+    async def send_queued_now(self, sid: str, item_id: str) -> bool:
+        chat = self.conversations.get(sid)
+        if chat:
+            return await chat.send_queued_now(item_id)
+        worker = self.workers.get(sid)
+        if worker is None or not hasattr(worker, "send_queued_now"):
+            return False
+        return await worker.send_queued_now(item_id)
 
     async def compact(self, sid: str, *, _native: bool = False) -> None:
         chat = self.conversations.get(sid) if not _native else None

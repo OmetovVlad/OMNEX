@@ -56,7 +56,7 @@ function Working({ started, compacting }: { started: number | null; compacting?:
   const verb = VERBS[Math.floor(secs / 8) % VERBS.length]
   return (
     <div className="flex items-center gap-2 text-sm">
-      <span className="spin-star text-accent">✻</span>
+      <span className="busy-dot" />
       <span className="shimmer font-medium">{compacting ? 'Сжимаю контекст' : verb}…</span>
       <span className="text-xs text-faint">
         {secs} с · <span className="hidden md:inline">Esc — остановить</span>
@@ -222,7 +222,7 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
               {t.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
               <span className={`truncate ${unread.has(t.id) ? 'font-semibold text-fg' : ''}`}>{t.title}</span>
               <span className="tab-count shrink-0">{ENGINE_NAME[t.engine || 'claude']}</span>
-              {running.has(t.id) && <span className="spin-star shrink-0 text-xs text-accent">✻</span>}
+              {running.has(t.id) && <span className="busy-dot shrink-0 text-xs" />}
               {awaiting.has(t.id) && <AwaitingBadge />}
               {!running.has(t.id) && unread.has(t.id) && <UnreadBadge />}
             </button>
@@ -262,7 +262,7 @@ function JobTabs({ view, job }: { view: SessionView; job: Job }) {
               className={`tab-pill ${active ? 'is-active' : ''}`}
             >
               <span className={unread.has(sid) ? 'font-semibold text-fg' : ''}>{r.at ? when(r.at) : 'Запуск'}</span>
-              {running.has(sid) && <span className="spin-star shrink-0 text-xs text-accent">✻</span>}
+              {running.has(sid) && <span className="busy-dot shrink-0 text-xs" />}
               {!running.has(sid) && unread.has(sid) && <UnreadBadge />}
             </button>
           )
@@ -542,7 +542,7 @@ export function Chat({ view }: { view: SessionView }) {
                   <div className="meta mb-1.5 flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-accent" />{item.engine === 'api' ? item.model || 'API-провайдер' : `${item.engine === 'codex' ? 'Codex' : 'Claude'}${item.model ? ` · ${item.model}` : ''}`}</div>
                 )}
                 {item.kind === 'user' && item.engine && (
-                  <div className="mb-1 text-right text-[11px] text-faint">Для {item.engine === 'codex' ? 'Codex' : item.engine === 'api' ? 'API-провайдера' : 'Claude'}{item.cancelled ? ' · отменено' : ''}</div>
+                  <div className="mb-1 text-right text-[11px] text-faint">Для {item.engine === 'codex' ? 'Codex' : item.engine === 'api' ? 'API-провайдера' : 'Claude'}</div>
                 )}
                 {item.kind === 'checks'
                   ? <ScheduledChecks runs={item.runs} sid={view.sid} cwd={cwd} waiting={waiting} />

@@ -86,7 +86,7 @@ export function TemplateDialog({ onClose }: { onClose: () => void }) {
               <span className="block text-sm font-medium">{t.name}</span>
               <span className="mt-0.5 block text-xs leading-relaxed text-muted">{t.description}</span>
             </span>
-            {busy === t.id ? <span className="spin-star text-accent">✻</span> : <ChevronRight size={15} className="mt-0.5 shrink-0 text-faint" />}
+            {busy === t.id ? <span className="busy-dot" /> : <ChevronRight size={15} className="mt-0.5 shrink-0 text-faint" />}
           </button>
         ))}
         <button disabled={!!busy} onClick={() => create(null)}
@@ -109,7 +109,7 @@ function ScenarioCard({ scenario, runs, onStart }: { scenario: Scenario; runs: R
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{scenario.name}</span>
-            {running && <span className="spin-star shrink-0 text-xs text-accent" title="Прогон идёт">✻</span>}
+            {running && <span className="busy-dot shrink-0 text-xs" title="Прогон идёт" />}
           </div>
           {scenario.description && <div className="mt-0.5 line-clamp-2 text-sm text-muted">{scenario.description}</div>}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
@@ -191,7 +191,7 @@ export function ScenarioList() {
   const shown: Tab = tab ?? (groups.user.length ? 'user' : groups.active.length ? 'active' : 'done')
   const tabs: [Tab, string][] = [['user', 'Ждут вас'], ['active', 'Идут'], ['done', 'Завершённые']]
 
-  if (!loaded) return <div className="flex flex-1 items-center justify-center py-20 text-3xl text-accent"><span className="spin-star">✻</span></div>
+  if (!loaded) return <div className="flex flex-1 items-center justify-center py-20 text-3xl text-accent"><span className="busy-dot" /></div>
 
   return (
     <div className="mx-auto layout-content space-y-6 px-4 py-6 max-md:pb-[calc(1.5rem+var(--sab))] md:px-6">

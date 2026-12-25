@@ -41,12 +41,12 @@ function ModeSelect({ value, modes, codex = false, chip = false, onChange }: { v
       <button
         ref={btn}
         onClick={() => setOpen(!open)}
+        aria-label={m?.label || value}
+        aria-expanded={open}
         title={`${m ? `${m.label}: ${m.hint}` : value} · Shift+Tab — сменить`}
-        className={`flex items-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} shrink-0 whitespace-nowrap` : 'min-w-0 px-2.5 py-1'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
+        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
       >
         <Icon size={14} className="shrink-0" />
-        <span className={chip ? '' : 'cq-label hidden truncate min-[400px]:inline'}>{m?.short || value}</span>
-        {!chip && <ChevronDown size={11} className="shrink-0 opacity-60" />}
       </button>
       {open && (
         <Dropdown anchor={btn} onClose={() => setOpen(false)} side="top" width={272} title="Разрешения">

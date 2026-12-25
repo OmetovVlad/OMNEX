@@ -366,7 +366,7 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{job.name}</span>
             <span className="shrink-0 rounded-full border border-line px-1.5 py-px text-[10px] text-muted">{agentLabel}</span>
-            {busy && <span className="spin-star shrink-0 text-xs text-accent" title="Выполняется">✻</span>}
+            {busy && <span className="busy-dot shrink-0 text-xs" title="Выполняется" />}
           </div>
           <div className="mt-0.5 text-sm text-muted">{job.describe}</div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
@@ -418,7 +418,7 @@ function JobCard({ job, onEdit }: { job: Job; onEdit: () => void }) {
               <div className="flex items-center gap-2 text-xs">
                 <span className={r.sid && unread.has(r.sid) ? 'font-semibold text-fg' : 'text-faint'}>{when(r.at)}</span>
                 <span className={r.status === 'error' ? 'text-bad' : 'text-muted'}>{({ running: 'Выполняется', ok: 'Процесс завершён', error: 'Ошибка процесса', interrupted: 'Прервано', started: 'Запускается' } as Record<string, string>)[r.status] || r.status}</span>
-                {r.sid && running.has(r.sid) && <span className="spin-star text-accent">✻</span>}
+                {r.sid && running.has(r.sid) && <span className="busy-dot" />}
                 {r.sid && !running.has(r.sid) && unread.has(r.sid) && <UnreadBadge />}
               </div>
               <div className="mt-1 text-xs text-muted">Результат задания: {({ completed: 'Выполнено', partial: 'Частично выполнено', blocked: 'Заблокировано', error: 'Ошибка', unreported: 'Не подтверждён' } as Record<string, string>)[r.task_status || 'unreported']}{r.task_result?.summary && ` · ${r.task_result.summary}`}</div>

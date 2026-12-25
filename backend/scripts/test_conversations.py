@@ -16,6 +16,7 @@ from app.config import Config
 
 class FakeWorker:
     calls = []
+    stops = []
     gate = None
     running_count = 0
     max_running = 0
@@ -69,6 +70,7 @@ class FakeWorker:
             self.mgr.worker_done(self)
 
     async def stop(self):
+        FakeWorker.stops.append(self.sid)
         if FakeWorker.gate:
             FakeWorker.gate.set()
 
@@ -93,7 +95,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
                         patch("app.runner.sessinfo.get_session_info", return_value=None)]
         for p in self.patches:
             p.start()
-        FakeWorker.calls, FakeWorker.gate = [], None
+        FakeWorker.calls, FakeWorker.stops, FakeWorker.gate = [], [], None
         FakeWorker.running_count, FakeWorker.max_running = 0, 0
         self.mgr = Manager(cfg)
         self.conn = Conn()
@@ -300,6 +302,44 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(next(i for i in self.chat.items if i.get("text") == "cancel me")["cancelled"])
         self.assertEqual(self.chat.data["agents"]["claude"]["cursor"], 0)
         self.assertFalse(self.chat.busy)
+
+    async def test_cancel_queued_message_keeps_others(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "first", None, engine="claude")
+        await asyncio.sleep(.01)
+        await self.mgr.send("shared", "drop me", None, engine="claude")
+        await self.mgr.send("shared", "keep me", None, engine="claude")
+        items = {i.get("text"): i for i in self.chat.items if i.get("kind") == "user"}
+        self.assertTrue(items["drop me"]["queued"])
+        self.assertTrue(items["keep me"]["queued"])
+        self.assertTrue(self.mgr.cancel_queued("shared", items["drop me"]["id"]))
+        self.assertTrue(items["drop me"]["cancelled"])
+        self.assertFalse(items["drop me"]["queued"])
+        self.assertEqual(self.chat.state()["queued"], 1)
+        self.assertFalse(self.mgr.cancel_queued("shared", items["drop me"]["id"]))
+        FakeWorker.gate.set()
+        await self.finish()
+        prompts = [c[1] for c in FakeWorker.calls]
+        self.assertEqual(prompts[0], "first")
+        self.assertTrue(prompts[1].endswith("keep me"))
+        self.assertEqual(len(prompts), 2)
+
+    async def test_send_queued_now_interrupts_turn_and_moves_message_first(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "first", None, engine="claude")
+        await asyncio.sleep(.01)
+        await self.mgr.send("shared", "second", None, engine="claude")
+        await self.mgr.send("shared", "third", None, engine="claude")
+        items = {i.get("text"): i for i in self.chat.items if i.get("kind") == "user"}
+        self.assertTrue(items["third"]["queued"])
+        self.assertTrue(await self.mgr.send_queued_now("shared", items["third"]["id"]))
+        self.assertEqual(FakeWorker.stops, [self.chat.ensure_agent("claude")])
+        await self.finish()
+        prompts = [c[1] for c in FakeWorker.calls]
+        self.assertEqual(prompts[0], "first")
+        self.assertTrue(prompts[1].endswith("third"))
+        self.assertNotIn('"text": "second"', prompts[1])  # второе сообщение ещё в очереди
+        self.assertTrue(prompts[2].endswith("second"))
 
     async def test_promoted_session_keeps_shared_snapshot(self):
         # Native ID and public ID coincide when importing a legacy conversation.
