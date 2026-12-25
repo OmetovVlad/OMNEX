@@ -20,18 +20,27 @@ try {
     await nav.getByText('Новый чат').waitFor()
     assert.equal(await nav.getByText(/Запуск задания/).count(), 0)
 
-    // на странице заданий — и Claude, и Codex
+    // на странице заданий — Claude, Codex и API-провайдеры
     await page.locator('aside').getByRole('button', { name: /Задания/ }).click()
     await page.getByText('Codex контент').waitFor()
     await page.getByText('Claude сводка').waitFor()
+    await page.getByText('OpenRouter сводка').waitFor()
     await page.getByRole('tab', { name: /Codex/ }).click()
     assert.equal(await page.getByText('Claude сводка').count(), 0)
+    // один подключённый API-провайдер — вкладка называется его именем
+    await page.getByRole('tab', { name: /OpenRouter/ }).click()
+    assert.equal(await page.getByText('Claude сводка').count(), 0)
+    await page.getByText('OpenRouter сводка').waitFor()
     await page.getByRole('tab', { name: /Все/ }).click()
     await page.getByText('Claude сводка').waitFor()
     if (shots) await page.screenshot({ path: `${shots}/jobs-${viewport.width}.png` })
 
-    // новое задание: можно выбрать агента
+    // новое задание: сверху сразу агент и аккаунт (OpenRouter), внизу — только модель провайдера
     await page.getByRole('button', { name: 'Новое' }).click()
+    assert.equal(await page.getByText('Аккаунт', { exact: true }).count(), 0)
+    await page.getByRole('button', { name: 'OpenRouter', exact: true }).click()
+    await page.getByText('Sonoma', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'По умолчанию', exact: true }).count(), 0)
     await page.getByRole('button', { name: 'Codex', exact: true }).click()
     await page.getByRole('button', { name: 'Claude', exact: true }).waitFor()
     if (shots) await page.screenshot({ path: `${shots}/editor-${viewport.width}.png` })

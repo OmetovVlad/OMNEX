@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.runner import Manager, Conn
-from app.conversations import Conversations
+from app.conversations import RESUME_NOTE, RESUME_PROMPT, Conversations
 from app.config import Config
 
 
@@ -86,7 +86,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        cfg = SimpleNamespace(data_dir=root, project_roots=(str(root),), model=None, permission_mode="default")
+        self.cfg = cfg = SimpleNamespace(data_dir=root, project_roots=(str(root),), model=None, permission_mode="default")
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch("app.runner.Worker", FakeWorker), patch("app.runner.CodexWorker", FakeWorker),
                         patch("app.runner.make_codex_worker", FakeWorker),
@@ -324,6 +324,180 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("streaming", restored.items[0])
         self.assertEqual(restored.items[-1]["kind"], "note")
 
+    async def test_restart_continues_interrupted_turn_automatically(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "long task", None, engine="claude")
+        await asyncio.sleep(.02)
+        child = self.chat.ensure_agent("claude")
+        self.assertEqual(self.chat.data["active"]["sid"], child)
+        await self.mgr.shutdown()
+        data = json.loads((self.mgr.conversations.root / "shared.json").read_text("utf-8"))
+        self.assertEqual(data["active"]["engine"], "claude")
+        self.assertEqual(data["active"]["sid"], child)
+        self.assertFalse(data["running"])
+        self.assertNotIn("Отправьте задачу повторно", json.dumps(data, ensure_ascii=False))
+        FakeWorker.gate = None
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("shared")
+            self.assertTrue(restored.resume_pending)
+            self.assertEqual(restored.items[-1]["text"], RESUME_NOTE)
+            self.assertEqual(mgr.resume_turns(), ["shared"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertTrue(FakeWorker.calls[-1][1].startswith(RESUME_PROMPT))
+            self.assertIn("long task", FakeWorker.calls[-1][1])  # сервер мог упасть до записи сообщения агентом
+            self.assertNotIn("active", restored.data)
+            self.assertFalse(restored.busy)
+            agent = restored.data["agents"]["claude"]
+            user = next(i for i in restored.items if i.get("kind") == "user")
+            self.assertIn(user["id"], agent["seen_users"])
+            self.assertEqual(agent["cursor"], len(restored.items))
+            self.assertEqual(mgr.resume_turns(), [])
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_requeues_messages_queued_behind_interrupted_turn(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "first task", None, engine="claude")
+        await asyncio.sleep(.02)
+        await self.mgr.send("shared", "second task", None, engine="claude")
+        await self.mgr.shutdown()
+        FakeWorker.gate = None
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("shared")
+            self.assertEqual(mgr.resume_turns(), ["shared"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(len(FakeWorker.calls), 2)
+            self.assertTrue(FakeWorker.calls[0][1].startswith(RESUME_PROMPT))
+            self.assertIn("first task", FakeWorker.calls[0][1])
+            self.assertNotIn("second task", FakeWorker.calls[0][1])
+            self.assertEqual(FakeWorker.calls[1][1], "second task")
+            self.assertFalse(restored.busy)
+            agent = restored.data["agents"]["claude"]
+            user_ids = [i["id"] for i in restored.items if i.get("kind") == "user"]
+            self.assertEqual(set(agent["seen_users"]), set(user_ids))
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_runs_saved_message_that_never_started(self):
+        self.chat.data["running"] = True
+        self.chat.items.append({"kind": "user", "id": "u:late", "text": "late saved", "images": 0, "media": [], "engine": "claude"})
+        (self.mgr.conversations.root / "shared.json").write_text(json.dumps(self.chat.data), "utf-8")
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("shared")
+            self.assertEqual(restored.resume_pending["kind"], "pending")
+            self.assertEqual(mgr.resume_turns(), ["shared"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(FakeWorker.calls[-1][1], "late saved")
+            self.assertNotIn("active", restored.data)
+            self.assertEqual(restored.data["agents"]["claude"]["cursor"], len(restored.items))
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_recovers_chat_interrupted_by_previous_server_version(self):
+        chat = self.mgr.conversations.create("legacy", self.temp.name, "claude")
+        child = chat.ensure_agent("claude")
+        chat.items.append({"kind": "user", "id": "u:old", "text": "old task", "images": 0, "media": [], "engine": "claude"})
+        chat.items.append({"kind": "note", "id": "n:old", "text": "Выполнение прервано остановкой сервера. Отправьте задачу повторно."})
+        chat.data["updated"] = int(__import__("time").time() * 1000)
+        chat.data["running"] = False
+        chat.save()
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("legacy")
+            self.assertEqual(restored.resume_pending, {"kind": "active", "engine": "claude", "sid": child, "user_id": "u:old"})
+            self.assertNotIn("Отправьте задачу повторно", json.dumps(restored.items, ensure_ascii=False))
+            self.assertEqual(restored.items[-1]["text"], RESUME_NOTE)
+            self.assertEqual(mgr.resume_turns(), ["legacy"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertTrue(FakeWorker.calls[-1][1].startswith(RESUME_PROMPT))
+            self.assertIn("u:old", restored.data["agents"]["claude"]["seen_users"])
+        finally:
+            await mgr.shutdown()
+
+    def lost_agent(self, sid):
+        self.mgr.agents.upsert(sid, "toolu_design", engine="claude", kind="agent", background=True,
+                               status="running", description="Дизайн", agent_id="ada556")
+        self.mgr.agents.flush()
+
+    async def test_restart_gives_one_order_for_turn_and_its_background_work(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "long task", None, engine="claude")
+        await asyncio.sleep(.02)
+        self.lost_agent(self.chat.ensure_agent("claude"))
+        await self.mgr.shutdown()
+        FakeWorker.gate, FakeWorker.calls = None, []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            self.assertEqual(await mgr.resume_interrupted(), ["shared"])
+            restored = mgr.conversations.get("shared")
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(len(FakeWorker.calls), 1)  # не второе поручение про фоновую работу
+            prompt = FakeWorker.calls[0][1]
+            self.assertTrue(prompt.startswith(RESUME_PROMPT))
+            self.assertIn("«Дизайн» (agentId ada556)", prompt)
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_continues_turn_the_agent_started_itself(self):
+        await self.mgr.send("shared", "done long ago", None, engine="claude")
+        await self.finish()
+        child = self.chat.ensure_agent("claude")
+        self.chat.receive(child, {"type": "event", "ev": {"op": "state", "running": True}})
+        self.assertTrue(self.chat.busy)
+        await asyncio.sleep(0)
+        await self.mgr.send("shared", "sent meanwhile", None, engine="claude")
+        await self.mgr.shutdown()
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            self.assertEqual(mgr.resume_turns(), ["shared"])
+            restored = mgr.conversations.get("shared")
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual([c[1] for c in FakeWorker.calls], [RESUME_PROMPT, "sent meanwhile"])
+            self.assertNotIn("active", restored.data)
+        finally:
+            await mgr.shutdown()
+
+    async def test_follow_up_turn_leaves_no_marker_when_finished(self):
+        child = self.chat.ensure_agent("claude")
+        self.chat.receive(child, {"type": "event", "ev": {"op": "state", "running": True}})
+        self.assertTrue(self.chat.data["active"]["follow"])
+        self.chat.receive(child, {"type": "event", "ev": {"op": "state", "running": False}})
+        await self.finish()
+        self.assertNotIn("active", self.chat.data)
+        self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+
+    async def test_restart_delivers_message_that_waited_for_cli_update(self):
+        self.mgr.cli_paused["claude"] = asyncio.Event()
+        await self.mgr.send("shared", "after update", None, engine="claude")
+        await asyncio.sleep(.02)
+        self.assertEqual(FakeWorker.calls, [])
+        await self.mgr.shutdown()
+        self.assertNotIn("Отправьте задачу повторно", json.dumps(self.chat.items, ensure_ascii=False))
+        mgr = Manager(self.mgr.cfg)
+        try:
+            self.assertEqual(mgr.resume_turns(), ["shared"])
+            restored = mgr.conversations.get("shared")
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual([c[1] for c in FakeWorker.calls], ["after update"])
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_does_not_turn_compact_into_a_task(self):
+        FakeWorker.gate = asyncio.Event()
+        self.chat.select("codex")
+        await self.mgr.compact("shared")
+        await asyncio.sleep(.02)
+        await self.mgr.shutdown()
+        self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+
     async def test_new_agents_inherit_their_last_model_and_effort(self):
         (self.mgr.cfg.data_dir / "models.json").write_text(json.dumps([
             {"value": "opus", "supportedEffortLevels": ["high", "max"]}]))
@@ -374,6 +548,74 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(self.chat.ensure_agent("claude"), restored.owners)
         with self.assertRaises(ValueError):
             restored.get("shared")
+
+    @staticmethod
+    def apply_messages(messages):
+        """Как клиент: снимок чата, затем события подряд по seq; разрыв seq — ошибка."""
+        snapshot, items, seq = None, None, None
+        for msg in messages:
+            if msg.get("type") == "snapshot":
+                snapshot, items, seq = msg, json.loads(json.dumps(msg["items"])), msg["seq"]
+            elif msg.get("type") == "event" and snapshot is not None:
+                assert msg["seq"] == seq + 1, (seq, msg["seq"])
+                seq = msg["seq"]
+                ev = msg["ev"]
+                if ev["op"] == "add" and ev["item"]["kind"] != "user":
+                    items.append(ev["item"])
+                elif ev["op"] == "patch":
+                    item = next(i for i in items if i["id"] == ev["id"])
+                    item.update(ev["set"])
+                elif ev["op"] == "delta":
+                    item = next(i for i in items if i["id"] == ev["id"])
+                    item["text"] += ev["text"]
+        assert snapshot is not None
+        return snapshot, items
+
+    async def test_subscribe_during_turn_keeps_completion_events(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "work", None, engine="claude")
+        await asyncio.sleep(.02)
+        real = self.mgr.agents.snapshot
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_snapshot(sid):
+            entered.set()
+            await release.wait()
+            return await real(sid)
+
+        late = Conn()
+        self.mgr.connect(late)
+        with patch.object(self.mgr.agents, "snapshot", side_effect=slow_snapshot):
+            sub = asyncio.create_task(self.mgr.subscribe(late, "shared"))
+            await entered.wait()
+            FakeWorker.gate.set()  # ход завершается, пока читаются исполнители
+            await asyncio.sleep(.05)
+            release.set()
+            await sub
+        await self.finish()
+        messages = []
+        while not late.queue.empty():
+            messages.append(late.queue.get_nowait())
+        _, items = self.apply_messages(messages)
+        reply = next((i for i in items if i.get("id", "").endswith(":reply")), None)
+        self.assertIsNotNone(reply, "подписчик пропустил ответ хода")
+        self.assertEqual(reply["text"], "reply completed")
+        self.assertFalse(reply.get("streaming"))
+        self.assertIn("shared", [c.sid for c in self.mgr.conversations.chats.values() if c.sid == "shared"])
+
+    async def test_finish_clears_stuck_streaming_with_patch_event(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "work", None, engine="claude")
+        await asyncio.sleep(.02)
+        self.chat.add({"kind": "thinking", "id": "stuck", "text": "думаю", "streaming": True})
+        FakeWorker.gate.set()
+        await self.finish()
+        messages = []
+        while not self.conn.queue.empty():
+            messages.append(self.conn.queue.get_nowait())
+        _, items = self.apply_messages(messages)
+        stuck = next(i for i in items if i["id"] == "stuck")
+        self.assertFalse(stuck.get("streaming"))
 
     async def test_invalid_legacy_id_cannot_write_outside_store(self):
         with self.assertRaises(ValueError):

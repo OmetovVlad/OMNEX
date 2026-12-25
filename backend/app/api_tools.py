@@ -21,7 +21,7 @@ from .accounts import NO_WINDOW, kill_process
 MAX_OUTPUT = 30_000
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".idea"}
 
-READ_TOOLS = {"Read", "Glob", "Grep", "TodoWrite"}
+READ_TOOLS = {"Read", "Glob", "Grep", "TodoWrite", "Chats"}
 EDIT_TOOLS = {"Write", "Edit"}
 EXEC_TOOLS = {"Bash", "PowerShell", "WebFetch"}
 
@@ -69,6 +69,20 @@ def definitions() -> list[dict]:
          "parameters": _schema({"todos": {"type": "array", "items": _schema({
              "content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]},
              "activeForm": {"type": "string"}}, ["content", "status"])}}, ["todos"])},
+        {"name": "Chats", "description": "История чатов OMNEX (диалоги пользователя с агентами) по текущему проекту. "
+                                          "Диалоги хранятся в OMNEX, а не в папке проекта, поэтому поиск по файлам их не найдёт. "
+                                          "action=list ищет чаты проекта по времени последнего изменения (since/until — ISO 8601 по местному "
+                                          "времени; дата без времени означает весь день) и необязательной подстроке query; возвращает id, название, "
+                                          "время, число сообщений и краткие превью. action=read читает сообщения одного чата по chat_id (только реплики "
+                                          "пользователя и ответы ассистента, без размышлений и вызовов инструментов); по умолчанию последние сообщения, "
+                                          "offset позволяет прочитать более ранние. Используй, когда просят посмотреть, найти или пересказать диалоги/чаты проекта.",
+         "parameters": _schema({"action": {"type": "string", "enum": ["list", "read"], "description": "list — найти чаты проекта; read — прочитать сообщения одного чата"},
+                                "since": {"type": "string", "description": "Начало периода, ISO 8601 по местному времени (например 2026-12-25)"},
+                                "until": {"type": "string", "description": "Конец периода, ISO 8601 по местному времени"},
+                                "query": {"type": "string", "description": "Подстрока для поиска по названию и сообщениям (list)"},
+                                "chat_id": {"type": "string", "description": "id чата из action=list (read)"},
+                                "limit": {"type": "integer", "description": "Сколько чатов (list) или сообщений (read) вернуть"},
+                                "offset": {"type": "integer", "description": "С какого сообщения начать чтение (read, по умолчанию — последние)"}}, [])},
     ]
     if git_bash():
         tools.append({"name": "Bash", "description": f"Выполнить команду в bash ({'Git Bash на ' if os.name == 'nt' else ''}{shell_note}) "

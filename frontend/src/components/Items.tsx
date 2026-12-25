@@ -109,17 +109,19 @@ const AssistantText = memo(function AssistantText({ item, final }: { item: Of<'t
 })
 
 function Thinking({ item }: { item: Of<'thinking'> }) {
-  const [open, setOpen] = useState(false)
+  // Пока идёт поток — развёрнуто по умолчанию; выбор пользователя (свернуть/развернуть) главнее.
+  const [chosen, setChosen] = useState<boolean | null>(null)
+  const open = chosen ?? !!item.streaming
   if (!item.text.trim()) {
     return item.streaming ? <div className="shimmer text-sm italic">Размышляю…</div> : null
   }
   return (
     <div className="text-sm">
-      <button aria-expanded={open} className="flex items-center gap-1 text-[13px] text-faint hover:text-muted" onClick={() => setOpen(!open)}>
+      <button aria-expanded={open} className="flex items-center gap-1 text-[13px] text-faint hover:text-muted" onClick={() => setChosen(!open)}>
         {item.streaming ? <span className="shimmer">Размышляю…</span> : 'Размышления'}
         <ChevronRight size={13} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
-      {(open || item.streaming) && (
+      {open && (
         <div className="mt-2 border-t border-line pt-2 text-muted">
           <Markdown text={item.text} />
         </div>

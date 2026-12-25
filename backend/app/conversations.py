@@ -13,6 +13,14 @@ from .skills import API_MENTION
 
 log = logging.getLogger(__name__)
 ENGINES = ("claude", "codex", "api")
+RESUME_PROMPT = ("Сервер OMNEX перезапускался, и твой ход прервался. Продолжи работу с того места, где остановился. "
+                 "Сначала проверь текущее состояние (файлы, git status/diff, уже сделанные изменения и запущенные команды), "
+                 "не повторяй уже выполненное.")
+RESUME_NOTE = "Сервер OMNEX перезапускался — продолжаю выполнение автоматически с того же места."
+RESUME_WORK = ("\n\nВместе с сервером остановились фоновые субагенты и команды. Субагентов возобнови через SendMessage, "
+               "команды при необходимости запусти заново:\n")
+LEGACY_NOTE = "Выполнение прервано остановкой сервера. Отправьте задачу повторно."
+LEGACY_WINDOW_MS = 60 * 60 * 1000  # старую заметку о перезапуске продолжаем, только если она свежая
 
 
 def handoff(items: list[dict]) -> str:
@@ -68,7 +76,8 @@ class Conversations:
         project = projects.find_by_folder(folder) if projects and folder else None
         return project["id"] if project else None
 
-    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None, project_id: str | None = None):
+    def create(self, sid: str, cwd: str | None, engine: str, items=None, child_sid=None, project_id: str | None = None,
+               account: str | None = None):
         if not re.fullmatch(r"[\w-]{1,128}", sid, flags=re.ASCII) or engine not in ENGINES:
             raise ValueError("Некорректная сессия или агент")
         folder = cwd or None
@@ -78,6 +87,8 @@ class Conversations:
         accounts = dict(self.mgr.accounts.defaults)
         if child_sid:
             accounts[engine] = self.mgr.accounts.owner(child_sid, engine)
+        elif account:  # запуск задания с выбранным аккаунтом (например, API-провайдером)
+            accounts[engine] = self.mgr.accounts.normalize(engine, account)
         chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "projectId": project_id or None,
             "engine": engine,
             "created": now, "updated": now, "title": "Новый чат", "accounts": accounts,
@@ -169,16 +180,44 @@ class Conversation:
         self.stopped = False
         self.failed = False
         self.limited = False  # ход оборвал лимит подписки: он остался в сессии агента
-        # Never replay interrupted edits automatically after a server restart.
-        interrupted = data.pop("running", False)
+        self.pending: set[int] = set()  # индексы сообщений, уже поставленных в очередь
+        self.resume_pending: dict | None = None
+        # После перезапуска сервера прерванный ход продолжается: агент получает RESUME_PROMPT,
+        # а не повторное выполнение того же запроса.
+        # unsent — сервер остановили, пока сообщение ждало обновления CLI: агент его ещё не видел.
+        unsent = data.pop("unsent", False)
+        interrupted = data.pop("running", False) or unsent
         for item in self.items:
             if item.get("streaming"):
                 item.pop("streaming", None)
             if item["kind"] == "permission" and item.get("state") == "pending":
                 item["state"] = "denied"
-        if interrupted:
+        active = data.get("active") if isinstance(data.get("active"), dict) else None
+        plan = self._resume_plan(active) if active else None
+        changed = bool(interrupted)
+        if active and not (plan and plan["kind"] == "active"):
+            data.pop("active", None)
+            changed = True
+        if plan is None and interrupted:
+            plan = self._pending_plan()
+        if plan is None and self.items and self.items[-1].get("kind") == "note" \
+                and (self.items[-1].get("text") or "").startswith(LEGACY_NOTE) \
+                and int(time.time() * 1000) - int(data.get("updated") or 0) <= LEGACY_WINDOW_MS:
+            # Чаты, прерванные старой версией сервера: заметка «Отправьте задачу повторно» в конце и свежее время.
+            plan = self._legacy_active_plan()
+            if plan is not None:
+                self.items.pop()
+        if plan is not None:
+            self.resume_pending = plan
+            if not (self.items and self.items[-1].get("kind") == "note"
+                    and self.items[-1].get("text") == RESUME_NOTE):
+                self.items.append({"kind": "note", "id": uuid.uuid4().hex, "text": RESUME_NOTE})
+            changed = True
+        elif interrupted:
             self.items.append({"kind": "note", "id": uuid.uuid4().hex,
                                "text": "Выполнение прервано перезапуском сервера. Отправьте задачу повторно."})
+            changed = True
+        if changed:
             self.save()
 
     @property
@@ -188,6 +227,194 @@ class Conversation:
     def account_ids(self) -> dict:
         accounts = self.data.get("accounts") or {"claude": self.data.get("profile")}
         return {engine: self.mgr.accounts.normalize(engine, accounts.get(engine)) for engine in ENGINES}
+
+    def _resume_plan(self, active: dict) -> dict | None:
+        engine = active.get("engine")
+        agent = (self.data.get("agents") or {}).get(engine) if isinstance(engine, str) else None
+        if (engine in ENGINES and isinstance(active.get("sid"), str) and isinstance(agent, dict)
+                and agent.get("sid") == active["sid"]):
+            user_id = active.get("user_id") if isinstance(active.get("user_id"), str) else None
+            if (self._item(user_id).get("text") or "").strip() == "/compact":
+                return None  # сжатие истории — не задача, продолжать в нём нечего
+            return {"kind": "active", "engine": engine, "sid": active["sid"], "user_id": user_id,
+                    **({"follow": True} if active.get("follow") else {})}
+        return None
+
+    def _item(self, item_id: str | None) -> dict:
+        return next((i for i in reversed(self.items) if item_id and i.get("id") == item_id), {})
+
+    def _resume_prompt(self, plan: dict) -> str:
+        """Поручение продолжить ход. Сообщение пользователя повторяется: сервер мог упасть раньше,
+        чем агент успел записать его в свою сессию."""
+        prompt = RESUME_PROMPT
+        item = self._item(plan.get("user_id"))
+        # В ходе, который агент начал сам, на последнее сообщение он уже ответил.
+        if item.get("kind") == "user" and item.get("text") and not plan.get("follow"):
+            prompt += "\n\nСообщение пользователя, на котором ход прервался:\n" + item["text"]
+        return prompt + RESUME_WORK + plan["work"] if plan.get("work") else prompt
+
+    def _pending_plan(self) -> dict | None:
+        """Сообщение сохранено, но ход ещё не начался (падение между send и стартом run)."""
+        agents = self.data.get("agents") or {}
+        for index in range(len(self.items) - 1, -1, -1):
+            item = self.items[index]
+            if item.get("kind") != "user" or item.get("cancelled"):
+                continue
+            engine = item.get("engine") or self.data.get("engine") or "claude"
+            agent = agents.get(engine)
+            if (engine in ENGINES and isinstance(agent, dict)
+                    and item.get("id") not in set(agent.get("seen_users") or [])):
+                return {"kind": "pending", "engine": engine, "user_id": item.get("id"), "index": index}
+            return None
+        return None
+
+    def _legacy_active_plan(self) -> dict | None:
+        """Ход, прерванный старой версией сервера: сессия агента уже сохранила прерванный ответ."""
+        agents = self.data.get("agents") or {}
+        for index in range(len(self.items) - 1, -1, -1):
+            item = self.items[index]
+            if item.get("kind") != "user" or item.get("cancelled"):
+                continue
+            engine = item.get("engine") or self.data.get("engine") or "claude"
+            agent = agents.get(engine)
+            if (engine in ENGINES and isinstance(agent, dict)
+                    and isinstance(agent.get("sid"), str)
+                    and item.get("id") not in set(agent.get("seen_users") or [])):
+                return {"kind": "active", "engine": engine, "sid": agent["sid"], "user_id": item.get("id")}
+            return None
+        return None
+
+    def _queue_entry(self, index: int, item: dict, child: str | None = None, engine: str | None = None):
+        engine = engine or item.get("engine") or self.data.get("engine") or "claude"
+        child = child or self.ensure_agent(engine)
+        text = item.get("text") or ""
+        images = []
+        for media in item.get("media") or []:
+            if isinstance(media, str) and media.startswith("data:image/") and ";base64," in media:
+                header, encoded = media.split(";base64,", 1)
+                images.append({"media_type": header[5:], "data": encoded})
+        mentions = list(dict.fromkeys(API_MENTION.findall(text))) if engine == "api" else []
+        return child, engine, text, images, index, mentions
+
+    def start_resume(self, work: str = "") -> bool:
+        """Продолжить ход, прерванный остановкой или падением сервера.
+        work — фоновые субагенты и команды той же сессии, оборванные вместе с ним."""
+        plan = self.resume_pending
+        if not plan or self.busy or (self.task and not self.task.done()):
+            return False
+        engine = plan.get("engine")
+        if engine not in ENGINES:
+            return False
+        self.resume_pending = None
+        if plan["kind"] == "active":
+            child = plan["sid"]
+            agent = (self.data.get("agents") or {}).get(engine)
+            if not isinstance(agent, dict) or agent.get("sid") != child:
+                return False
+            self.store.owners[child] = self
+            self.busy = True
+            self.active_sid = child
+            self.started = time.time()
+            self.stopped = self.failed = self.limited = False
+            self.turn_id = uuid.uuid4().hex
+            self.done = asyncio.get_running_loop().create_future()
+            self.data["active"] = {"engine": engine, "sid": child, "user_id": plan.get("user_id"), "at": time.time(),
+                                   **({"follow": True} if plan.get("follow") else {})}
+            self.save()
+            self.emit({"op": "state", **self.state()})
+            self.mgr._publish_all({"type": "status", "sid": self.sid, "running": True})
+            self.task = asyncio.create_task(self._resume_turn({**plan, "work": work}), name=f"conversation-resume:{self.sid}")
+            return True
+        index = plan.get("index")
+        if not isinstance(index, int) or not 0 <= index < len(self.items):
+            return False
+        item = self.items[index]
+        if item.get("kind") != "user" or item.get("id") != plan.get("user_id"):
+            return False
+        try:
+            child = self.ensure_agent(engine)
+        except ValueError:
+            return False
+        self.busy = True
+        self.stopped, self.failed = False, False
+        self.pending.add(index)
+        child, engine, text, *rest = self._queue_entry(index, item, child, engine)
+        self.queue.put_nowait((child, engine, text + RESUME_WORK + work if work else text, *rest))
+        self.save()
+        self.emit({"op": "state", **self.state()})
+        self.mgr._publish_all({"type": "status", "sid": self.sid, "running": True})
+        self.task = asyncio.create_task(self.run(), name=f"conversation-resume:{self.sid}")
+        return True
+
+    async def _resume_turn(self, plan: dict) -> None:
+        engine, child = plan["engine"], plan["sid"]
+        agent = self.data["agents"][engine]
+        try:
+            await self.mgr.send(child, self._resume_prompt(plan), self.data["cwd"], _native=True)
+            await self.done
+        except asyncio.CancelledError:
+            self.active_sid, self.busy, self.started = None, False, None
+            self.data["updated"] = int(time.time() * 1000)
+            self.save()
+            raise
+        except Exception as exc:
+            log.exception("Conversation resume failed: %s", self.sid)
+            self.failed = True
+            self.add({"kind": "error", "id": uuid.uuid4().hex, "text": str(exc), "engine": engine})
+        if not self.stopped and (not self.failed or self.limited):
+            self._complete_recovered_turn(agent, plan.get("user_id"))
+        if self.stopped:
+            self._cancel_pending_after(plan.get("user_id"))
+        else:
+            self._requeue_unsent(engine, plan.get("user_id"))
+        self.active_sid = None
+        self.data.pop("active", None)
+        self.data["updated"] = int(time.time() * 1000)
+        self.save()
+        await self.run()
+
+    def _complete_recovered_turn(self, agent: dict, user_id: str | None) -> None:
+        position = next((n for n, i in enumerate(self.items) if i.get("id") == user_id), None)
+        if position is None:
+            position = max((n for n, i in enumerate(self.items) if i.get("kind") == "user"), default=-1)
+        if position >= 0:
+            seen = set(agent.get("seen_users") or [])
+            for item in self.items[:position + 1]:
+                if item.get("kind") == "user" and not item.get("cancelled"):
+                    seen.add(item["id"])
+            agent["seen_users"] = sorted(seen)
+        agent["cursor"] = len(self.items)
+
+    def _requeue_unsent(self, engine: str, user_id: str | None) -> None:
+        position = next((n for n, i in enumerate(self.items) if i.get("id") == user_id), None)
+        if position is None:
+            return
+        for index in range(position + 1, len(self.items)):
+            if index in self.pending:
+                continue
+            item = self.items[index]
+            if item.get("kind") != "user" or item.get("cancelled"):
+                continue
+            item_engine = item.get("engine") or engine
+            if item_engine not in ENGINES:
+                continue
+            try:
+                child = self.ensure_agent(item_engine)
+            except ValueError:
+                continue
+            self.pending.add(index)
+            self.queue.put_nowait(self._queue_entry(index, item, child, item_engine))
+
+    def _cancel_pending_after(self, user_id: str | None) -> None:
+        position = next((n for n, i in enumerate(self.items) if i.get("id") == user_id), None)
+        if position is None:
+            return
+        for index in range(position + 1, len(self.items)):
+            item = self.items[index]
+            if item.get("kind") != "user" or item.get("cancelled") or index in self.pending:
+                continue
+            item["cancelled"] = True
+            self.emit({"op": "patch", "id": item["id"], "set": {"cancelled": True}})
 
     def normalize_accounts(self) -> None:
         accounts = self.account_ids()
@@ -402,6 +629,7 @@ class Conversation:
         self._enqueue(child, engine, prompt, [], index)
 
     def _enqueue(self, child, engine, text, images, index, api_mentions=None):
+        self.pending.add(index)
         self.queue.put_nowait((child, engine, text, images, index, api_mentions))
         self.busy = True
         self.save()
@@ -422,6 +650,8 @@ class Conversation:
         self.turn_id = uuid.uuid4().hex
         self.done = asyncio.get_running_loop().create_future()
         self.busy = True
+        last_user = next((i.get("id") for i in reversed(self.items) if i.get("kind") == "user"), None)
+        self.data["active"] = {"engine": engine, "sid": child_sid, "user_id": last_user, "at": time.time(), "follow": True}
         self.save()
         self.emit({"op": "state", **self.state()})
         self.mgr._publish_all({"type": "status", "sid": self.sid, "running": True})
@@ -440,6 +670,8 @@ class Conversation:
             log.exception("Conversation follow-up turn failed: %s", self.sid)
         finally:
             self.active_sid = None
+            if self.busy:  # не остановка сервера: ход закончился
+                self.data.pop("active", None)
             self.data["updated"] = int(time.time() * 1000)
         await self.run()  # сообщения, отправленные во время хода, и сброс статуса
 
@@ -460,9 +692,13 @@ class Conversation:
                     if self.stopped:
                         self._cancel_message(index)
                         continue
+                self.pending.discard(index)
                 self.active_sid, self.started = child, time.time()
                 self.turn_id = uuid.uuid4().hex
                 self.failed = self.limited = False
+                self.data["active"] = {"engine": engine, "sid": child, "user_id": self.items[index].get("id"),
+                                       "at": time.time()}
+                self.save()
                 agent = self.data["agents"][engine]
                 seen_users = set(agent.get("seen_users", []))
                 # Exclude queued user messages: each request is delivered exactly once, in order.
@@ -486,6 +722,7 @@ class Conversation:
                             budget += len(encoded)
                             seen.add(encoded)
                 self.done = asyncio.get_running_loop().create_future()
+                cancelled = False
                 try:
                     await self.mgr.send(child, prompt, self.data["cwd"], attached, _native=True,
                                         skill_mentions=api_mentions or None)
@@ -498,22 +735,35 @@ class Conversation:
                         seen_users.update(i["id"] for i in history if i["kind"] == "user")
                         seen_users.add(self.items[index]["id"])
                         agent["seen_users"] = sorted(seen_users)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
                 except Exception as exc:
                     log.exception("Conversation turn failed: %s", self.sid)
                     self.add({"kind": "error", "id": uuid.uuid4().hex, "text": str(exc), "engine": engine})
                 finally:
                     self.active_sid = None
                     self.data["updated"] = int(time.time() * 1000)
+                    if not cancelled:
+                        self.data.pop("active", None)
                     self.save()
         except asyncio.CancelledError:
             self.stopped = True
-            self.add({"kind": "note", "id": uuid.uuid4().hex,
-                      "text": "Выполнение прервано остановкой сервера. Отправьте задачу повторно."})
+            # При остановке сервера активный ход (маркер active) и неотправленные сообщения продолжатся после запуска.
+            shutting_down = getattr(self.mgr, "shutting_down", False)
+            if shutting_down and self.pending and not self.data.get("active"):
+                self.data["unsent"] = True
+            elif not (shutting_down and self.data.get("active")):
+                self.add({"kind": "note", "id": uuid.uuid4().hex,
+                          "text": "Выполнение прервано остановкой сервера. Отправьте задачу повторно."})
             raise
         finally:
             for item in self.items:
                 if item.get("streaming"):
                     item["streaming"] = False
+                    # Снятие флага тоже событием: подписчики не должны ждать следующего снимка,
+                    # иначе размышление остаётся «идущим» и не сворачивается.
+                    self.emit({"op": "patch", "id": item["id"], "set": {"streaming": False}})
             self.busy, self.started = False, None
             self.save()
             self.emit({"op": "state", **self.state()})
@@ -522,6 +772,7 @@ class Conversation:
 
     def _cancel_message(self, index):
         self.items[index]["cancelled"] = True
+        self.pending.discard(index)
         self.emit({"op": "patch", "id": self.items[index]["id"], "set": {"cancelled": True}})
 
     async def stop(self):

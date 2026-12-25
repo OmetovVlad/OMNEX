@@ -17,6 +17,7 @@ import uuid
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import claude_agent_sdk as sdk
@@ -40,6 +41,7 @@ from .limit_waits import LimitWaits, claude_limit
 from .codex_app import codex_modes, make_codex_worker
 from .delegation import Delegation, SERVER as DELEGATION_SERVER
 from .chat_files import ChatFiles, SERVER as CHAT_SERVER, TOOL as CHAT_TOOL
+from .chat_history import ChatHistory, SERVER as HISTORY_SERVER, TOOL as HISTORY_TOOL
 
 log = logging.getLogger(__name__)
 
@@ -399,6 +401,8 @@ class Worker:
             mcp_servers["webapp_browser"] = browser.mcp_config(self.sid)
         if chat_files := getattr(self.mgr, "chat_files", None):
             mcp_servers[CHAT_SERVER] = chat_files.mcp_config(self.sid)
+        if chat_history := getattr(self.mgr, "chat_history", None):
+            mcp_servers[HISTORY_SERVER] = chat_history.mcp_config(self.sid)
         # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
         mcp_servers = {**addons.claude_mcp(), **mcp_servers}
         override = getattr(self.mgr, "session_overrides", {}).get(self.sid) or {}
@@ -681,7 +685,7 @@ class Worker:
     async def _can_use_tool(self, tool_name: str, tool_input: dict, ctx: sdk.ToolPermissionContext):
         # делегирование и отправка файлов пользователю в чат не требуют подтверждения
         if tool_name in (f"mcp__{DELEGATION_SERVER}__list_workers", f"mcp__{DELEGATION_SERVER}__delegate",
-                         f"mcp__{CHAT_SERVER}__{CHAT_TOOL}"):
+                         f"mcp__{CHAT_SERVER}__{CHAT_TOOL}", f"mcp__{HISTORY_SERVER}__{HISTORY_TOOL}"):
             return sdk.PermissionResultAllow()
         token = secrets.token_urlsafe(9)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -742,6 +746,7 @@ class Manager:
         self.workers: dict[str, Worker] = {}
         self.cli_paused: dict[str, asyncio.Event] = {}
         self.hooks: Any = None  # планировщик заданий
+        self.shutting_down = False
         # Сессии шагов сценариев: свои настройки Claude Code (запреты) и окружение (Git без push).
         self.session_overrides: dict[str, dict] = {}
         self.limits_path = cfg.data_dir / "limits.json"
@@ -761,6 +766,7 @@ class Manager:
         self.delegation = Delegation(self)
         self.chat_files = ChatFiles(cfg)
         self.limit_waits = LimitWaits(self)
+        self.chat_history = ChatHistory(self)
 
     # --- папки чата и проекта ---
     def folders_for(self, cwd: str | None, project_id: str | None) -> tuple[str, ...]:
@@ -840,6 +846,26 @@ class Manager:
         for chat in self.conversations.chats.values():
             chat.normalize_accounts()
         self.accounts_changed()
+
+    def resume_turns(self, lost: dict[str, list[dict]] | None = None) -> list[str]:
+        """Продолжить чаты, ход в которых прервался остановкой или падением сервера.
+        lost — оборванная фоновая работа по сессиям агентов: уходит в то же поручение и из lost убирается."""
+        lost = {} if lost is None else lost
+        started = []
+        for chat in list(self.conversations.chats.values()):
+            if chat.data.get("deleted") or not chat.resume_pending:
+                continue
+            try:
+                plan = chat.resume_pending
+                child = plan.get("sid") or chat.data["agents"][plan["engine"]]["sid"]
+                if chat.start_resume(interrupted_work(lost.get(child) or [])):
+                    lost.pop(child, None)
+                    started.append(chat.sid)
+            except Exception:
+                log.exception("Не удалось возобновить чат %s", chat.sid)
+        if started:
+            log.info("Возобновляю прерванные чаты после перезапуска: %s", ", ".join(started))
+        return started
 
     def account_ids(self, sid: str) -> dict:
         chat = self.conversations.chats.get(sid) or self.conversations.owners.get(sid)
@@ -960,12 +986,15 @@ class Manager:
         if chat:
             if not self.cfg.path_allowed(chat.data["cwd"]):
                 raise ValueError("Папка проекта не разрешена")
+            # Диск читаем до снимка: после него ни одного await — снимок чата, исполнители и подписка
+            # попадают в очередь одним шагом, и события хода (например, снятие streaming) не теряются.
+            agents_snap = await self.agents.snapshot(sid)
             conn.queue.put_nowait(chat.snapshot())
-            conn.queue.put_nowait(await self.agents.snapshot(sid))
-            conn.subs.add(sid)
-            self.subs.setdefault(sid, set()).add(conn)
+            conn.queue.put_nowait(agents_snap)
+            self._attach(conn, sid)
             return
         worker = self.workers.get(sid)
+        snap = None
         if worker is None and self.codex.exists(sid):
             data = await asyncio.to_thread(self.codex.get, sid) or {}
             if not self.cfg.path_allowed(data.get("cwd")):
@@ -985,11 +1014,18 @@ class Manager:
                 snap = {"type": "snapshot", "sid": sid, "cwd": (info.cwd if info else cwd), "items": items, "engine": "claude",
                         "seq": 0, "state": {"running": False, "queued": 0, "model": None, "started": None, "context": ctx},
                         "prefs": self.prefs.get(sid)}
-        if worker is not None:
-            snap = worker.snapshot()
+        agents_snap = await self.agents.snapshot(sid)
+        current = self.workers.get(sid)  # мог запуститься или закрыться, пока читали исполнителей
+        if current is not None:
+            snap = current.snapshot()
+        elif snap is None and worker is not None:
+            snap = worker.snapshot()  # воркер закрылся во время чтения — отдаём его последний снимок
         snap["accounts"] = self.account_ids(sid)
         conn.queue.put_nowait(snap)
-        conn.queue.put_nowait(await self.agents.snapshot(sid))
+        conn.queue.put_nowait(agents_snap)
+        self._attach(conn, sid)
+
+    def _attach(self, conn: Conn, sid: str) -> None:
         conn.subs.add(sid)
         self.subs.setdefault(sid, set()).add(conn)
 
@@ -1149,9 +1185,10 @@ class Manager:
         return worker
 
     async def resume_interrupted(self) -> list[str]:
-        """После перезапуска сервера: фоновые субагенты, команды и пробуждения Claude погибли
-        вместе со старыми процессами CLI. Сессии с такой недавней работой запускаются снова,
-        и агент получает поручение продолжить её."""
+        """После перезапуска сервера продолжается прерванная работа двух видов: ходы общих чатов
+        (resume_turns) и фоновые субагенты, команды и пробуждения Claude — они погибли вместе со старыми
+        процессами CLI. Сессии с такой недавней работой запускаются снова, и агент получает поручение
+        продолжить её. Чат, где прервалось и то и другое, получает одно поручение."""
         def scan() -> dict[str, list[dict]]:
             found = {}
             for path in self.agents.root.glob("*.json"):
@@ -1164,7 +1201,7 @@ class Manager:
                     found[path.stem] = nodes
             return found
 
-        resumed = []
+        lost = {}
         for sid, nodes in (await asyncio.to_thread(scan)).items():
             try:
                 if self.engine_of(sid) != "claude":
@@ -1173,6 +1210,12 @@ class Manager:
                 for node in nodes:
                     if self.agents.get(sid, node["id"]).get("status") not in TERMINAL:
                         self.agents.upsert(sid, node["id"], status="stopped", action="Прерван перезапуском")
+                lost[sid] = nodes
+            except Exception:
+                log.exception("Сессия %s: не удалось прочитать прерванную работу", sid)
+        resumed = self.resume_turns(lost)
+        for sid, nodes in lost.items():
+            try:
                 worker = await self._claude_worker(sid, None)
                 worker.resume(RECOVER_PROMPT.format(reason=SERVER_RESTARTED, work=interrupted_work(nodes)),
                               RESTART_NOTE)
@@ -1407,6 +1450,7 @@ class Manager:
         return sids | {chat.sid for sid in sids if (chat := self.conversations.owners.get(sid))}
 
     async def shutdown(self) -> None:
+        self.shutting_down = True
         await self.limit_waits.shutdown()
         await self.delegation.close()
         await self.accounts.shutdown()

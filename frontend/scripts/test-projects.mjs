@@ -31,11 +31,14 @@ const accounts = [
     base_url: 'https://openrouter.ai/api/v1', models: [] },
 ]
 const defaultAccount = { claude: 'c1', codex: null, api: null }
+// Нативная сессия из импорта: общий чат ещё не создан (unified: false), папка не из проекта.
+const imported = { ...chat('c5', 'Старый чат', 'C:/omnex/data/imported-workspaces/SDE-Obsidian', null), engine: 'codex', engines: ['codex'], unified: false }
 const sessions = [
   { ...chat('c1', 'Работа в доп. папке', A2, 'alpha'), hasMessages: true },
   chat('c2', 'Заметки в папке', NOTES, null),
   chat('c3', 'Просто чат', null, null),
   chat('c4', 'Чат Beta', B1, 'beta'),
+  imported,
 ]
 const projects = [
   { id: 'alpha', name: 'Alpha', folders: [{ path: A1, primary: true }, { path: A2, primary: false }], hidden: false, hiddenAt: null, createdAt: 1, updatedAt: 1 },
@@ -195,7 +198,7 @@ try {
 
   // Привязка чата к проекту из меню «…»: папка становится основной папкой проекта.
   await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Привязать к проекту…' }).click()
+  await page.getByRole('menuitem', { name: 'Добавить в проект…' }).click()
   const bindProject = page.waitForResponse((r) => r.url().endsWith('/api/sessions/c2/folder') && r.request().method() === 'PATCH')
   await page.getByRole('menuitem', { name: /^Alpha/ }).click()
   assert.equal((await bindProject).status(), 200)
@@ -207,8 +210,10 @@ try {
     return text.indexOf('Заметки в папке') > text.indexOf('Alpha') && text.indexOf('Заметки в папке') < text.indexOf('Beta')
   })
 
-  // Привязка папки (без проекта) из меню «…».
+  // Чат уже в проекте — пункт меню называется «Переместить в проект…».
   await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Переместить в проект…' }).waitFor()
+  // Привязка папки (без проекта) из меню «…».
   await page.getByRole('menuitem', { name: 'Привязать папку…' }).click()
   const bindFolder = page.waitForResponse((r) => r.url().endsWith('/api/sessions/c2/folder') && r.request().method() === 'PATCH')
   await page.getByRole('menuitemradio', { name: 'Без папки', exact: true }).click()
@@ -217,6 +222,18 @@ try {
   // Чат вернулся в секцию «Чаты».
   await nav.getByText('Чаты', { exact: true }).waitFor()
   await nav.getByRole('button', { name: 'Действия с чатом «Заметки в папке»', exact: true }).waitFor()
+
+  // Нативный чат (unified: false) тоже добавляется в проект из меню «…» и переезжает в него.
+  await nav.getByRole('button', { name: 'Действия с чатом «Старый чат»', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Добавить в проект…' }).click()
+  const bindNative = page.waitForResponse((r) => r.url().endsWith('/api/sessions/c5/folder') && r.request().method() === 'PATCH')
+  await page.getByRole('menuitem', { name: /^Beta/ }).click()
+  assert.equal((await bindNative).status(), 200)
+  assert.deepEqual(calls.at(-1), { call: 'bindSession', id: 'c5', cwd: B1, projectId: 'beta' })
+  await page.waitForFunction(() => {
+    const text = document.querySelector('nav[aria-label="Чаты и проекты"]')?.innerText || ''
+    return text.indexOf('Старый чат') > text.indexOf('Beta')
+  })
 
   // Новая сессия в проекте: POST /api/sessions с основной папкой и projectId.
   const createSession = page.waitForResponse((r) => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')

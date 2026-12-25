@@ -142,19 +142,17 @@ function ChatMenu({ session }: { session: SessionInfo }) {
       </button>
       {open === 'menu' && (
         <Dropdown anchor={btn} onClose={close} align="end" width={256} title={session.title}>
-          {session.unified && <>
-            <MenuItem
-              icon={<FolderPlus size={16} className="text-muted" />}
-              label="Привязать к проекту…"
-              onClick={() => setOpen('project')}
-            />
-            <MenuItem
-              icon={<FolderOpen size={16} className="text-muted" />}
-              label="Привязать папку…"
-              onClick={() => setOpen('folder')}
-            />
-            <MenuDivider />
-          </>}
+          <MenuItem
+            icon={<FolderPlus size={16} className="text-muted" />}
+            label={session.projectId ? 'Переместить в проект…' : 'Добавить в проект…'}
+            onClick={() => setOpen('project')}
+          />
+          <MenuItem
+            icon={<FolderOpen size={16} className="text-muted" />}
+            label="Привязать папку…"
+            onClick={() => setOpen('folder')}
+          />
+          <MenuDivider />
           <MenuItem
             icon={<Pencil size={16} className="text-muted" />}
             label="Переименовать"
@@ -177,7 +175,7 @@ function ChatMenu({ session }: { session: SessionInfo }) {
         </Dropdown>
       )}
       {open === 'project' && (
-        <Dropdown anchor={btn} onClose={close} align="end" width={272} title="Привязать к проекту">
+        <Dropdown anchor={btn} onClose={close} align="end" width={272} title={session.projectId ? 'Переместить в проект' : 'Добавить в проект'}>
           {visible.map((project) => (
             <MenuItem
               key={project.id}

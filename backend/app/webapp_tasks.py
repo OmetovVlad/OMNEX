@@ -1,4 +1,4 @@
-"""Persistent WebApp schedules executed through Claude Code CLI or Codex CLI.
+"""Persistent WebApp schedules executed through Claude Code CLI, Codex CLI or API providers.
 
 Each engine has its own store (<data>/<engine>-jobs.json) and scheduler loop; the server runs
 due jobs itself, so the PC and the WebApp server must stay on. Agents report the job outcome
@@ -21,7 +21,8 @@ from .codex import CODEX_MODES
 from .config import PERMISSION_MODES
 
 log = logging.getLogger(__name__)
-ENGINES = {"claude": PERMISSION_MODES, "codex": CODEX_MODES}
+ENGINES = {"claude": PERMISSION_MODES, "codex": CODEX_MODES, "api": PERMISSION_MODES}
+AGENT_NAME = {"claude": "Claude", "codex": "Codex", "api": "API-провайдер"}
 RETRY_REASONS = ("browser_busy", "temporary_network", "data_loading", "service_unavailable")
 RETRY_SCOPES = ("article", "reel", "carousel", "threads", "stock")
 DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
@@ -147,7 +148,7 @@ class WebAppTasks:
             raise ValueError("Папка проекта не существует или не разрешена")
         task["mode"] = task.get("mode") or "acceptEdits"
         if task["mode"] not in ENGINES[self.engine]:
-            raise ValueError(f"Неизвестный режим разрешений {'Codex' if self.engine == 'codex' else 'Claude'}")
+            raise ValueError(f"Неизвестный режим разрешений {AGENT_NAME[self.engine]}")
         task["model"] = task.get("model") or "default"
         policy = task.get("retry_policy")
         if policy:
@@ -201,8 +202,19 @@ class WebAppTasks:
         self.tasks = [t for t in self.tasks if t["id"] != task_id]
         self._save()
 
+    def _agent_sid(self, run):
+        """Sid воркера запуска: у API-чата воркер живёт на дочерней сессии провайдера."""
+        sid = run.get("sid") if run else None
+        if not sid or self.engine != "api":
+            return sid
+        conversations = getattr(self.mgr, "conversations", None)
+        chat = conversations.get(sid) if conversations is not None else None
+        agent = ((chat.data.get("agents") or {}).get("api") or {}).get("sid") if chat is not None else None
+        return agent or sid
+
     def _worker(self, run):
-        return self.mgr.workers.get(run.get("sid")) if run.get("sid") else None
+        sid = self._agent_sid(run)
+        return self.mgr.workers.get(sid) if sid else None
 
     def _busy(self, run):
         worker = self._worker(run)
@@ -212,11 +224,15 @@ class WebAppTasks:
         return any(self._busy(run) for run in task["runs"])
 
     def _session(self, run):
-        """Сохранённые данные сессии Codex (у Claude история — в транскрипте CLI)."""
+        """Сохранённые данные сессии: Codex — файл треда, API — общий чат, у Claude — транскрипт CLI."""
         worker = self._worker(run)
         data = getattr(worker, "data", None)
         if data is None and self.engine == "codex" and run.get("sid"):
             data = self.mgr.codex.get(run["sid"])
+        if data is None and self.engine == "api" and run.get("sid"):
+            conversations = getattr(self.mgr, "conversations", None)
+            chat = conversations.get(run["sid"]) if conversations is not None else None
+            data = chat.data if chat is not None else None
         return data or {}
 
     def _items(self, run):
@@ -347,26 +363,36 @@ class WebAppTasks:
                 data = self.mgr.codex.get(sid)
                 data["job_id"] = task_id
                 self.mgr.codex.save(data)
-            self.mgr.prefs.set(sid, mode=task["mode"], model=task["model"])
-            prompt = task["prompt"] + (
-                "\n\n[WebApp job result contract]\n"
-                "At task end call webapp_browser browser action=report_result with outcome "
-                "completed, partial, blocked or error, and a concise summary with evidence. "
-                "Report blocked if a required stage is unavailable. Process success, selected files "
-                "and actual publication are distinct. Never report publication without confirmation "
-                "from the platform. This job has its own browser window; logins are shared with other "
-                "windows. Actions wait FIFO only for manual control or a free window (wait_seconds default 300, "
-                "max 1800). Use status to inspect waiting; release browser after the browser stage. "
-                "After manual control, get a fresh snapshot before acting. "
-                "upload_files uses tab + ref from snapshot.file_inputs and ordered absolute paths. "
-                "For outcome_unknown inspect the page before deciding whether a retry is safe."
-                " If retry_policy is enabled, report retryable=true and retry_reason only for a temporary "
-                "browser_busy, temporary_network, data_loading or service_unavailable failure. "
-                "Optionally set retry_scope to article, reel, carousel, threads or stock. "
-                "Login, captcha, payment, permission/configuration errors and confirmed empty demand are "
-                "not temporary: report retryable=false. Never repeat a publication blindly; reconcile "
-                "live platform state and journals before every recovery."
-            )
+                self.mgr.prefs.set(sid, mode=task["mode"], model=task["model"])
+            elif self.engine == "api":
+                # Запуск API-задания — обычный общий чат: история в data/conversations и api_sessions.
+                chat = self.mgr.conversations.create(sid, task["cwd"], "api", account=task.get("account"))
+                chat.data["title"] = task.get("name") or chat.data["title"]
+                chat.save()
+                self.mgr.prefs.set(chat.ensure_agent("api"), mode=task["mode"], model=task["model"])
+            else:
+                self.mgr.prefs.set(sid, mode=task["mode"], model=task["model"])
+            prompt = task["prompt"]
+            if self.engine != "api":  # у API-агента нет инструментов браузера и report_result
+                prompt += (
+                    "\n\n[WebApp job result contract]\n"
+                    "At task end call webapp_browser browser action=report_result with outcome "
+                    "completed, partial, blocked or error, and a concise summary with evidence. "
+                    "Report blocked if a required stage is unavailable. Process success, selected files "
+                    "and actual publication are distinct. Never report publication without confirmation "
+                    "from the platform. This job has its own browser window; logins are shared with other "
+                    "windows. Actions wait FIFO only for manual control or a free window (wait_seconds default 300, "
+                    "max 1800). Use status to inspect waiting; release browser after the browser stage. "
+                    "After manual control, get a fresh snapshot before acting. "
+                    "upload_files uses tab + ref from snapshot.file_inputs and ordered absolute paths. "
+                    "For outcome_unknown inspect the page before deciding whether a retry is safe."
+                    " If retry_policy is enabled, report retryable=true and retry_reason only for a temporary "
+                    "browser_busy, temporary_network, data_loading or service_unavailable failure. "
+                    "Optionally set retry_scope to article, reel, carousel, threads or stock. "
+                    "Login, captcha, payment, permission/configuration errors and confirmed empty demand are "
+                    "not temporary: report retryable=false. Never repeat a publication blindly; reconcile "
+                    "live platform state and journals before every recovery."
+                )
             if retry:
                 prompt += ("\n\n[Automatic recovery]\n"
                            f"Retry {retry['attempt']} of {len(task['retry_policy']['delays_seconds'])}. "
