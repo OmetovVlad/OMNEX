@@ -6,6 +6,7 @@ import { isActive, listSessionAgents, STATUS_LABEL, useAgents } from '../agents'
 import { ProjectAvatar } from './ProjectAvatar'
 import { AccountAvatar } from './AccountAvatar'
 import { AccountUsage } from './Limits'
+import { AwaitingBadge } from './AwaitingBadge'
 import { UnreadBadge } from './UnreadBadge'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ResizeHandle } from './ResizeHandle'
@@ -20,7 +21,7 @@ import { inTelegram } from '../lib/telegram'
 import { availableReleases, isUpdating, openUpdate, useUpdate } from '../update'
 import { useAnyRunning, useWaitingCount } from '../scenarios/store'
 import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, primaryFolder, sessionFolder, visibleSessions } from '../lib/sessions'
-import { closeTool, deleteSession, logout, newSession, openProjectDialog, removeProject, renameSession, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, setSessionFolder, toast, toggleAccounts, toggleProviders, toggleSidebar, useChatSessions, useStore } from '../store'
+import { closeTool, deleteSession, logout, newSession, openProjectDialog, removeProject, renameSession, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, setSessionFolder, toast, toggleAccounts, toggleProviders, toggleSidebar, useAwaitingChats, useChatSessions, useStore } from '../store'
 import { FolderPicker } from './FolderPicker'
 
 const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-surface2 md:mx-1 md:w-[calc(100%-0.5rem)] md:rounded-md md:px-2.5 md:py-[7px]'
@@ -449,6 +450,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const sessions = useStore((s) => s.sessions)
   const chats = useChatSessions()
   const running = useStore((s) => s.running)
+  const awaiting = useAwaitingChats()
   const unread = useStore((s) => s.unread)
   const limitWaits = useStore((s) => s.limitWaits)
   const current = useStore((s) => s.current)
@@ -606,13 +608,14 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
           <button type="button"
             onClick={() => select(s.id)}
             aria-current={selectedChat || undefined}
-            title={`${s.title}\n${agent} · ${timeAgo(s.updated)}${folder ? `\n${folder}` : ''}${wait ? `\nЛимит исчерпан, продолжит ${when(wait.until)}` : ''}`}
+            title={`${s.title}\n${agent} · ${timeAgo(s.updated)}${folder ? `\n${folder}` : ''}${wait ? `\nЛимит исчерпан, продолжит ${when(wait.until)}` : ''}${awaiting.has(s.id) ? '\nЖдёт субагента' : ''}`}
             className={`mb-px flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-[5px] text-left max-md:py-2 ${selectedChat ? 'bg-surface2' : 'hover:bg-surface'}`}
           >
             {s.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
             <span className={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-semibold text-fg' : selected ? 'text-fg' : 'text-fg/75'}`}>{s.title}</span>
             {tag && <span className="meta max-w-[38%] shrink-0 truncate text-[10.5px]">{tag}</span>}
             {wait && <Clock size={12} aria-label="Ждёт сброса лимита" className="shrink-0 text-warn" />}
+            {awaiting.has(s.id) && <AwaitingBadge />}
             <span className="flex min-w-9 shrink-0 items-center justify-end whitespace-nowrap text-[11px] tabular-nums text-faint">
               {running.has(s.id)
                 ? <span className="spin-star text-sm leading-none text-accent" title="Работает">✻</span>
@@ -740,6 +743,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
           {visible.map((g) => {
             const isOpen = !!query || !collapsed.has(g.key)
             const busy = g.items.some((s) => running.has(s.id))
+            const isAwaiting = !busy && g.items.some((s) => awaiting.has(s.id))
             const hasUnread = !isOpen && g.items.some((s) => unread.has(s.id) && !running.has(s.id))
             const historyOpen = expandedHistory.has(g.key)
             const recent = query ? g.shown : g.items.slice(0, recentChats)
@@ -759,6 +763,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                     <span className="meta shrink-0">{g.items.length}</span>
                     <ChevronRight size={13} className={`shrink-0 text-faint transition-transform ${isOpen ? 'rotate-90 md:opacity-0 md:group-hover:opacity-100' : ''}`} />
                     {busy && <span className="spin-star shrink-0 text-sm leading-none" title="Есть работающие сессии">✻</span>}
+                    {isAwaiting && <AwaitingBadge label="Есть чаты, которые ждут субагентов" />}
                     {hasUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
                   </button>
                   <button

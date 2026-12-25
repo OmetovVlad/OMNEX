@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { api, ApiError, getToken, setToken } from './api'
-import { focusAgent, handleAgentsMessage } from './agents'
+import { ACTIVE, focusAgent, handleAgentsMessage } from './agents'
 import { ATTACH_MARK, fileSize, saveSessionFiles, type Uploaded } from './lib/files'
 import { draftTitle, loadDrafts, saveDrafts, type Draft } from './lib/drafts'
 import type { Attachment } from './lib/images'
@@ -657,6 +657,15 @@ function applyActivity(agent: OfficeAgent, events: OfficeEvent[] = []) {
       },
     }
   })
+}
+
+/** Чаты, которые закончили ход, но ждут своих субагентов: те ещё работают в фоне. */
+export function useAwaitingChats(): Set<string> {
+  // Активность приходит часто — перерисовываемся, только когда меняется сам список.
+  const ids = useStore((s) => Object.values(s.office.agents)
+    .filter((a) => !s.running.has(a.sid) && a.subagents.some((n) => n.kind === 'agent' && (ACTIVE as string[]).includes(n.status ?? '')))
+    .map((a) => a.sid).sort().join(' '))
+  return useMemo(() => new Set(ids ? ids.split(' ') : []), [ids])
 }
 
 let officeRequest = 0

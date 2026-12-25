@@ -9,7 +9,7 @@ const errors = []
 page.on('pageerror', (error) => errors.push(error.message))
 const project = 'D:/Projects/Alpha'
 const parent = (id, title) => ({
-  id, title, cwd: project, folder: project, engine: 'claude', updated: Date.now(),
+  id, title, cwd: project, folder: project, projectId: 'alpha', engine: 'claude', updated: Date.now(),
   created: null, branch: null, accounts: { claude: null, codex: null }, running: false,
 })
 const sessions = [{ ...parent('history', 'История проекта'), has_subagents: true }, parent('live', 'Текущая работа')]
@@ -44,7 +44,7 @@ await page.route('**/api/**', async (route) => {
   const data = {
     '/api/auth/me': { authenticated: true, totp: false },
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default' },
-    '/api/projects': [],
+    '/api/projects': [{ id: 'alpha', name: 'Alpha', folders: [{ path: project, primary: true }], hidden: false, hiddenAt: null, createdAt: 1 }],
     '/api/projects/known-folders': [],
     '/api/projects/hidden': [],
     '/api/addons': [],
@@ -64,7 +64,7 @@ await page.routeWebSocket('**/api/ws', (ws) => {
     const { op, sid } = JSON.parse(String(raw))
     if (op !== 'subscribe') return
     ws.send(JSON.stringify({
-      type: 'snapshot', sid, cwd: project, folder: project, engine: 'claude',
+      type: 'snapshot', sid, cwd: project, folder: project, projectId: 'alpha', engine: 'claude',
       items: [{ id: 'answer', kind: 'text', text: 'Основной ответ' }], seq: 0,
       prefs: { model: null, mode: 'default', effort: null }, state: { running: false, queued: 0, model: null, started: null },
     }))
@@ -108,6 +108,34 @@ try {
   const child = nav.getByRole('button', { name: /Новый субагент/ })
   await child.waitFor()
 
+  // Ход закончился, а субагент ещё работает: чат отмечен, пока тот не закончит.
+  const row = nav.locator('.group').filter({ hasText: 'Текущая работа' })
+  const mark = row.getByRole('img', { name: 'Ждёт субагента', exact: true })
+  const projectMark = nav.getByRole('img', { name: 'Есть чаты, которые ждут субагентов', exact: true })
+  const status = (running) => socket.send(JSON.stringify({ type: 'status', sid: 'live', running }))
+  const activity = (kind, state) => socket.send(JSON.stringify({
+    type: 'activity', agent: { sid: 'live', engine: 'claude', running: false, updated: Date.now(),
+      subagents: [{ id: 'new', kind, type: 'Исполнитель', status: state }] },
+    events: [],
+  }))
+  status(true)
+  await row.getByTitle('Работает', { exact: true }).waitFor()
+  assert.equal(await mark.count(), 0, 'Во время хода виден только значок работы')
+  status(false)
+  await mark.waitFor()
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, animations: 'disabled' })
+  assert.equal(await row.getByTitle('Работает', { exact: true }).count(), 0)
+  assert.equal(await projectMark.count(), 1)
+  assert.equal(await nav.locator('.group').filter({ hasText: 'История проекта' }).getByRole('img', { name: 'Ждёт субагента' }).count(), 0)
+  activity('agent', 'completed')
+  await mark.waitFor({ state: 'detached' })
+  assert.equal(await projectMark.count(), 0)
+  activity('shell', 'running')
+  await page.waitForTimeout(200)
+  assert.equal(await mark.count(), 0, 'Фоновая команда — не субагент')
+  activity('agent', 'running')
+  await mark.waitFor()
+
   const panel = page.getByRole('complementary', { name: 'Панель задач сессии' })
   await panel.getByTitle('Закрыть', { exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
@@ -117,6 +145,8 @@ try {
   await panel.getByText('Результат проверки').waitFor()
   assert.equal(await child.getAttribute('aria-current'), 'true')
   assert.deepEqual(feedsLoaded.at(-1), ['live', 'new'])
+  const tab = page.locator('main button[data-active]').filter({ hasText: 'Текущая работа' })
+  await tab.getByRole('img', { name: 'Ждёт субагента', exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log('subagent sidebar: ok')
 } finally {

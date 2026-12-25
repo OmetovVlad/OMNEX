@@ -245,6 +245,10 @@ class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
         child = chat.ensure_agent("claude")
         self.background_agent(child)
         self.assertEqual(self.mgr.background(), {child, "shared-bg"})
+        # Список чатов отмечает «Ждёт субагента» по активности: ход закончен, субагент работает.
+        agent = next(a for a in self.mgr.activity.snapshot()["agents"] if a["sid"] == "shared-bg")
+        self.assertFalse(agent["running"])
+        self.assertEqual([(s["kind"], s["status"]) for s in agent["subagents"]], [("agent", "running")])
 
     async def test_idle_timeout_closes_cli_without_background_work(self):
         self.mgr.cfg.idle_timeout = 0.05

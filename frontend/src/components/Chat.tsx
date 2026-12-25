@@ -5,7 +5,7 @@ import { groupChatItems } from '../lib/chat-items'
 import { selectedText } from '../lib/selection'
 import { ENGINE_NAME, folderLabel, primaryFolder, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
 import { when } from '../lib/format'
-import { deleteSession, newSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useChatSessions, useJobOf, useStore } from '../store'
+import { deleteSession, newSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useAwaitingChats, useChatSessions, useJobOf, useStore } from '../store'
 import type { Item, Job, Project, SessionInfo, SessionView } from '../types'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
 import { Composer } from './Composer'
@@ -18,6 +18,7 @@ import { SelectionBar } from './SelectionBar'
 import { Todos } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { AgentsStrip } from './Subagents'
+import { AwaitingBadge } from './AwaitingBadge'
 import { UnreadBadge } from './UnreadBadge'
 
 const PAGE = 60
@@ -183,6 +184,7 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
   const sessions = useChatSessions(view.sid)
   const hiddenProjects = useStore((s) => s.hiddenProjects)
   const running = useStore((s) => s.running)
+  const awaiting = useAwaitingChats()
   const unread = useStore((s) => s.unread)
   const chatFilter = useStore((s) => s.chatFilter)
   const engine = view.engine || 'claude'
@@ -221,6 +223,7 @@ function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
               <span className={`truncate ${unread.has(t.id) ? 'font-semibold text-fg' : ''}`}>{t.title}</span>
               <span className="tab-count shrink-0">{ENGINE_NAME[t.engine || 'claude']}</span>
               {running.has(t.id) && <span className="spin-star shrink-0 text-xs text-accent">✻</span>}
+              {awaiting.has(t.id) && <AwaitingBadge />}
               {!running.has(t.id) && unread.has(t.id) && <UnreadBadge />}
             </button>
           )
