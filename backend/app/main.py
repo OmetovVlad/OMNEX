@@ -134,6 +134,7 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await mgr.start_accounts()
+    mgr.resume_interrupted()
     for tasks in jobs.values():
         tasks.start()
     scenarios.start_loop()

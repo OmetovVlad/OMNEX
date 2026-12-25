@@ -638,6 +638,7 @@ class Manager:
         self.codex_limits = SubscriptionLimits()
         self.workers: dict[str, Worker] = {}
         self.hooks: Any = None  # планировщик заданий
+        self.shutting_down = False
         # Сессии шагов сценариев: свои настройки Claude Code (запреты) и окружение (Git без push).
         self.session_overrides: dict[str, dict] = {}
         self.limits_path = cfg.data_dir / "limits.json"
@@ -725,6 +726,21 @@ class Manager:
         for chat in self.conversations.chats.values():
             chat.normalize_accounts()
         self.accounts_changed()
+
+    def resume_interrupted(self) -> list[str]:
+        """Продолжить чаты, ход в которых прервался остановкой или падением сервера."""
+        started = []
+        for chat in list(self.conversations.chats.values()):
+            if chat.data.get("deleted") or not chat.resume_pending:
+                continue
+            try:
+                if chat.start_resume():
+                    started.append(chat.sid)
+            except Exception:
+                log.exception("Не удалось возобновить чат %s", chat.sid)
+        if started:
+            log.info("Возобновляю прерванные чаты после перезапуска: %s", ", ".join(started))
+        return started
 
     def account_ids(self, sid: str) -> dict:
         chat = self.conversations.chats.get(sid) or self.conversations.owners.get(sid)
@@ -1167,6 +1183,7 @@ class Manager:
                 | {c.sid for c in self.conversations.chats.values() if c.busy})
 
     async def shutdown(self) -> None:
+        self.shutting_down = True
         await self.delegation.close()
         await self.accounts.shutdown()
         tasks = [c.task for c in self.conversations.chats.values() if c.task and not c.task.done()]

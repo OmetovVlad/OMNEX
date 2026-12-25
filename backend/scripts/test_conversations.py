@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.runner import Manager, Conn
-from app.conversations import Conversations
+from app.conversations import RESUME_NOTE, RESUME_PROMPT, Conversations
 from app.config import Config
 
 
@@ -86,7 +86,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        cfg = SimpleNamespace(data_dir=root, project_roots=(str(root),), model=None, permission_mode="default")
+        self.cfg = cfg = SimpleNamespace(data_dir=root, project_roots=(str(root),), model=None, permission_mode="default")
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch("app.runner.Worker", FakeWorker), patch("app.runner.CodexWorker", FakeWorker),
                         patch("app.runner.make_codex_worker", FakeWorker),
@@ -306,6 +306,98 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored.queue.empty())
         self.assertNotIn("streaming", restored.items[0])
         self.assertEqual(restored.items[-1]["kind"], "note")
+
+    async def test_restart_continues_interrupted_turn_automatically(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "long task", None, engine="claude")
+        await asyncio.sleep(.02)
+        child = self.chat.ensure_agent("claude")
+        self.assertEqual(self.chat.data["active"]["sid"], child)
+        await self.mgr.shutdown()
+        data = json.loads((self.mgr.conversations.root / "shared.json").read_text("utf-8"))
+        self.assertEqual(data["active"]["engine"], "claude")
+        self.assertEqual(data["active"]["sid"], child)
+        self.assertFalse(data["running"])
+        self.assertNotIn("Отправьте задачу повторно", json.dumps(data, ensure_ascii=False))
+        FakeWorker.gate = None
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("shared")
+            self.assertTrue(restored.resume_pending)
+            self.assertEqual(restored.items[-1]["text"], RESUME_NOTE)
+            self.assertEqual(mgr.resume_interrupted(), ["shared"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(FakeWorker.calls[-1][1], RESUME_PROMPT)
+            self.assertNotIn("active", restored.data)
+            self.assertFalse(restored.busy)
+            agent = restored.data["agents"]["claude"]
+            user = next(i for i in restored.items if i.get("kind") == "user")
+            self.assertIn(user["id"], agent["seen_users"])
+            self.assertEqual(agent["cursor"], len(restored.items))
+            self.assertEqual(mgr.resume_interrupted(), [])
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_requeues_messages_queued_behind_interrupted_turn(self):
+        FakeWorker.gate = asyncio.Event()
+        await self.mgr.send("shared", "first task", None, engine="claude")
+        await asyncio.sleep(.02)
+        await self.mgr.send("shared", "second task", None, engine="claude")
+        await self.mgr.shutdown()
+        FakeWorker.gate = None
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("shared")
+            self.assertEqual(mgr.resume_interrupted(), ["shared"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual([c[1] for c in FakeWorker.calls], [RESUME_PROMPT, "second task"])
+            self.assertFalse(restored.busy)
+            agent = restored.data["agents"]["claude"]
+            user_ids = [i["id"] for i in restored.items if i.get("kind") == "user"]
+            self.assertEqual(set(agent["seen_users"]), set(user_ids))
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_runs_saved_message_that_never_started(self):
+        self.chat.data["running"] = True
+        self.chat.items.append({"kind": "user", "id": "u:late", "text": "late saved", "images": 0, "media": [], "engine": "claude"})
+        (self.mgr.conversations.root / "shared.json").write_text(json.dumps(self.chat.data), "utf-8")
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("shared")
+            self.assertEqual(restored.resume_pending["kind"], "pending")
+            self.assertEqual(mgr.resume_interrupted(), ["shared"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(FakeWorker.calls[-1][1], "late saved")
+            self.assertNotIn("active", restored.data)
+            self.assertEqual(restored.data["agents"]["claude"]["cursor"], len(restored.items))
+        finally:
+            await mgr.shutdown()
+
+    async def test_restart_recovers_chat_interrupted_by_previous_server_version(self):
+        chat = self.mgr.conversations.create("legacy", self.temp.name, "claude")
+        child = chat.ensure_agent("claude")
+        chat.items.append({"kind": "user", "id": "u:old", "text": "old task", "images": 0, "media": [], "engine": "claude"})
+        chat.items.append({"kind": "note", "id": "n:old", "text": "Выполнение прервано остановкой сервера. Отправьте задачу повторно."})
+        chat.data["updated"] = int(__import__("time").time() * 1000)
+        chat.data["running"] = False
+        chat.save()
+        FakeWorker.calls = []
+        mgr = Manager(self.mgr.cfg)
+        try:
+            restored = mgr.conversations.get("legacy")
+            self.assertEqual(restored.resume_pending, {"kind": "active", "engine": "claude", "sid": child, "user_id": "u:old"})
+            self.assertNotIn("Отправьте задачу повторно", json.dumps(restored.items, ensure_ascii=False))
+            self.assertEqual(restored.items[-1]["text"], RESUME_NOTE)
+            self.assertEqual(mgr.resume_interrupted(), ["legacy"])
+            await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(FakeWorker.calls[-1][1], RESUME_PROMPT)
+            self.assertIn("u:old", restored.data["agents"]["claude"]["seen_users"])
+        finally:
+            await mgr.shutdown()
 
     async def test_new_agents_inherit_their_last_model_and_effort(self):
         (self.mgr.cfg.data_dir / "models.json").write_text(json.dumps([
