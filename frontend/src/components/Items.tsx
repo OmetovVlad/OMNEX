@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronRight, ImageIcon, Pencil, Sparkles } from '../lib/icons'
+import { AlertTriangle, ChevronRight, Clock, ImageIcon, Pencil, Sparkles } from '../lib/icons'
 import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { insertIntoComposer } from '../lib/composer-insert'
 import { splitAttachments } from '../lib/files'
@@ -9,7 +9,7 @@ import { FileChip } from './FileChip'
 import type { ChatItem } from '../lib/chat-items'
 import { LinkText } from './Links'
 import { CopyButton, Markdown } from './Markdown'
-import { openGallery } from '../store'
+import { cancelQueued, openGallery, sendQueuedNow } from '../store'
 import { PermissionCard } from './PermissionCard'
 import { ToolCard } from './ToolCard'
 
@@ -53,8 +53,10 @@ const UserMsg = memo(function UserMsg({ item, sid }: { item: Of<'user'>; sid: st
         <span className="min-w-0 [overflow-wrap:anywhere]">{part.text.slice(1)}</span>
       </span>
     : <LinkText key={i} text={part.text} />)
+  const queued = !item.pending && !!item.queued && !item.cancelled
+  const cancelled = !item.pending && !!item.cancelled
   return (
-    <div className={`group flex flex-col items-end gap-1.5 ${item.pending ? 'opacity-60' : ''}`}>
+    <div className={`group flex flex-col items-end gap-1.5 ${item.pending || cancelled ? 'opacity-60' : ''}`}>
       {media.length > 0 && (
         <div className="flex max-w-[88%] flex-wrap justify-end gap-1.5">
           {media.map((src, i) => (
@@ -81,6 +83,20 @@ const UserMsg = memo(function UserMsg({ item, sid }: { item: Of<'user'>; sid: st
         )}
       </div>
       )}
+      {queued && (
+        <div className="flex max-w-[88%] flex-wrap items-center justify-end gap-1.5 text-[11px]">
+          <span className="flex items-center gap-1 text-faint"><Clock size={12} /> В очереди</span>
+          <button type="button" onClick={() => sendQueuedNow(sid, item.id)} title="Прервать текущий ответ и отправить это сообщение сейчас"
+            className="rounded-full border border-line px-2 py-0.5 text-accent hover:bg-surface2 pointer-coarse:px-3 pointer-coarse:py-1.5">
+            Отправить сразу
+          </button>
+          <button type="button" onClick={() => cancelQueued(sid, item.id)} title="Убрать сообщение из очереди"
+            className="rounded-full border border-line px-2 py-0.5 text-muted hover:border-bad/50 hover:text-bad pointer-coarse:px-3 pointer-coarse:py-1.5">
+            Отменить
+          </button>
+        </div>
+      )}
+      {cancelled && <span className="text-[11px] text-faint">Отменено</span>}
       {!item.pending && text.trim() && (
         <div className="flex items-center gap-0.5">
           <button type="button" title="Вставить в поле ввода" aria-label="Вставить в поле ввода" onClick={() => insertIntoComposer(sid, text, true)}

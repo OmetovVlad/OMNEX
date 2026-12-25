@@ -1,7 +1,7 @@
 export type ToolResult = { text: string; is_error: boolean }
 
 export type Item = { engine?: AgentEngine; model?: string | null; cancelled?: boolean; turnId?: string } & (
-  | { kind: 'user'; id: string; text: string; images: number; media?: string[]; pending?: boolean; skillMentions?: string[] }
+  | { kind: 'user'; id: string; text: string; images: number; media?: string[]; pending?: boolean; queued?: boolean; skillMentions?: string[] }
   | { kind: 'text'; id: string; text: string; streaming?: boolean; timestamp?: number }
   | { kind: 'thinking'; id: string; text: string; streaming?: boolean }
   | { kind: 'tool'; id: string; name: string; input: Record<string, any>; result: ToolResult | null; streaming?: boolean }

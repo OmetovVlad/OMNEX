@@ -394,12 +394,57 @@ def _tool_item(it: dict) -> dict | None:
     return None
 
 
+def job_parts(job: tuple) -> tuple[str | None, list[dict], str | None]:
+    """(text, images, item_id) из сообщения очереди; сообщения старого формата без id тоже читаются."""
+    if len(job) == 2:
+        return job[0], job[1], None
+    return job
+
+
+def cancel_worker_queue(worker) -> None:
+    """Снять сообщения из очереди воркера, пометив их отменёнными в ленте."""
+    entries = []
+    while not worker.queue.empty():
+        entries.append(worker.queue.get_nowait())
+    index = getattr(worker, "index", {})
+    patch_item = getattr(worker, "_patch", None)
+    for entry in entries:
+        item_id = None if entry is None else job_parts(entry)[2]
+        item = index.get(item_id) if item_id else None
+        if item is not None and not item.get("cancelled"):
+            if patch_item:
+                patch_item(item_id, queued=False, cancelled=True)
+            else:
+                item.update(queued=False, cancelled=True)
+    save = getattr(worker, "_save", None)
+    if save:
+        save()
+
+
+async def interrupt_worker(worker, *, finish_browser: bool = True) -> None:
+    """Прервать текущий ход Codex, не очищая очередь."""
+    if not worker.busy:
+        return
+    if finish_browser and getattr(getattr(worker, "mgr", None), "browser", None):
+        worker.mgr.browser.finish(worker.sid)
+    proc = getattr(worker, "proc", None)
+    if proc and proc.poll() is None:
+        worker.stopped = True
+        # codex.cmd/codex (node) → codex: гасим всё дерево процессов
+        kill_process(proc.pid)
+        add = getattr(worker, "_add", None)
+        if add:
+            add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": "Остановлено пользователем"})
+
+
 class CodexWorker:
     def __init__(self, mgr: Manager, sid: str, data: dict):
         self.mgr, self.sid, self.data = mgr, sid, data
         self.cwd = data["cwd"]
         self.base: list[dict] = data["items"]
         self.items = self.base  # одна лента: всё сразу пишется в файл
+        for item in self.items:
+            item.pop("queued", None)  # после перезапуска очередь не сохраняется
         self.index: dict[str, dict] = {i["id"]: i for i in self.items if "id" in i}
         self.seq = 0
         self.queue: asyncio.Queue = asyncio.Queue()
@@ -498,7 +543,8 @@ class CodexWorker:
                         break
                     self.closing = False
                     continue
-                text, images = job
+                text, images, item_id = job_parts(job)
+                self._clear_queued(item_id)
                 self._set_busy(True)
                 try:
                     self.account = self.mgr.account_for(self.sid, "codex")
@@ -692,41 +738,91 @@ class CodexWorker:
         if not self.data.get("thread"):
             raise ValueError("Сначала отправьте сообщение в этот чат")
         self.compacting = True
-        self.queue.put_nowait((None, []))
+        self.queue.put_nowait((None, [], None))
 
     # --- управление ---
+    def _take_entries(self) -> list:
+        entries = []
+        while not self.queue.empty():
+            entries.append(self.queue.get_nowait())
+        return entries
+
+    def _put_entries(self, entries: list) -> None:
+        for entry in entries:
+            self.queue.put_nowait(entry)
+
+    @staticmethod
+    def _entry_item_id(entry) -> str | None:
+        return None if entry is None else job_parts(entry)[2]
+
+    def _clear_queued(self, item_id: str | None) -> None:
+        if item_id and (item := self.index.get(item_id)) and item.get("queued"):
+            self._patch(item_id, queued=False)
+
+    def _cancel_queue(self) -> None:
+        cancel_worker_queue(self)
+
+    def cancel_queued(self, item_id: str) -> bool:
+        entries = self._take_entries()
+        target = next((e for e in entries if self._entry_item_id(e) == item_id), None)
+        if target is None:
+            self._put_entries(entries)
+            return False
+        self._put_entries([e for e in entries if e is not target])
+        self._patch(item_id, queued=False, cancelled=True)
+        self._save()
+        self._emit({"op": "state", **self.state()})
+        return True
+
+    async def send_queued_now(self, item_id: str) -> bool:
+        entries = self._take_entries()
+        pos = next((i for i, e in enumerate(entries) if self._entry_item_id(e) == item_id), None)
+        if pos is None:
+            self._put_entries(entries)
+            return False
+        selected = entries[pos]
+        rest = entries[:pos] + entries[pos + 1:]
+        rest.insert(0, selected)
+        self._put_entries(rest)
+        self._emit({"op": "state", **self.state()})
+        await self.interrupt()
+        return True
+
+    async def interrupt(self) -> None:
+        """Прервать текущий ход, сохранив очередь."""
+        await interrupt_worker(self)
+
     def send(self, text: str, images: list[dict], *, skill_mentions: list[str] | None = None) -> None:
         media = [f"data:{im['media_type']};base64,{im['data']}" for im in images]
-        item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media}
+        queued = self.busy or self.compacting or not self.queue.empty()
+        item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text, "images": len(images), "media": media,
+                **({"queued": True} if queued else {})}
         if skill_mentions:
             item["skillMentions"] = skill_mentions
         self._add(item)
         if not self.data.get("title"):
             self.data["title"] = text.strip().splitlines()[0][:120] if text.strip() else None
         self._save()
-        self.queue.put_nowait((text, images))
-        if self.busy:
+        self.queue.put_nowait((text, images, item["id"]))
+        if self.busy or queued:
             self._emit({"op": "state", **self.state()})
 
     def resume(self, prompt: str, note: str) -> None:
         """Служебный ход, как у Worker: в чате видна только заметка."""
         self._add({"kind": "note", "id": f"note:{uuid.uuid4().hex}", "text": note})
         self._save()
-        self.queue.put_nowait((prompt, []))
+        self.queue.put_nowait((prompt, [], None))
 
     async def stop(self) -> None:
         if getattr(self.mgr, "browser", None):
             self.mgr.browser.finish(self.sid)
-        while not self.queue.empty():
-            self.queue.get_nowait()
+        cancel_worker_queue(self)
         if not self.busy:
             self.compacting = False
-        proc = self.proc
-        if proc and proc.poll() is None:
-            self.stopped = True
-            # codex.cmd/codex (node) → codex: гасим всё дерево процессов
-            kill_process(proc.pid)
-            self._add({"kind": "error", "id": f"err:{uuid.uuid4().hex}", "text": "Остановлено пользователем"})
+        emit = getattr(self, "_emit", None)
+        if emit:
+            emit({"op": "state", **self.state()})
+        await interrupt_worker(self, finish_browser=False)
 
     async def apply_prefs(self, model: str | None, mode: str | None, effort_changed: bool = False) -> None:
         return None  # настройки читаются при каждом запуске codex exec

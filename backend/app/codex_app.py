@@ -1004,11 +1004,18 @@ class CodexAppWorker(CodexWorker):
     async def stop(self) -> None:
         if getattr(self.mgr, "browser", None):
             self.mgr.browser.finish(self.sid)
-        while not self.queue.empty():
-            self.queue.get_nowait()
+        self._cancel_queue()
+        self._emit({"op": "state", **self.state()})
         if not self.busy:
             self.compacting = False
             return
+        await self.interrupt()
+
+    async def interrupt(self) -> None:
+        if not self.busy:
+            return
+        if getattr(self.mgr, "browser", None):
+            self.mgr.browser.finish(self.sid)
         self.stopped = True
         self._stop_at = time.monotonic()
         self._deny_all("Пользователь остановил выполнение")

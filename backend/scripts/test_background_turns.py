@@ -165,6 +165,29 @@ class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: not chat.busy)
         self.assertEqual([instance.received for instance in FakeCLI.instances], [["первое"], ["новое"]])
 
+    async def test_cancel_queued_while_waiting_for_cli_update(self):
+        chat = self.mgr.conversations.create("paused-cancel", str(self.root), "claude")
+        await self.mgr.send("paused-cancel", "первое", None)
+        await self.until(lambda: not chat.busy)
+        async with self.mgr.pause_cli("claude"):
+            await self.mgr.send("paused-cancel", "отменённое", None)
+            await self.until(lambda: chat.waiting_entry is not None)
+            item = next(i for i in chat.items if i.get("text") == "отменённое")
+            self.assertTrue(item["queued"])
+            self.assertEqual(chat.state()["queued"], 1)
+            self.assertTrue(self.mgr.cancel_queued("paused-cancel", item["id"]))
+            self.assertTrue(item["cancelled"])
+            self.assertFalse(item["queued"])
+            self.assertEqual(chat.state()["queued"], 0)
+            await self.until(lambda: not chat.busy)
+            await self.mgr.send("paused-cancel", "второе", None)
+            await self.until(lambda: chat.waiting_entry is not None)
+            second = next(i for i in chat.items if i.get("text") == "второе")
+            # «Отправить сразу» для сообщения, ждущего обновления CLI, просто перезапускает ожидание
+            self.assertTrue(await self.mgr.send_queued_now("paused-cancel", second["id"]))
+        await self.until(lambda: not chat.busy)
+        self.assertEqual([instance.received for instance in FakeCLI.instances], [["первое"], ["второе"]])
+
     async def test_native_session_survives_turn_started_by_cli(self):
         sid = str(uuid.uuid4())
         await self.mgr.send(sid, "фоновая задача", str(self.root))

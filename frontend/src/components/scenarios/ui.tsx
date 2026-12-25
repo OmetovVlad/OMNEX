@@ -26,7 +26,7 @@ export function RunStatusPill({ run }: { run: Pick<RunSummary, 'status' | 'wait'
   const cls = user ? 'border-warn/50 bg-warn/10 text-warn' : base.cls
   return (
     <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-px text-[11px] ${cls}`}>
-      {run.status === 'running' && <span className="spin-star">✻</span>}
+      {run.status === 'running' && <span className="busy-dot" />}
       {text}
     </span>
   )

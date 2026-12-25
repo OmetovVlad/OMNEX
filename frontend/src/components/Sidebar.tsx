@@ -16,7 +16,7 @@ import { useElementSize } from '../lib/use-element-size'
 import { resizeEdge, useShellLayout } from '../lib/theme-layout'
 import { openWindow } from '../lib/windows'
 import { NAV_ITEMS, useAppearance, visibleItems } from '../lib/appearance'
-import { foldPath, plural, timeAgo, when } from '../lib/format'
+import { plural, timeAgo, when } from '../lib/format'
 import { inTelegram } from '../lib/telegram'
 import { availableReleases, isUpdating, openUpdate, useUpdate } from '../update'
 import { useAnyRunning, useWaitingCount } from '../scenarios/store'
@@ -28,12 +28,6 @@ const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-
 
 /** Время для узкой колонки в списке чатов: «сейчас», «5 мин», «3 ч», «2 д», «12.11». */
 const NAV = 'flex w-full items-center gap-2.5 rounded-md px-2 py-[6px] max-md:py-2 text-[13px] hover:bg-surface hover:text-fg'
-
-/** Папка чата для сравнения с основной папкой проекта (на Windows без учёта регистра). */
-const foldSession = (session: SessionInfo) => {
-  const folder = sessionFolder(session)
-  return folder ? foldPath(folder) : null
-}
 
 function shortAgo(ms: number | null | undefined) {
   if (!ms) return ''
@@ -403,7 +397,7 @@ function ChatBranch({ session, selected, children }: { session: SessionInfo; sel
           className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left max-md:py-2 ${active ? 'bg-surface2 text-fg' : 'text-muted hover:bg-surface hover:text-fg'}`}>
           <Bot size={13} className="shrink-0 text-faint" />
           <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
-          {isActive(node) && <span className="spin-star shrink-0 text-sm leading-none text-accent" title={STATUS_LABEL[node.status]}>✻</span>}
+          {isActive(node) && <span className="busy-dot shrink-0 text-sm leading-none" title={STATUS_LABEL[node.status]} />}
         </button>
         {byParent.has(node.id) && <div className="ml-3 border-l border-line pl-1">{renderAgents(node.id)}</div>}
       </div>
@@ -588,7 +582,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
     .filter((g) => !query || g.shown.length > 0 || g.project.name.toLowerCase().includes(query)
       || g.project.folders.some((folder) => folder.path.toLowerCase().includes(query)))
 
-  const renderChat = (s: SessionInfo, showFolder = false) => {
+  const renderChat = (s: SessionInfo) => {
     const provider = chatFilter === 'profile' && s.engines?.includes(engine) ? engine : s.engine || 'claude'
     const owner = (e: typeof provider) => accounts.find((a) => a.id === (s.accounts?.[e] ?? (e === 'claude' ? s.profile : null)))
     const agent = (s.engines || [provider]).map((e) => {
@@ -596,8 +590,6 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
       return account ? `${ENGINE_NAME[e]} · ${accountLabel(account)}` : ENGINE_NAME[e]
     }).join(' / ')
     const folder = sessionFolder(s)
-    // у чатов вне проекта и в проектах из нескольких папок подпись — папка, иначе аккаунт агента
-    const tag = showFolder && folder ? folderLabel(folder) : owner(provider)?.name || ENGINE_NAME[provider]
     const selected = current === s.id
     const selectedChat = selected && !(agentPanelOpen && focusedAgent)
     const isUnread = unread.has(s.id)
@@ -613,12 +605,11 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
           >
             {s.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
             <span className={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-semibold text-fg' : selected ? 'text-fg' : 'text-fg/75'}`}>{s.title}</span>
-            {tag && <span className="meta max-w-[38%] shrink-0 truncate text-[10.5px]">{tag}</span>}
             {wait && <Clock size={12} aria-label="Ждёт сброса лимита" className="shrink-0 text-warn" />}
             {awaiting.has(s.id) && <AwaitingBadge />}
             <span className="flex min-w-9 shrink-0 items-center justify-end whitespace-nowrap text-[11px] tabular-nums text-faint">
               {running.has(s.id)
-                ? <span className="spin-star text-sm leading-none text-accent" title="Работает">✻</span>
+                ? <span className="busy-dot text-sm leading-none" title="Работает" />
                 : isUnread ? <UnreadBadge /> : shortAgo(s.updated)}
             </span>
           </button>
@@ -687,7 +678,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                 <span className="ml-auto flex items-center gap-1.5">
                   {jobsUnread && !jobsBusy && <UnreadBadge label="Есть непрочитанные запуски заданий" />}
                   {jobsBusy
-                    ? <span className="spin-star text-accent" title="Задание выполняется">✻</span>
+                    ? <span className="busy-dot" title="Задание выполняется" />
                     : jobs.length > 0 && <span className="meta" title="Включено заданий">{jobs.filter((j) => j.enabled).length}</span>}
                 </span>
               </button>
@@ -696,7 +687,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
               <button key={id} onClick={() => openScenarios()} className={`${NAV} ${inScenarios ? 'bg-surface2 text-fg' : 'text-muted'}`}>
                 <Workflow size={16} /> Сценарии
                 <span className="ml-auto flex items-center gap-1.5">
-                  {scenariosBusy && <span className="spin-star text-accent" title="Сценарий выполняется">✻</span>}
+                  {scenariosBusy && <span className="busy-dot" title="Сценарий выполняется" />}
                   {scenariosWaiting > 0 && (
                     <span className="min-w-[18px] rounded-full bg-warn/20 px-1.5 text-center text-[11px] font-medium text-warn" title="Прогонов ждут вашего решения">{scenariosWaiting}</span>
                   )}
@@ -752,8 +743,6 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
             const hiddenCount = older.length - (selectedOlder ? 1 : 0)
             const hiddenUnread = !historyOpen && older.some((s) => s.id !== current && unread.has(s.id) && !running.has(s.id))
             const primary = primaryFolder(g.project)
-            const primaryKey = primary ? foldPath(primary) : null
-            const showFolder = g.project.folders.length > 1
             return (
               <div key={g.key} className="mb-1">
                 <div className="group flex items-center rounded-md hover:bg-surface">
@@ -762,7 +751,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                     <span className="truncate text-[13px] font-medium text-fg" title={g.project.folders.map((folder) => folder.path).join('\n')}>{g.project.name}</span>
                     <span className="meta shrink-0">{g.items.length}</span>
                     <ChevronRight size={13} className={`shrink-0 text-faint transition-transform ${isOpen ? 'rotate-90 md:opacity-0 md:group-hover:opacity-100' : ''}`} />
-                    {busy && <span className="spin-star shrink-0 text-sm leading-none" title="Есть работающие сессии">✻</span>}
+                    {busy && <span className="busy-dot shrink-0 text-sm leading-none" title="Есть работающие сессии" />}
                     {isAwaiting && <AwaitingBadge label="Есть чаты, которые ждут субагентов" />}
                     {hasUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
                   </button>
@@ -779,8 +768,8 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                 </div>
                 {isOpen && (
                   <div className="pl-[18px]">
-                    {recent.map((s) => renderChat(s, showFolder && foldSession(s) !== primaryKey))}
-                    {!historyOpen && selectedOlder && renderChat(selectedOlder, showFolder && foldSession(selectedOlder) !== primaryKey)}
+                    {recent.map((s) => renderChat(s))}
+                    {!historyOpen && selectedOlder && renderChat(selectedOlder)}
                     {hiddenCount > 0 && (
                       <button
                         type="button"
@@ -793,7 +782,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
                         {hiddenUnread && <UnreadBadge label="Есть непрочитанные ответы" />}
                       </button>
                     )}
-                    {historyOpen && older.map((s) => renderChat(s, showFolder && foldSession(s) !== primaryKey))}
+                    {historyOpen && older.map((s) => renderChat(s))}
                     {g.items.length === 0 && (
                       <div className="px-2 py-1 text-xs text-faint">Чатов пока нет</div>
                     )}
@@ -804,7 +793,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
           })}
           {standalone.length > 0 && <>
             <div className="caption pt-3 pb-1.5">Чаты</div>
-            {standalone.map((s) => renderChat(s, !!sessionFolder(s)))}
+            {standalone.map((s) => renderChat(s))}
           </>}
           {standalone.length === 0 && visible.length === 0 && (
             <div className="px-3 py-8 text-center text-sm text-faint">

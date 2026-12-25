@@ -171,7 +171,7 @@ export default function App() {
     document.title = running ? `✻ ${view?.engine === 'codex' ? 'Codex' : view?.engine === 'api' ? 'API' : 'Claude'} работает…` : 'OMNEX'
   }, [view?.state.running, view?.engine])
 
-  if (auth === 'unknown') return <div className="flex h-full items-center justify-center text-4xl text-accent"><span className="spin-star">✻</span></div>
+  if (auth === 'unknown') return <div className="flex h-full items-center justify-center text-4xl text-accent"><span className="busy-dot" /></div>
   if (auth === 'out') return <Login />
 
   return (

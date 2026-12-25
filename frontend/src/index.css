@@ -226,6 +226,8 @@ html[data-shadows='flat'] :is(.app-window, .workspace-tool-label, .explorer-nav-
   --color-on-accent: #0e0f11;
   /* Индикатор «агент работает» — единственное яркое пятно в монохроме. */
   --color-busy: #ff8a4c;
+  /* Розовый акцент из иконки OMNEX (кончик градиента логотипа): мигающая точка текущей работы. */
+  --color-pink: #e781ff;
   --color-ok: #4cc48c;
   --color-bad: #f26464;
   --color-warn: #f2a33c;
@@ -261,6 +263,7 @@ html[data-theme='light'] {
   --color-accent-hi: #3a3c42;
   --color-on-accent: #ffffff;
   --color-busy: #e8590c;
+  --color-pink: #b23bd6;
   --color-ok: #1a7f37;
   --color-bad: #c62a2a;
   --color-warn: #8f5d00;
@@ -391,9 +394,11 @@ body {
 @keyframes blink { 50% { opacity: 0.25; } }
 .blink { animation: blink 1.2s ease-in-out infinite; }
 
-@keyframes spin-star { to { transform: rotate(360deg); } }
-.spin-star { display: inline-block; color: var(--color-busy); animation: spin-star 3s linear infinite; }
-html[data-theme='dark'] .spin-star { text-shadow: 0 0 10px color-mix(in srgb, var(--color-busy) 60%, transparent); }
+@keyframes busy-blink { 0%, 100% { opacity: .22; } 50% { opacity: 1; } }
+/* Индикатор работы: мигающая розовая точка (размер — от font-size родителя). */
+.busy-dot { display: inline-block; flex: none; width: .55em; height: .55em; border-radius: 9999px; background: var(--color-pink); animation: busy-blink 1.2s ease-in-out infinite; }
+html[data-theme='dark'] .busy-dot { box-shadow: 0 0 9px color-mix(in srgb, var(--color-pink) 65%, transparent); }
+@media (prefers-reduced-motion: reduce) { .busy-dot { animation: none; } }
 
 @keyframes shimmer {
   0% { background-position: -200% 0; }

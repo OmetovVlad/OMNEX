@@ -233,7 +233,7 @@ function Changes({ run }: { run: Run }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- перезагрузка при смене прогона или его ветки
   useEffect(load, [run.id, run.branch])
   const files = useMemo(() => (diff ? splitPatch(diff.patch || '') : []), [diff])
-  if (loading && !diff) return <div className="py-8 text-center text-2xl text-accent"><span className="spin-star">✻</span></div>
+  if (loading && !diff) return <div className="py-8 text-center text-2xl text-accent"><span className="busy-dot" /></div>
   if (error) return <div className="rounded-lg border border-line px-3 py-6 text-center text-sm text-faint">{error}</div>
   if (!diff || !diff.files.length) return <div className="rounded-lg border border-dashed border-line px-3 py-6 text-center text-sm text-faint">Изменений пока нет</div>
   const added = diff.files.reduce((n, f) => n + f.added, 0)
@@ -302,7 +302,7 @@ export function RunView({ id }: { id: string }) {
         {!run ? (
           error
             ? <div className="mx-auto layout-content px-4 py-10 text-center text-sm text-muted">{error}</div>
-            : <div className="py-20 text-center text-3xl text-accent"><span className="spin-star">✻</span></div>
+            : <div className="py-20 text-center text-3xl text-accent"><span className="busy-dot" /></div>
         ) : (
           <div className="mx-auto layout-content space-y-4 px-4 py-5 max-md:pb-[calc(1.5rem+var(--sab))] md:px-6">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted">
