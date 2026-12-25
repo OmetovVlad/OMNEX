@@ -1816,6 +1816,18 @@ async def handle(conn: Conn, data: dict[str, Any]) -> None:
         await mgr.send(sid, text, data.get("cwd"), images, files, engine=engine, skill_mentions=skill_mentions)
     elif op == "stop":
         await mgr.stop(sid)
+    elif op == "queue_cancel":
+        item_id = data.get("id")
+        if not isinstance(item_id, str) or not item_id:
+            raise ValueError("Не указано сообщение")
+        if not mgr.cancel_queued(sid, item_id):
+            raise ValueError("Сообщение уже не в очереди")
+    elif op == "queue_send_now":
+        item_id = data.get("id")
+        if not isinstance(item_id, str) or not item_id:
+            raise ValueError("Не указано сообщение")
+        if not await mgr.send_queued_now(sid, item_id):
+            raise ValueError("Сообщение уже не в очереди")
     elif op == "permission":
         choice = data.get("choice")
         if choice not in ("allow", "always", "deny"):

@@ -897,6 +897,20 @@ export function sendMessage(sid: string, text: string, images: Attachment[] = []
 
 export const stop = (sid: string) => send({ op: 'stop', sid })
 
+/** Снять сообщение из очереди чата, пока агент ещё не начал его выполнять. */
+export function cancelQueued(sid: string, id: string): boolean {
+  if (send({ op: 'queue_cancel', sid, id })) return true
+  toast('Нет связи с ПК, сообщение не отменено')
+  return false
+}
+
+/** Прервать текущий ход и отправить это сообщение из очереди первым. */
+export function sendQueuedNow(sid: string, id: string): boolean {
+  if (send({ op: 'queue_send_now', sid, id })) return true
+  toast('Нет связи с ПК, сообщение не отправлено')
+  return false
+}
+
 export async function compactSession(sid: string): Promise<boolean> {
   const view = get().views[sid]
   if (view?.state.running || view?.state.compacting) {

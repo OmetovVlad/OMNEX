@@ -172,6 +172,8 @@ class Conversation:
         self.queue = asyncio.Queue()
         self.task = None
         self.waiting_for_cli = None
+        self.waiting_entry = None  # сообщение, ждущее окончания обновления CLI (уже не в queue)
+        self.abandoned: set[int] = set()  # индексы сообщений, снятых из ожидания обновления CLI
         self.busy = False
         self.active_sid = None
         self.turn_id = ""
@@ -187,14 +189,16 @@ class Conversation:
         # unsent — сервер остановили, пока сообщение ждало обновления CLI: агент его ещё не видел.
         unsent = data.pop("unsent", False)
         interrupted = data.pop("running", False) or unsent
+        changed = bool(interrupted)
         for item in self.items:
             if item.get("streaming"):
                 item.pop("streaming", None)
+            if item.pop("queued", False):
+                changed = True  # после перезапуска очередь строится заново
             if item["kind"] == "permission" and item.get("state") == "pending":
                 item["state"] = "denied"
         active = data.get("active") if isinstance(data.get("active"), dict) else None
         plan = self._resume_plan(active) if active else None
-        changed = bool(interrupted)
         if active and not (plan and plan["kind"] == "active"):
             data.pop("active", None)
             changed = True
@@ -338,6 +342,7 @@ class Conversation:
         self.busy = True
         self.stopped, self.failed = False, False
         self.pending.add(index)
+        self._set_queued(index, True)
         child, engine, text, *rest = self._queue_entry(index, item, child, engine)
         self.queue.put_nowait((child, engine, text + RESUME_WORK + work if work else text, *rest))
         self.save()
@@ -403,6 +408,7 @@ class Conversation:
             except ValueError:
                 continue
             self.pending.add(index)
+            self._set_queued(index, True)
             self.queue.put_nowait(self._queue_entry(index, item, child, item_engine))
 
     def _cancel_pending_after(self, user_id: str | None) -> None:
@@ -534,7 +540,8 @@ class Conversation:
     def state(self):
         worker = self.mgr.workers.get(self.ensure_agent(self.engine))
         state = worker.state() if worker else self.data["agents"][self.engine].get("state", {"context": None, "model": None})
-        return {**state, "running": self.busy, "queued": self.queue.qsize(), "started": self.started}
+        queued = self.queue.qsize() + (1 if self.waiting_entry is not None else 0)
+        return {**state, "running": self.busy, "queued": queued, "started": self.started}
 
     def snapshot(self):
         return {"type": "snapshot", "sid": self.sid, "cwd": self.data["cwd"],
@@ -608,8 +615,9 @@ class Conversation:
             text += ("\n\n" if text else "") + "📎 Вложения (файлы на ПК):\n" + "\n".join(
                 f"- {f['name']} — {f['path']} ({f['size']} Б)" for f in files)
         index = len(self.items)
+        queued = self.busy or not self.queue.empty() or self.waiting_entry is not None
         item = {"kind": "user", "id": f"u:{uuid.uuid4().hex}", "text": text,
-                "images": len(images), "media": media, "engine": engine}
+                "images": len(images), "media": media, "engine": engine, **({"queued": True} if queued else {})}
         if engine in ("codex", "api") and skill_mentions:
             item["skillMentions"] = skill_mentions
         self.add(item)
@@ -678,21 +686,29 @@ class Conversation:
     async def run(self):
         try:
             while not self.queue.empty():
-                child, engine, text, images, index, api_mentions = self.queue.get_nowait()
+                entry = self.queue.get_nowait()
+                child, engine, text, images, index, api_mentions = entry
                 self.stopped = False
                 if ready := self.mgr.cli_paused.get(engine):
                     # До окончания установки ход остаётся в очереди. «Стоп» отменяет только
                     # ожидание этого чата, не затрагивая саму установку и другие чаты.
+                    self._set_queued(index, True)
+                    self.waiting_entry = entry
                     self.waiting_for_cli = asyncio.create_task(ready.wait())
                     try:
                         await asyncio.wait([self.waiting_for_cli])
                     finally:
                         self.waiting_for_cli.cancel()
                         self.waiting_for_cli = None
-                    if self.stopped:
+                        self.waiting_entry = None
+                    if index in self.abandoned:
+                        self.abandoned.discard(index)
+                        continue
+                    if self.stopped or self.items[index].get("cancelled"):
                         self._cancel_message(index)
                         continue
                 self.pending.discard(index)
+                self._set_queued(index, False)
                 self.active_sid, self.started = child, time.time()
                 self.turn_id = uuid.uuid4().hex
                 self.failed = self.limited = False
@@ -701,9 +717,10 @@ class Conversation:
                 self.save()
                 agent = self.data["agents"][engine]
                 seen_users = set(agent.get("seen_users", []))
-                # Exclude queued user messages: each request is delivered exactly once, in order.
+                # Exclude queued user messages: each request is delivered exactly once, in order
+                # execution (сообщения из очереди могут поменять порядок кнопкой «Отправить сразу»).
                 history = [i for n, i in enumerate(self.items) if not i.get("cancelled") and (
-                    (i["kind"] == "user" and n < index and i["id"] not in seen_users)
+                    (i["kind"] == "user" and n < index and n not in self.pending and i["id"] not in seen_users)
                     or (i["kind"] != "user" and n >= agent["cursor"]))]
                 compact = text.strip() == "/compact" and not images
                 prompt = text if compact else handoff(history) + text
@@ -770,10 +787,75 @@ class Conversation:
             self.mgr._publish_all({"type": "status", "sid": self.sid, "running": False})
             self.mgr.publish_all({"type": "sessions_changed"})
 
+    def _set_queued(self, index, queued: bool) -> None:
+        if not 0 <= index < len(self.items):
+            return
+        item = self.items[index]
+        if item.get("kind") != "user" or bool(item.get("queued")) == queued:
+            return
+        item["queued"] = queued
+        self.emit({"op": "patch", "id": item["id"], "set": {"queued": queued}})
+
+    def _take_entries(self):
+        entries = []
+        if self.waiting_entry is not None:
+            entries.append(self.waiting_entry)
+        while not self.queue.empty():
+            entries.append(self.queue.get_nowait())
+        return entries
+
+    def _put_entries(self, entries) -> None:
+        if self.waiting_entry is not None:
+            self.abandoned.add(self.waiting_entry[4])
+            if self.waiting_for_cli is not None:
+                self.waiting_for_cli.cancel()
+            self.waiting_entry = None
+        for entry in entries:
+            self.queue.put_nowait(entry)
+
+    def _pending_index(self, item_id: str) -> int | None:
+        return next((n for n, item in enumerate(self.items)
+                     if item.get("id") == item_id and item.get("kind") == "user"
+                     and item.get("queued") and not item.get("cancelled") and n in self.pending), None)
+
+    def cancel_queued(self, item_id: str) -> bool:
+        index = self._pending_index(item_id)
+        if index is None:
+            return False
+        entries = self._take_entries()
+        target = next((e for e in entries if e[4] == index), None)
+        if target is None:
+            self._put_entries(entries)
+            return False
+        self._put_entries([e for e in entries if e[4] != index])
+        self._cancel_message(index)
+        self.save()
+        self.emit({"op": "state", **self.state()})
+        return True
+
+    async def send_queued_now(self, item_id: str) -> bool:
+        index = self._pending_index(item_id)
+        if index is None:
+            return False
+        entries = self._take_entries()
+        pos = next((i for i, e in enumerate(entries) if e[4] == index), None)
+        if pos is None:
+            self._put_entries(entries)
+            return False
+        selected = entries[pos]
+        rest = entries[:pos] + entries[pos + 1:]
+        rest.insert(0, selected)
+        self._put_entries(rest)
+        self.emit({"op": "state", **self.state()})
+        if self.active_sid:
+            await self.mgr.stop(self.active_sid, _native=True)
+        return True
+
     def _cancel_message(self, index):
         self.items[index]["cancelled"] = True
+        self.items[index]["queued"] = False
         self.pending.discard(index)
-        self.emit({"op": "patch", "id": self.items[index]["id"], "set": {"cancelled": True}})
+        self.emit({"op": "patch", "id": self.items[index]["id"], "set": {"cancelled": True, "queued": False}})
 
     async def stop(self):
         self.stopped = True
