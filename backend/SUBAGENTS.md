@@ -26,6 +26,8 @@ REST: `GET /api/sessions/{sid}/agents`, `GET …/agents/{id}/items`, `POST …/a
   (раньше они отбрасывались).
 * `TaskStarted/Progress/Updated/Notification` → `task_id` (для `client.stop_task`), токены,
   последний инструмент, итог. Фоновые Bash — узлы `shell`.
+* Продолжение субагента через `SendMessage` (после итога или перезапуска сервера) — повторный
+  `TaskStarted` с тем же `task_id`: узел снова становится `running` и считается фоновым.
 * `tool_use_result` вызова Agent → `agentId`, итоговые токены и время; итог очищается от
   служебной обёртки CLI (`clean_report`).
 * `ScheduleWakeup`/`CronCreate` → узлы `cron` (запланировано).
