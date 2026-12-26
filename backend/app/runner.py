@@ -30,6 +30,7 @@ from .conversations import Conversations
 from .projects import Projects, extra_folders
 from .activity import Activity
 from .agents import TERMINAL, Registry
+from .agent_processes import AgentProcesses
 from .claude_agents import LIVE, ClaudeAgents, Loader as ClaudeAgentsLoader
 from .codex_agents import Loader as CodexAgentsLoader
 from . import providers
@@ -280,6 +281,7 @@ class Worker:
         self.stops = 0  # счётчик нажатий «Стоп»
         self.closing = False
         self.client: sdk.ClaudeSDKClient | None = None
+        self.cli_pid: int | None = None  # процесс CLI, записанный в журнал (agent_processes)
         self.perms: dict[str, Perm] = {}
         self.model: str | None = None
         self.context: int | None = None  # сколько токенов контекста читает каждый шаг
@@ -342,7 +344,11 @@ class Worker:
         try:
             while True:
                 try:
-                    if await self._connection():
+                    try:
+                        again = await self._connection()
+                    finally:
+                        self._track_cli(None)
+                    if again:
                         continue
                     error = None
                 except Exception as e:
@@ -364,6 +370,18 @@ class Worker:
             if self.busy:
                 self._set_busy(False)
             self.mgr.worker_done(self)
+
+    def _track_cli(self, client: Any) -> None:
+        """Процесс CLI — в журнал, чтобы следующий сервер завершил его, если этот не успеет; None — CLI закрыт."""
+        processes = getattr(self.mgr, "processes", None)
+        if processes is None:
+            return
+        if client is None:
+            processes.release(self.cli_pid)
+            self.cli_pid = None
+        else:
+            self.cli_pid = getattr(getattr(getattr(client, "_transport", None), "_process", None), "pid", None)
+            processes.add(self.cli_pid, self.sid)
 
     def _recover(self, error: Exception | None) -> bool:
         """CLI завершился сам. Если вместе с ним оборвалась работа — ход или фоновые субагенты, —
@@ -446,6 +464,7 @@ class Worker:
         )
         async with sdk.ClaudeSDKClient(options=options) as client:
             self.client = client
+            self._track_cli(client)
             # Поток CLI читается всё время жизни процесса, а не только от query() до result.
             # CLI сам начинает ход, когда завершается фоновая задача (Bash run_in_background,
             # фоновый агент). Если этот вывод не читать, буфер SDK (100 сообщений) заполняется,
@@ -855,6 +874,7 @@ class Manager:
         self.conversations = Conversations(self)
         self.activity = Activity(self)
         self.agents = Registry(self, cfg.data_dir / "agents")
+        self.processes = AgentProcesses(cfg.data_dir / "agent-processes.json")
         self.agents.loaders = {"claude": ClaudeAgentsLoader(), "codex": CodexAgentsLoader(self.codex)}
         self.delegation = Delegation(self)
         self.chat_files = ChatFiles(cfg)

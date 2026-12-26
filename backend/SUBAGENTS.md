@@ -34,6 +34,15 @@ REST: `GET /api/sessions/{sid}/agents`, `GET …/agents/{id}/items`, `POST …/a
 * История: `<projects>/<проект>/<sid>/subagents/agent-*.meta.json` + `get_subagent_messages`.
 * Запрос разрешения от субагента несёт `agent_id` — карточка показывает, кто просит.
 
+## Процессы агентов — `app/agent_processes.py`
+
+Процессы Claude Code и Codex чатов записаны в `data/agent-processes.json` (номер, время старта, сессия,
+сервер). Агент с фоновой работой переживает падение сервера, его принудительное завершение и обновление из
+интерфейса, поэтому новый сервер в `lifespan` первым делом (`reap()`) завершает агентов прошлого вместе с их
+командами, а уже потом возобновляет чаты. Процессы другого работающего сервера и программы, запущенные
+агентом отдельно от себя, не трогаются. Вложенные команды Git Bash Windows теряет из дерева процессов, их
+находит `ps` из папки Git.
+
 ## Codex — `app/codex_agents.py`
 
 `codex exec --json` не сообщает о `spawn_agent` (мультиагентность v2), поэтому дерево
@@ -85,6 +94,7 @@ REST: `GET /api/sessions/{sid}/agents`, `GET …/agents/{id}/items`, `POST …/a
 ## Проверки
 
 * `scripts/test_agents.py` — реестр, разбор событий Claude, разбор rollout Codex.
+* `scripts/test_agent_processes.py` — агенты, пережившие прошлый сервер.
 * `scripts/test_delegation.py` — маршрутизация по проекту и аккаунту, остановка, повтор
   вызова и Git-патч поверх снимка с локальными изменениями.
 * `scripts/agents_smoke_server.py` + `scripts/agents_smoke_drive.py claude|codex` — живой

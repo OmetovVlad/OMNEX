@@ -623,19 +623,24 @@ class CodexWorker:
         env = {**self.account.process_env(), **addons.codex_mcp()[1]}
         loop = asyncio.get_running_loop()
         lines: asyncio.Queue = asyncio.Queue()
+        processes = getattr(self.mgr, "processes", None)
 
         def run() -> int | None:
-            code, stderr = None, ""
+            code, stderr, proc = None, "", None
             try:
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 self.proc = proc = subprocess.Popen(args, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                     stderr=subprocess.PIPE, env=env, creationflags=flags)
+                if processes:
+                    processes.add(proc.pid, self.sid)
                 assert proc.stdin and proc.stdout and proc.stderr
                 proc.stdin.write(text.encode("utf-8"))
                 proc.stdin.close()
                 code, stderr = _pump(proc, lambda raw: loop.call_soon_threadsafe(lines.put_nowait, raw))
                 return code
             finally:
+                if processes and proc:
+                    processes.release(proc.pid)
                 # Даже если запуск упал: без __end__ цикл ниже ждал бы вечно.
                 loop.call_soon_threadsafe(lines.put_nowait, ("__end__", code, stderr))
 
