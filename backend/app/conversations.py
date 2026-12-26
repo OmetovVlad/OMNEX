@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 
+from . import chat_titles
 from .skills import API_MENTION
 
 log = logging.getLogger(__name__)
@@ -91,7 +92,9 @@ class Conversations:
             accounts[engine] = self.mgr.accounts.normalize(engine, account)
         chat = Conversation(self, {"id": sid, "cwd": cwd, "folder": folder, "projectId": project_id or None,
             "engine": engine,
-            "created": now, "updated": now, "title": "Новый чат", "accounts": accounts,
+            "created": now, "updated": now, "title": chat_titles.DEFAULT_TITLE,
+            "titleAuto": not items,  # имя чата придумает модель по первому сообщению
+            "accounts": accounts,
             "profile": accounts["claude"],
             "items": copy.deepcopy(items or []), "agents": {}})
         self.chats[sid] = chat
@@ -140,6 +143,7 @@ class Conversations:
         chat = self.create(sid, cwd, engine, items, sid, project_id=self.project_id_for(cwd))
         if title:
             chat.data["title"] = title
+            chat.data["titleAuto"] = False  # название уже есть в нативной сессии
             chat.save()
         return chat
 
@@ -171,6 +175,7 @@ class Conversation:
         self.seq = 0
         self.queue = asyncio.Queue()
         self.task = None
+        self.title_task = None
         self.waiting_for_cli = None
         self.waiting_entry = None  # сообщение, ждущее окончания обновления CLI (уже не в queue)
         self.abandoned: set[int] = set()  # индексы сообщений, снятых из ожидания обновления CLI
@@ -189,7 +194,11 @@ class Conversation:
         # unsent — сервер остановили, пока сообщение ждало обновления CLI: агент его ещё не видел.
         unsent = data.pop("unsent", False)
         interrupted = data.pop("running", False) or unsent
-        changed = bool(interrupted)
+        # Старые чаты без флага: автоназвание доступно, только пока стоит название по умолчанию.
+        title_auto = "titleAuto" not in data
+        if title_auto:
+            data["titleAuto"] = data.get("title") == chat_titles.DEFAULT_TITLE
+        changed = bool(interrupted) or title_auto
         for item in self.items:
             if item.get("streaming"):
                 item.pop("streaming", None)
@@ -609,6 +618,7 @@ class Conversation:
 
     def send(self, text, images, files, engine, *, skill_mentions=None):
         child = self.ensure_agent(engine)
+        original = text  # до приписки о файлах: из него делается название чата
         api_mentions = list(dict.fromkeys(API_MENTION.findall(text))) if engine == "api" else []
         media = [f"data:{i['media_type']};base64,{i['data']}" for i in images]
         if files:
@@ -621,13 +631,38 @@ class Conversation:
         if engine in ("codex", "api") and skill_mentions:
             item["skillMentions"] = skill_mentions
         self.add(item)
-        if self.data["title"] == "Новый чат":
-            self.data["title"] = text[:100] or "Вложения"
+        fallback = None
+        if self.data.get("titleAuto") and not original.lstrip().startswith("/"):
+            # Название из текста ставится сразу, модель в фоне предложит более короткое.
+            fallback = chat_titles.fallback_title(original, bool(images or files))
+            self.data["title"] = fallback
+            self.data["titleAuto"] = False
         self.data["updated"] = int(time.time() * 1000)
         self._enqueue(child, engine, text, images, index, api_mentions)
+        if fallback is not None:
+            self._start_title(original, bool(images or files), engine, fallback)
         if index == 0:
             # Чат уже доступен в списке, даже если агент ещё не запустился.
             self.mgr.publish_all({"type": "sessions_changed"})
+
+    def _start_title(self, text, attachments, engine, fallback):
+        """Фоновое название по первому сообщению: не задерживает ход и не трогает ручное имя."""
+        async def run():
+            try:
+                title = await chat_titles.suggest(self.mgr, self.sid, engine, text,
+                                                  folder=self.data.get("folder"), attachments=attachments)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Не удалось сгенерировать название чата %s", self.sid)
+                return
+            if not title or self.data.get("deleted") or self.data.get("title") != fallback:
+                return
+            self.data["title"] = title
+            self.save()
+            self.mgr.publish_all({"type": "sessions_changed"})
+
+        self.title_task = asyncio.create_task(run(), name=f"conversation-title:{self.sid}")
 
     def resume(self, engine, prompt, note):
         """Продолжить прерванную работу без сообщения пользователя: в ленте остаётся только заметка."""
