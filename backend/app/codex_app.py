@@ -79,7 +79,7 @@ class AppServer:
     """
 
     def __init__(self, args: list[str], cwd: str, env: dict[str, str], loop: asyncio.AbstractEventLoop,
-                 on_message, on_exit):
+                 on_message, on_exit, *, processes=None, sid: str = ""):
         self.loop = loop
         self.on_message, self.on_exit = on_message, on_exit
         self.futures: dict[int, asyncio.Future] = {}
@@ -88,8 +88,11 @@ class AppServer:
         self._finished = False
         self.stderr: deque[str] = deque(maxlen=40)
         self._out: queue.Queue = queue.Queue()
+        self.processes = processes  # журнал процессов агентов
         self.proc = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=env, creationflags=NO_WINDOW)
+        if processes:
+            processes.add(self.proc.pid, sid)
         for target in (self._read, self._read_err, self._write, self._wait):
             threading.Thread(target=target, daemon=True, name=f"codex-app-{target.__name__}:{self.proc.pid}").start()
 
@@ -135,6 +138,8 @@ class AppServer:
     def _wait(self) -> None:
         # Конец — по выходу процесса: фоновые процессы Codex могут унаследовать stdout и не дать EOF.
         self.proc.wait()
+        if self.processes:
+            self.processes.release(self.proc.pid)
         time.sleep(0.5)  # дать читателю дочитать уже записанное
         self._post_closed()
 
@@ -415,7 +420,7 @@ class CodexAppWorker(CodexWorker):
         args = _codex_cmd(self.account) + self._config_args() + ["app-server"]
         try:
             server = AppServer(args, self.cwd, {**self.account.process_env(), **addons.codex_mcp()[1]}, asyncio.get_running_loop(),
-                               self._on_message, self._on_exit)
+                               self._on_message, self._on_exit, processes=getattr(self.mgr, "processes", None), sid=self.sid)
         except OSError as e:
             raise RuntimeError(f"Не удалось запустить Codex app-server: {e}") from e
         try:

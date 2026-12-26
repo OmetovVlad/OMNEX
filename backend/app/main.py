@@ -143,6 +143,8 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Агенты, пережившие прошлый сервер, — до возобновления чатов: иначе у сессии будет два процесса.
+    await asyncio.to_thread(mgr.processes.reap)
     await mgr.start_accounts()
     # ходы чатов и фоновые субагенты, оборванные перезапуском сервера, продолжают работу
     asyncio.create_task(mgr.resume_interrupted())
