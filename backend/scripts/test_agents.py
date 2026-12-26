@@ -85,6 +85,47 @@ class RegistryTest(unittest.TestCase):
         self.subs.task(note)
         self.assertEqual((self.nodes()["tu2"]["status"], self.nodes()["tu2"]["summary"]), ("completed", "Готово"))
 
+    def resume_and_finish(self, node_id, task_id):
+        """SendMessage: CLI снова присылает task_started с тем же task_id, но с id вызова SendMessage."""
+        self.subs.task(task_started(task_id, "send1"))
+        node = self.nodes()[node_id]
+        self.assertEqual((node["status"], node["background"], node["ended"], node["summary"], node["can_stop"]),
+                         ("running", True, None, None, True))
+        self.assertNotIn("send1", self.nodes())
+        self.subs.sub_assistant(sdk.AssistantMessage(content=[sdk.ToolUseBlock("b9", "Bash", {"command": "npm test"})],
+                                                     model="m", parent_tool_use_id=node_id))
+        self.assertEqual(self.nodes()[node_id]["zone"], "terminal")
+        self.subs.end_turn(interrupted=False)
+        self.assertEqual(self.nodes()[node_id]["status"], "running")
+        self.assertEqual([n["id"] for n in self.subs.pending()], [node_id])  # CLI нельзя закрывать по простою
+        self.subs.task(sdk.TaskNotificationMessage(
+            subtype="task_notification", data={}, task_id=task_id, status="completed", output_file="",
+            summary="Доделал", uuid="u", session_id="s", tool_use_id="send1"))
+        node = self.nodes()[node_id]
+        self.assertEqual((node["status"], node["summary"], node["action"]), ("completed", "Доделал", "Закончил"))
+        self.assertGreaterEqual(node["ended"], node["started"])
+
+    def test_finished_sync_agent_resumed_by_message(self):
+        self.subs.tool_use(sdk.ToolUseBlock(id="tu5", name="Agent", input={"description": "Проверка"}))
+        self.subs.task(task_started("c1", "tu5"))
+        self.subs.tool_result("tu5", "Первый итог", False, {"status": "completed", "agentId": "c1"})
+        self.assertEqual(self.nodes()["tu5"]["status"], "completed")
+        self.resume_and_finish("tu5", "c1")
+
+    def test_agent_resumed_after_server_restart(self):
+        self.subs.tool_use(sdk.ToolUseBlock(id="tu6", name="Agent", input={"description": "Долгий", "run_in_background": True}))
+        self.subs.task(task_started("d1", "tu6"))
+        self.reg.flush()
+        self.mgr.agents = self.reg = Registry(self.mgr, self.root)
+        self.assertEqual((self.nodes()["tu6"]["status"], self.nodes()["tu6"]["action"]), ("stopped", "Прерван перезапуском"))
+        self.resume_and_finish("tu6", "d1")
+
+    def test_late_start_does_not_revive_finished_shell(self):
+        self.subs.task(task_started("bash2", "tb2", task_type="local_bash", description="ls"))
+        self.subs.task(sdk.TaskUpdatedMessage(subtype="task_updated", data={}, task_id="bash2", patch={"status": "completed"}))
+        self.subs.task(task_started("bash2", "tb2", task_type="local_bash", description="ls"))
+        self.assertEqual(self.nodes()["tb2"]["status"], "completed")
+
     def test_interrupted_turn_stops_sync_agents(self):
         self.subs.tool_use(sdk.ToolUseBlock(id="tu3", name="Task", input={"description": "x"}))
         self.subs.end_turn(interrupted=True)

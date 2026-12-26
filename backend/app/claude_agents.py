@@ -24,7 +24,7 @@ from typing import Any
 import claude_agent_sdk as sdk
 
 from .activity import detail_of, zone_of
-from .agents import clip
+from .agents import TERMINAL, clip
 from .history import convert, result_text
 
 log = logging.getLogger(__name__)
@@ -223,15 +223,21 @@ class ClaudeAgents:
                                   description=msg.description or "", background=kind == "shell",
                                   zone="terminal" if kind == "shell" else "desk",
                                   action="Выполняет команду" if kind == "shell" else "Работает")
+            fields: dict[str, Any] = {}
+            if node.get("kind") == "agent" and node.get("status") in TERMINAL:
+                # Законченного или прерванного субагента продолжили (SendMessage): он снова работает,
+                # теперь в фоне, — иначе конец хода сразу пометил бы его завершённым.
+                fields = {"status": "running", "background": True, "started": time.time(), "ended": None,
+                          "summary": None, "zone": "desk", "action": "Продолжает работу", "detail": ""}
             reg.upsert(self.sid, node["id"], task_id=msg.task_id, can_stop=True,
-                       description=node.get("description") or msg.description or "")
+                       description=node.get("description") or msg.description or "", **fields)
             return
         if node is None and getattr(msg, "tool_use_id", None):
             node = reg.get(self.sid, msg.tool_use_id)
         if node is None:
             return
         if isinstance(msg, sdk.TaskProgressMessage):
-            fields: dict[str, Any] = {"usage": dict(msg.usage) if msg.usage else node.get("usage")}
+            fields = {"usage": dict(msg.usage) if msg.usage else node.get("usage")}
             if msg.last_tool_name and node.get("kind") == "agent":
                 zone, action = zone_of(msg.last_tool_name)
                 fields.update(zone=zone, action=action)
