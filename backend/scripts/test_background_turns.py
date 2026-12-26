@@ -16,7 +16,7 @@ import unittest
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import claude_agent_sdk as sdk
@@ -124,6 +124,7 @@ class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch("app.runner.cli_binary", return_value="claude"),
                         patch("app.runner.sessinfo.get_session_info", return_value=None),
+                        patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
                         patch.object(sdk, "ClaudeSDKClient", FakeCLI)]
         for p in self.patches:
             p.start()

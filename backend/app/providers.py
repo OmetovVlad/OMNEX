@@ -224,8 +224,8 @@ def _trim(messages: list[dict]) -> list[dict]:
 
 # --- потоковые запросы (выполняются в отдельном потоке) ---
 class _Call:
-    def __init__(self, url: str, token: str, payload: dict, cancel: threading.Event):
-        self.url, self.token, self.payload, self.cancel = url, token, payload, cancel
+    def __init__(self, url: str, token: str, payload: dict, cancel: threading.Event, timeout: float = 600):
+        self.url, self.token, self.payload, self.cancel, self.timeout = url, token, payload, cancel, timeout
         self.response = None
 
     def lines(self):
@@ -233,7 +233,7 @@ class _Call:
                                      method="POST", headers={**_headers(self.token), "Content-Type": "application/json",
                                                              "Accept": "text/event-stream"})
         try:
-            self.response = urllib.request.urlopen(req, timeout=600)
+            self.response = urllib.request.urlopen(req, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             raise ApiError(exc.code, exc.read(8000).decode("utf-8", "replace")) from None
         with self.response as response:
@@ -336,7 +336,8 @@ def anthropic_messages(messages: list[dict], images: list[dict], turn_start: int
 
 def stream_step(protocol: str, base_url: str, token: str, model: str, system: str, messages: list[dict],
                 images: list[dict], turn_start: int, tools: list[dict] | None, cancel: threading.Event,
-                emit: Callable[[str, Any], None], calls: list, max_tokens: int | None = MAX_OUTPUT) -> dict:
+                emit: Callable[[str, Any], None], calls: list, max_tokens: int | None = MAX_OUTPUT,
+                timeout: float = 600) -> dict:
     """Один запрос к модели. emit("text"|"thinking", дельта).
     Возвращает {"text", "reasoning", "tool_calls", "usage", "truncated"};
     truncated — ответ оборван лимитом длины вывода (finish_reason=length / stop_reason=max_tokens)."""
@@ -352,11 +353,11 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
             emit(kind, delta)
 
     if protocol == "anthropic":
-        payload = {"model": model, "max_tokens": MAX_OUTPUT, "stream": True, "system": system,
+        payload = {"model": model, "max_tokens": max_tokens or MAX_OUTPUT, "stream": True, "system": system,
                    "messages": anthropic_messages(messages, images, turn_start)}
         if tools:
             payload["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in tools]
-        call = _Call(root + "/messages", token, payload, cancel)
+        call = _Call(root + "/messages", token, payload, cancel, timeout)
         calls.append(call)
         for event, data in call.lines():
             if event == "json":
@@ -400,7 +401,7 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
             payload["max_tokens"] = max_tokens
         if tools:
             payload["tools"] = [{"type": "function", "function": t} for t in tools]
-        call = _Call(root + "/chat/completions", token, payload, cancel)
+        call = _Call(root + "/chat/completions", token, payload, cancel, timeout)
         calls.append(call)
         for event, data in call.lines():
             if event == "json":
@@ -451,6 +452,25 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
                           "input": c["input"] if "input" in c else _parse_args(c.get("raw", ""))})
     return {"text": "".join(text), "reasoning": "".join(reasoning), "tool_calls": calls_out, "usage": usage,
             "truncated": finish[0] in ("length", "max_tokens")}
+
+
+def complete_text(protocol: str, base_url: str, token: str, model: str, system: str, prompt: str,
+                  *, max_tokens: int = 128, timeout: float = 20) -> str:
+    """Короткий одноразовый ответ модели без инструментов (например, название чата).
+    Если провайдер не принимает выбранный протокол, запрос повторяется через другой."""
+    protocols = [protocol, "openai" if protocol == "anthropic" else "anthropic"]
+    error: ApiError | None = None
+    for proto in protocols:
+        try:
+            result = stream_step(proto, base_url, token, model, system,
+                                 [{"role": "user", "content": prompt}], [], 0, None,
+                                 threading.Event(), lambda *_: None, [], max_tokens=max_tokens, timeout=timeout)
+            return result["text"]
+        except ApiError as exc:
+            error = exc
+            if not exc.wrong_endpoint:
+                raise
+    raise error or ApiError(500, "Провайдер не ответил")
 
 
 def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider: str = "",

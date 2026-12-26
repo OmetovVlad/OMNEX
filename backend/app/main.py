@@ -900,6 +900,7 @@ async def rename(sid: str, body: Rename) -> dict:
         if not cfg.path_allowed(chat.data["cwd"]):
             raise HTTPException(404, "Чат не найден")
         chat.data["title"] = body.title.strip()[:200]
+        chat.data["titleAuto"] = False  # ручное имя не перезаписывается автоназванием
         chat.save()
         mgr.publish_all({"type": "sessions_changed"})
         return {"ok": True}
