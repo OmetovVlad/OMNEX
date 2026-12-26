@@ -960,22 +960,36 @@ class Manager:
             chat.normalize_accounts()
         self.accounts_changed()
 
-    def resume_turns(self, lost: dict[str, list[dict]] | None = None) -> list[str]:
+    def resume_turns(self, lost: dict[str, list[dict]] | None = None, *, retries: dict[str, int] | None = None) -> list[str]:
         """Продолжить чаты, ход в которых прервался остановкой или падением сервера.
         lost — оборванная фоновая работа по сессиям агентов: уходит в то же поручение и из lost убирается."""
         lost = {} if lost is None else lost
         started = []
         for chat in list(self.conversations.chats.values()):
-            if chat.data.get("deleted") or not chat.resume_pending:
+            plan = chat.resume_pending
+            if not plan:
+                continue
+            child = plan.get("sid") or chat.data["agents"][plan["engine"]]["sid"]
+            if chat.data.get("deleted") or chat.sid in self.limit_waits.items:
+                lost.pop(child, None)
+                continue
+            if chat.busy or (chat.task and not chat.task.done()):
                 continue
             try:
-                plan = chat.resume_pending
-                child = plan.get("sid") or chat.data["agents"][plan["engine"]]["sid"]
-                if chat.start_resume(interrupted_work(lost.get(child) or [])):
+                if self.cfg.path_allowed(chat.data["cwd"]) and chat.start_resume(interrupted_work(lost.get(child) or [])):
                     lost.pop(child, None)
                     started.append(chat.sid)
+                else:
+                    lost.pop(child, None)
+                    chat.discard_recovery()
+                    log.warning("Невозможно продолжить чат %s: проверьте папку и сессию", chat.sid)
             except Exception:
                 log.exception("Не удалось возобновить чат %s", chat.sid)
+                if retries is not None:
+                    retries[chat.sid] = retries.get(chat.sid, 0) + 1
+                    if retries[chat.sid] >= 3:
+                        chat.discard_recovery()
+                        log.error("Попытки возобновления чата %s исчерпаны", chat.sid)
         if started:
             log.info("Возобновляю прерванные чаты после перезапуска: %s", ", ".join(started))
         return started
@@ -1220,6 +1234,9 @@ class Manager:
             lines = nl.join(f"- {f['name']} — {f['path']} ({_size(f['size'])})" for f in files)
             text = (text + nl + nl if text else "") + "📎 Вложения (файлы на ПК):" + nl + lines
         worker = await self._worker(sid, cwd)
+        owner = self.conversations.owners.get(sid) if _native else None
+        if owner and owner.active_sid == sid and owner.stopped:
+            return
         if not _native:
             self._continued(sid, text)
         if skill_mentions and isinstance(worker, (CodexWorker, ApiWorker)):
@@ -1314,6 +1331,9 @@ class Manager:
                     found[path.stem] = nodes
             return found
 
+        # Reserve children before the scan yields: a manual send/stop may consume their plan.
+        reserved = {chat.data["agents"][plan["engine"]]["sid"]
+                    for chat in self.conversations.chats.values() if (plan := chat.resume_pending)}
         lost = {}
         for sid, nodes in (await asyncio.to_thread(scan)).items():
             try:
@@ -1326,8 +1346,12 @@ class Manager:
                 lost[sid] = nodes
             except Exception:
                 log.exception("Сессия %s: не удалось прочитать прерванную работу", sid)
-        resumed = self.resume_turns(lost)
+        retries = {}
+        resumed = self.resume_turns(lost, retries=retries)
         for sid, nodes in lost.items():
+            owner = self.conversations.owners.get(sid)
+            if sid in reserved or (owner and (owner.data.get("deleted") or owner.sid in self.limit_waits.items)):
+                continue
             try:
                 worker = await self._claude_worker(sid, None)
                 worker.resume(RECOVER_PROMPT.format(reason=SERVER_RESTARTED, work=interrupted_work(nodes)),
@@ -1336,6 +1360,16 @@ class Manager:
                 log.info("Сессия %s: после перезапуска сервера продолжаю прерванную работу (%d)", sid, len(nodes))
             except Exception:
                 log.exception("Сессия %s: не удалось продолжить прерванную работу", sid)
+        # Busy chats cost no attempt. Retry setup failures with bounded backoff.
+        delay = 1
+        while not self.shutting_down:
+            waiting = [chat for chat in self.conversations.chats.values() if chat.resume_pending
+                       and not chat.data.get("deleted") and chat.sid not in self.limit_waits.items]
+            if not waiting:
+                break
+            await asyncio.sleep(delay)
+            resumed.extend(self.resume_turns(lost, retries=retries))
+            delay = min(delay * 2, 10)
         return resumed
 
     async def close_worker(self, sid: str) -> None:

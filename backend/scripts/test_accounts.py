@@ -361,6 +361,42 @@ class ChatAccountTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.mgr.set_session_account("chat-a", "codex", second.id)
 
+
+    async def test_recovery_uses_selected_account_and_original_child(self):
+        chat = self.mgr.conversations.create("shared", str(self.root), "claude")
+        child = chat.ensure_agent("claude")
+        second = self.mgr.accounts.create("claude", "Второй")
+        self.mgr.accounts.record_status(second, "ok", None)
+        chat.send("saved", [], [], "claude")
+        chat.task.cancel()
+        await asyncio.gather(chat.task, return_exceptions=True)
+        self.mgr.conversations = type(self.mgr.conversations)(self.mgr)
+        chat = self.mgr.conversations.get("shared")
+        self.mgr.set_session_account("shared", "claude", second.id)
+        chat.select("codex")
+        self.assertEqual(self.mgr.resume_turns(), ["shared"])
+        await asyncio.wait_for(chat.task, 2)
+        options = FakeClient.connections[-1]
+        self.assertEqual(options.env["CLAUDE_CONFIG_DIR"], str(second.home))
+        self.assertEqual(options.session_id or options.resume, child)
+
+    async def test_deleted_account_before_recovery_falls_back_to_default(self):
+        chat = self.mgr.conversations.create("shared", str(self.root), "claude")
+        child = chat.ensure_agent("claude")
+        second = self.mgr.accounts.create("claude", "Удаляемый")
+        self.mgr.accounts.record_status(second, "ok", None)
+        self.mgr.set_session_account("shared", "claude", second.id)
+        chat.send("saved", [], [], "claude")
+        chat.task.cancel()
+        await asyncio.gather(chat.task, return_exceptions=True)
+        self.mgr.conversations = type(self.mgr.conversations)(self.mgr)
+        chat = self.mgr.conversations.get("shared")
+        with patch("app.runner.cli_run", return_value=SimpleNamespace(returncode=0)):
+            await self.mgr.delete_account(second.id)
+        self.assertEqual(self.mgr.resume_turns(), ["shared"])
+        await asyncio.wait_for(chat.task, 2)
+        self.assertEqual(self.mgr.workers[child].account.id, "c_system")
+
     async def test_account_in_use_cannot_be_deleted(self):
         second = self.mgr.accounts.create("claude", "Второй")
         self.mgr.accounts.record_status(second, "ok", None)

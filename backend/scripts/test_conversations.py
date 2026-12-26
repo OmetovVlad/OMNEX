@@ -353,6 +353,129 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(m.get("unified") for m in messages if m["type"] == "snapshot"))
         self.assertIn({"type": "status", "sid": "shared", "running": False}, messages)
 
+
+    async def restart_before_dispatch(self, *messages):
+        for text in messages:
+            self.chat.send(text, [], [], "claude")
+        self.chat.task.cancel()
+        await asyncio.gather(self.chat.task, return_exceptions=True)
+        self.mgr.conversations = Conversations(self.mgr)
+        self.chat = self.mgr.conversations.get("shared")
+
+    async def test_two_restarts_preserve_each_queued_turn_and_priority(self):
+        for text in ["A", "B", "C", "removed"]:
+            self.chat.send(text, [], [], "claude")
+        self.assertTrue(await self.chat.send_queued_now(self.chat.items[2]["id"]))
+        self.assertTrue(self.chat.cancel_queued(self.chat.items[3]["id"]))
+        self.chat.task.cancel()
+        await asyncio.gather(self.chat.task, return_exceptions=True)
+        for _ in range(2):
+            self.mgr.conversations = Conversations(self.mgr)
+        self.chat = self.mgr.conversations.get("shared")
+        self.assertEqual(self.mgr.resume_turns(), ["shared"])
+        await self.finish()
+        self.assertEqual([text for _, text, _ in FakeWorker.calls], ["C", "A", "B"])
+        self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+
+
+    async def test_queue_controls_during_recovery_survive_another_restart(self):
+        await self.restart_before_dispatch("first", "second", "third")
+        self.assertTrue(self.chat.cancel_queued(self.chat.items[1]["id"]))
+        self.assertTrue(await self.chat.send_queued_now(self.chat.items[2]["id"]))
+        self.mgr.conversations = Conversations(self.mgr)
+        self.chat = self.mgr.conversations.get("shared")
+        self.assertEqual(self.mgr.resume_turns(), ["shared"])
+        await self.finish()
+        self.assertEqual([text for _, text, _ in FakeWorker.calls], ["third", "first"])
+
+
+    async def test_transient_save_failure_retries_without_duplicate_dispatch(self):
+        await self.restart_before_dispatch("first", "second")
+        with patch.object(self.chat, "save", side_effect=OSError("disk busy")):
+            with self.assertLogs("app.runner", level="ERROR"):
+                self.assertEqual(self.mgr.resume_turns(), [])
+        self.assertFalse(self.chat.busy)
+        self.assertTrue(self.chat.resume_pending)
+        self.assertEqual(self.mgr.resume_turns(), ["shared"])
+        await self.finish()
+        self.assertEqual([text for _, text, _ in FakeWorker.calls], ["first", "second"])
+
+    async def test_busy_recovery_keeps_background_work_for_the_same_request(self):
+        await self.restart_before_dispatch("first")
+        child = self.chat.ensure_agent("claude")
+        self.lost_agent(child)
+        self.chat.busy = True
+        asyncio.get_running_loop().call_later(.1, setattr, self.chat, "busy", False)
+        self.assertEqual(await asyncio.wait_for(self.mgr.resume_interrupted(), 3), ["shared"])
+        await self.finish()
+        self.assertEqual(len(FakeWorker.calls), 1)
+        self.assertIn("ada556", FakeWorker.calls[0][1])
+
+    async def test_stop_before_recovery_prevents_another_restart(self):
+        await self.restart_before_dispatch("first", "second")
+        await self.chat.stop()
+        self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+
+    async def test_move_before_recovery_clears_old_child(self):
+        await self.restart_before_dispatch("first")
+        await self.chat.move(None)
+        self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+
+    async def test_stop_during_worker_creation_survives_reload(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = self.mgr._worker
+
+        async def delayed(*args):
+            entered.set()
+            await release.wait()
+            return await original(*args)
+
+        with patch.object(self.mgr, "_worker", side_effect=delayed):
+            self.chat.send("cancel me", [], [], "claude")
+            await asyncio.wait_for(entered.wait(), 2)
+            await self.chat.stop()
+            self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+            release.set()
+            await self.finish()
+        self.assertFalse(self.chat.busy)
+        self.assertEqual(FakeWorker.calls, [])
+        self.chat.send("next", [], [], "claude")
+        await self.finish()
+        self.assertEqual(len(FakeWorker.calls), 1)
+
+    async def test_manual_send_supersedes_recovery_before_watchdog(self):
+        await self.restart_before_dispatch("old")
+        self.chat.send("current", [], [], "claude")
+        self.assertEqual(self.mgr.resume_turns(), [])
+        await self.finish()
+        self.assertEqual([text for _, text, _ in FakeWorker.calls], ["current"])
+
+    async def test_pending_compact_is_skipped_after_two_restarts(self):
+        await self.restart_before_dispatch("/compact")
+        self.assertIsNone(self.chat.resume_pending)
+        self.assertIsNone(Conversations(self.mgr).get("shared").resume_pending)
+
+    async def test_limit_resume_and_restart_deliver_one_continuation_then_queue(self):
+        FakeWorker.gate = asyncio.Event()
+        self.chat.send("first", [], [], "claude")
+        while not FakeWorker.calls:
+            await asyncio.sleep(.001)
+        self.chat.send("second", [], [], "claude")
+        await self.mgr.shutdown()
+        self.mgr = Manager(self.cfg)
+        self.chat = self.mgr.conversations.get("shared")
+        FakeWorker.gate, FakeWorker.calls = None, []
+        self.mgr.limit_waits.items["shared"] = {"engine": "claude"}
+        self.assertEqual(await self.mgr.resume_interrupted(), [])
+        await self.mgr.limit_waits.resume("shared")
+        self.assertEqual(self.mgr.resume_turns(), [])
+        await self.finish()
+        prompts = [text for _, text, _ in FakeWorker.calls]
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("лимита подписки", prompts[0])
+        self.assertNotIn('"text": "second"', prompts[0])
+        self.assertEqual(prompts[1], "second")
+
     async def test_restart_marks_interruption_without_replaying_edits(self):
         self.chat.data["running"] = True
         self.chat.data["items"] = [{"kind": "text", "id": "partial", "text": "partial", "streaming": True}]
