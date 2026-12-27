@@ -490,7 +490,8 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_continues_interrupted_turn_automatically(self):
         FakeWorker.gate = asyncio.Event()
-        await self.mgr.send("shared", "long task", None, engine="claude")
+        images = [{"media_type": "image/png", "data": "aW1hZ2U="}]
+        await self.mgr.send("shared", "long task", None, images, engine="claude")
         await asyncio.sleep(.02)
         child = self.chat.ensure_agent("claude")
         self.assertEqual(self.chat.data["active"]["sid"], child)
@@ -509,6 +510,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(restored.items[-1]["text"], RESUME_NOTE)
             self.assertEqual(mgr.resume_turns(), ["shared"])
             await asyncio.wait_for(restored.task, 2)
+            self.assertEqual(FakeWorker.calls[-1][2], images)
             self.assertTrue(FakeWorker.calls[-1][1].startswith(RESUME_PROMPT))
             self.assertIn("long task", FakeWorker.calls[-1][1])  # сервер мог упасть до записи сообщения агентом
             self.assertNotIn("active", restored.data)

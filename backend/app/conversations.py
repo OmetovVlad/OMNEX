@@ -336,15 +336,20 @@ class Conversation:
             return None
         return None
 
-    def _queue_entry(self, index: int, item: dict, child: str | None = None, engine: str | None = None):
-        engine = engine or item.get("engine") or self.data.get("engine") or "claude"
-        child = child or self.ensure_agent(engine)
-        text = item.get("text") or ""
+    @staticmethod
+    def _saved_images(item: dict) -> list[dict]:
         images = []
         for media in item.get("media") or []:
             if isinstance(media, str) and media.startswith("data:image/") and ";base64," in media:
                 header, encoded = media.split(";base64,", 1)
                 images.append({"media_type": header[5:], "data": encoded})
+        return images
+
+    def _queue_entry(self, index: int, item: dict, child: str | None = None, engine: str | None = None):
+        engine = engine or item.get("engine") or self.data.get("engine") or "claude"
+        child = child or self.ensure_agent(engine)
+        text = item.get("text") or ""
+        images = self._saved_images(item)
         mentions = list(dict.fromkeys(API_MENTION.findall(text))) if engine == "api" else []
         return child, engine, text, images, index, mentions
 
@@ -425,7 +430,9 @@ class Conversation:
         agent = self.data["agents"][engine]
         try:
             if not self.stopped:
-                await self.mgr.send(child, self._resume_prompt(plan), self.data["cwd"], _native=True)
+                item = {} if plan.get("follow") else self._item(plan.get("user_id"))
+                await self.mgr.send(child, self._resume_prompt(plan), self.data["cwd"], self._saved_images(item),
+                                    _native=True)
                 await self._wait_after_send(child)
         except asyncio.CancelledError:
             self.active_sid, self.busy, self.started = None, False, None
