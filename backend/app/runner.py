@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -47,6 +48,10 @@ from .chat_history import ChatHistory, SERVER as HISTORY_SERVER, TOOL as HISTORY
 log = logging.getLogger(__name__)
 
 PERMISSION_TIMEOUT = 24 * 3600
+# Claude Code спрашивает о «опасном» удалении (rm, rmdir) даже в режиме «Без подтверждений».
+# Его переменная CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS не действует, когда на запросы
+# отвечает can_use_tool, поэтому такие запросы в этом режиме разрешает сам OMNEX.
+REMOVAL_CHECK = re.compile(r"Dangerous rm(?:dir)? operation\b")
 MAX_BUFFER = 64 * 1024 * 1024
 # Простой без сообщений не закрывает CLI, пока у него идёт фоновая работа. Но если CLI молчит
 # дольше этого срока, работа, скорее всего, зависла, и процесс закрывается как обычно.
@@ -283,6 +288,7 @@ class Worker:
         self.client: sdk.ClaudeSDKClient | None = None
         self.cli_pid: int | None = None  # процесс CLI, записанный в журнал (agent_processes)
         self.perms: dict[str, Perm] = {}
+        self.cli_mode: str | None = None  # режим, о котором сообщил CLI: агент может сам уйти в план
         self.model: str | None = None
         self.context: int | None = None  # сколько токенов контекста читает каждый шаг
         self.started_turn = 0.0
@@ -635,12 +641,15 @@ class Worker:
         elif isinstance(msg, sdk.RateLimitEvent):
             self.mgr.update_limits(self.account.id, msg.rate_limit_info.raw or {})
             self.mgr.activity.quota_sample(self.sid, (self.mgr.limits_by.get(self.account.id) or {}).get("windows"))
+        elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "status" and msg.data.get("permissionMode"):
+            self.cli_mode = msg.data["permissionMode"]
         elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "compact_boundary":
             # после /compact старый размер контекста неактуален; точный придёт со следующим ответом
             self.context = None
             self._emit({"op": "state", **self.state()})
         elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "init":
             self.new = False
+            self.cli_mode = msg.data.get("permissionMode") or self.cli_mode
             self.model = msg.data.get("model")
             sid = msg.data.get("session_id")
             if sid and sid != self.sid:
@@ -789,15 +798,25 @@ class Worker:
     async def apply_prefs(self, model: str | None, mode: str | None, effort_changed: bool = False) -> None:
         if mode and self.client:
             await self.client.set_permission_mode(mode)
+            self.cli_mode = mode
         if model is not None or effort_changed:
             # Reconnect after the current turn, preserving queued messages and the session id.
             self.queue.put_nowait(None)
 
     # --- разрешения ---
+    def _removal_allowed(self, tool_name: str, reason: str | None) -> bool:
+        """Проверка удаления в режиме «Без подтверждений». Остальные запросы (вопросы агента, выход
+        из плана, правила ask, MCP) по-прежнему решает пользователь."""
+        return (tool_name in ("Bash", "Monitor") and bool(REMOVAL_CHECK.match(reason or ""))
+                and self.mgr.prefs.get(self.sid)["mode"] == "bypassPermissions"
+                and self.cli_mode in (None, "bypassPermissions"))
+
     async def _can_use_tool(self, tool_name: str, tool_input: dict, ctx: sdk.ToolPermissionContext):
         # делегирование и отправка файлов пользователю в чат не требуют подтверждения
         if tool_name in (f"mcp__{DELEGATION_SERVER}__list_workers", f"mcp__{DELEGATION_SERVER}__delegate",
                          f"mcp__{CHAT_SERVER}__{CHAT_TOOL}", f"mcp__{HISTORY_SERVER}__{HISTORY_TOOL}"):
+            return sdk.PermissionResultAllow()
+        if self._removal_allowed(tool_name, ctx.decision_reason):
             return sdk.PermissionResultAllow()
         token = secrets.token_urlsafe(9)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
