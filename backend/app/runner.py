@@ -1584,6 +1584,8 @@ class Manager:
         await self.delegation.close()
         await self.accounts.shutdown()
         tasks = [c.task for c in self.conversations.chats.values() if c.task and not c.task.done()]
+        tasks += [c.title_task for c in self.conversations.chats.values()
+                  if getattr(c, "title_task", None) and not c.title_task.done()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

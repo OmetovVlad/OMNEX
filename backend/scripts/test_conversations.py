@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.runner import Manager, Conn
@@ -92,6 +92,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch("app.runner.Worker", FakeWorker), patch("app.runner.CodexWorker", FakeWorker),
                         patch("app.runner.make_codex_worker", FakeWorker),
+                        patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
                         patch("app.runner.sessinfo.get_session_info", return_value=None)]
         for p in self.patches:
             p.start()

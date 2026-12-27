@@ -80,6 +80,7 @@ backend/data/
 | `GET /api/projects/known-folders` | плоский скан `PROJECT_ROOTS` для подсказок в выборе папки |
 | `POST /api/sessions` `{cwd?, projectId?, engine}` | новая сессия |
 | `PATCH /api/sessions/{sid}/folder` `{cwd?, projectId?}` | папка/проект пустого чата |
+| `PATCH /api/sessions/{sid}` `{title}` | переименовать чат (снимает автоназвание) |
 | `GET /api/sessions?projectId=null` | чаты без проекта; `?projectId=<id>` — чаты проекта |
 
 WebSocket-событие `projects_changed` приходит со списком проектов после каждого изменения.
