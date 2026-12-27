@@ -23,6 +23,8 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+import httpx2
+
 from . import api_tools, skills
 from .config import norm_path
 
@@ -454,23 +456,36 @@ def stream_step(protocol: str, base_url: str, token: str, model: str, system: st
             "truncated": finish[0] in ("length", "max_tokens")}
 
 
-def complete_text(protocol: str, base_url: str, token: str, model: str, system: str, prompt: str,
-                  *, max_tokens: int = 128, timeout: float = 20) -> str:
-    """Короткий одноразовый ответ модели без инструментов (например, название чата).
-    Если провайдер не принимает выбранный протокол, запрос повторяется через другой."""
-    protocols = [protocol, "openai" if protocol == "anthropic" else "anthropic"]
-    error: ApiError | None = None
-    for proto in protocols:
-        try:
-            result = stream_step(proto, base_url, token, model, system,
-                                 [{"role": "user", "content": prompt}], [], 0, None,
-                                 threading.Event(), lambda *_: None, [], max_tokens=max_tokens, timeout=timeout)
-            return result["text"]
-        except ApiError as exc:
-            error = exc
-            if not exc.wrong_endpoint:
-                raise
-    raise error or ApiError(500, "Провайдер не ответил")
+async def complete_text(protocol: str, base_url: str, token: str, model: str, system: str, prompt: str,
+                        *, max_tokens: int = 128, timeout: float = 20) -> str:
+    """Одноразовый текстовый запрос. При отмене клиент закрывает соединение до выхода."""
+    root = api_root(base_url)
+    messages = [{"role": "user", "content": prompt}]
+    other = "openai" if protocol == "anthropic" else "anthropic"
+    async with httpx2.AsyncClient(headers=_headers(token), timeout=timeout) as client:
+        for proto in (protocol, other):
+            payload = {"model": model, "max_tokens": max_tokens, "messages": messages}
+            if proto == "anthropic":
+                url = root + "/messages"
+                payload["system"] = system
+            else:
+                url = root + "/chat/completions"
+                payload["messages"] = openai_messages(system, messages, [], 0)
+            response = await client.post(url, json=payload)
+            if not response.is_success:
+                error = ApiError(response.status_code, response.text[:8000])
+                if proto == protocol and error.wrong_endpoint:
+                    continue
+                raise error
+            data = response.json()
+            if proto == "anthropic":
+                content = data.get("content") or []
+            else:
+                msg = (data.get("choices") or [{}])[0].get("message") or {}
+                content = msg.get("content") or ""
+            if isinstance(content, str):
+                return content
+            return "".join(block.get("text", "") for block in content if block.get("type") == "text")
 
 
 def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider: str = "",

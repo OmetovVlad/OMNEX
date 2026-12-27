@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import signal
+import tempfile
 import time
 import weakref
 from contextlib import aclosing, suppress
@@ -171,8 +172,8 @@ async def _api_title(account, prompt: str, timeout: float) -> str:
         if remaining <= 0.5:
             break
         try:
-            text = await asyncio.to_thread(
-                complete_text, protocol_for(model), account.base_url or "", account.token or "", model,
+            text = await complete_text(
+                protocol_for(model), account.base_url or "", account.token or "", model,
                 SYSTEM, prompt, max_tokens=MAX_TOKENS, timeout=remaining)
         except ApiError as exc:
             error = exc
@@ -219,7 +220,11 @@ async def _claude_title(mgr, sid: str, prompt: str, timeout: float) -> str:
 def _codex_args(account, cwd: str, model: str | None) -> list[str]:
     args = account.command(
         "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
-        "-C", cwd, "--sandbox", "read-only",
+        "-C", cwd,
+        "-c", 'default_permissions="chat-title"',
+        "-c", 'permissions.chat-title.filesystem={":workspace_roots"={"."="read"}}',
+        "-c", "permissions.chat-title.network.enabled=false",
+        "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image",
         "-c", 'approval_policy="never"', "-c", 'model_reasoning_effort="low"',
         "-c", 'web_search="disabled"', "-c", "mcp_servers={}", "-c", "projects={}",
         "--disable", "apps", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2",
@@ -236,10 +241,14 @@ async def _codex_title(mgr, sid: str, prompt: str, timeout: float) -> str:
     if account is None:
         raise ValueError("Не найден аккаунт Codex")
     model = pick_model(codex_models(account))
-    args = _codex_args(account, str(mgr.cfg.data_dir), model)
+    with tempfile.TemporaryDirectory(prefix="omnex-title-") as cwd:
+        return await _run_codex(_codex_args(account, cwd, model), account.process_env(), cwd, prompt, timeout)
+
+
+async def _run_codex(args: list[str], env: dict[str, str], cwd: str, prompt: str, timeout: float) -> str:
     process = await asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE, env=account.process_env(),
+        stderr=asyncio.subprocess.PIPE, env=env, cwd=cwd,
         creationflags=NO_WINDOW, start_new_session=os.name != "nt", limit=8 * 1024 * 1024)
     stderr = asyncio.create_task(process.stderr.read())
 
@@ -313,7 +322,7 @@ async def suggest(mgr, sid: str, engine: str, text: str, *, folder: str | None =
 
     try:
         async with _semaphore():
-            raw = await asyncio.wait_for(generate(), timeout + 1)
+            raw = await asyncio.wait_for(generate(), timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # ApiError, OSError, таймаут, ошибка CLI — остаётся название из текста

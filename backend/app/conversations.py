@@ -632,7 +632,8 @@ class Conversation:
             item["skillMentions"] = skill_mentions
         self.add(item)
         fallback = None
-        if self.data.get("titleAuto") and not original.lstrip().startswith("/"):
+        compact = original.strip() == "/compact" and not images and not files
+        if self.data.get("titleAuto") and not compact:
             # Название из текста ставится сразу, модель в фоне предложит более короткое.
             fallback = chat_titles.fallback_title(original, bool(images or files))
             self.data["title"] = fallback
@@ -656,7 +657,7 @@ class Conversation:
             except Exception:
                 log.exception("Не удалось сгенерировать название чата %s", self.sid)
                 return
-            if not title or self.data.get("deleted") or self.data.get("title") != fallback:
+            if asyncio.current_task().cancelling() or not title or self.data.get("deleted") or self.data.get("title") != fallback:
                 return
             self.data["title"] = title
             self.save()

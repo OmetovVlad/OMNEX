@@ -1,5 +1,6 @@
 """Автоматические названия чатов: без сети и без запуска CLI (модель подменяется)."""
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -7,6 +8,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+import httpx2
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="chat-titles-test-data-"))
 
@@ -19,6 +22,13 @@ from app.runner import Conn, Manager
 
 
 class TitleTextTests(unittest.TestCase):
+    def test_codex_title_uses_isolated_directory_and_disables_local_tools(self):
+        args = chat_titles._codex_args(SimpleNamespace(command=lambda *args: list(args)), "/empty", None)
+        self.assertEqual(args[args.index("-C") + 1], "/empty")
+        disabled = {args[i + 1] for i, arg in enumerate(args) if arg == "--disable"}
+        self.assertTrue({"shell_tool", "unified_exec", "view_image"} <= disabled)
+        self.assertIn('permissions.chat-title.filesystem={":workspace_roots"={"."="read"}}', args)
+
     def test_fallback_title(self):
         self.assertEqual(chat_titles.fallback_title("  Привет,\n  мир!  "), "Привет, мир!")
         self.assertEqual(chat_titles.fallback_title(""), "Новый чат")
@@ -68,22 +78,50 @@ class TitleTextTests(unittest.TestCase):
         self.assertEqual(ranked[-1], "deepseek/deepseek-r1")
 
 
-class CompleteTextTests(unittest.TestCase):
-    def test_complete_text_retries_other_protocol(self):
-        calls = []
+class CompleteTextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_complete_text_retries_other_protocol(self):
+        requests = []
 
-        def fake_stream(protocol, base_url, token, model, system, messages, images, turn_start, tools,
-                        cancel, emit, calls_list, max_tokens=None, timeout=None):
-            calls.append(protocol)
-            if protocol == "anthropic":
-                raise ApiError(404, '{"error": "endpoint not supported for this model"}')
-            return {"text": "  Готово  "}
+        def respond(request):
+            requests.append((request.url.path, json.loads(request.content)))
+            if request.url.path.endswith("/messages"):
+                return httpx2.Response(404, json={"error": "endpoint not supported for this model"})
+            return httpx2.Response(200, json={"choices": [{"message": {"content": "  Готово  "}}]})
 
-        with patch("app.providers.stream_step", side_effect=fake_stream):
-            text = complete_text("anthropic", "https://example.test", "token", "claude-haiku", "sys", "prompt",
-                                 max_tokens=64, timeout=5)
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
+        with patch("app.providers.httpx2.AsyncClient", return_value=client):
+            text = await complete_text("anthropic", "https://example.test", "token", "claude-haiku",
+                                       "sys", "prompt", max_tokens=64, timeout=5)
         self.assertEqual(text, "  Готово  ")
-        self.assertEqual(calls, ["anthropic", "openai"])
+        self.assertEqual([path for path, _ in requests], ["/v1/messages", "/v1/chat/completions"])
+        self.assertEqual(requests[0][1]["system"], "sys")
+        self.assertEqual(requests[1][1]["messages"][0], {"role": "system", "content": "sys"})
+
+    async def test_timeout_closes_provider_connection(self):
+        connected, disconnected = asyncio.Event(), asyncio.Event()
+
+        async def hold_response(reader, writer):
+            try:
+                await reader.readuntil(b"\r\n\r\n")
+                # Ответ начался, тело ещё не получено.
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{")
+                await writer.drain()
+                connected.set()
+                await reader.read()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                disconnected.set()
+
+        async with await asyncio.start_server(hold_response, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            account = SimpleNamespace(name="Local", base_url=f"http://127.0.0.1:{port}", token="test",
+                                      models=({"value": "test/model"},), manual_model_ids=())
+            with patch("app.chat_titles._account_for", return_value=account):
+                task = asyncio.create_task(chat_titles.suggest(None, "sid", "api", "prompt", timeout=1))
+                await asyncio.wait_for(connected.wait(), 3)
+                self.assertIsNone(await asyncio.wait_for(task, 3))
+                await asyncio.wait_for(disconnected.wait(), 1)
 
 
 class ApiTitleTests(unittest.IsolatedAsyncioTestCase):
@@ -94,7 +132,7 @@ class ApiTitleTests(unittest.IsolatedAsyncioTestCase):
                                   manual_model_ids=())
         calls = []
 
-        def fake_complete(protocol, base_url, token, model, system, prompt, *, max_tokens, timeout):
+        async def fake_complete(protocol, base_url, token, model, system, prompt, *, max_tokens, timeout):
             calls.append(model)
             if len(calls) == 1:
                 raise ApiError(400, '{"error": {"message": "anthropic/vendor/flash[1m] is not a valid model ID"}}')
@@ -212,19 +250,24 @@ class ConversationTitleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.chat.data["titleAuto"])
 
     async def test_manual_rename_is_not_overwritten(self):
+        started = asyncio.Event()
         release = asyncio.Event()
 
         async def slow(*args, **kwargs):
+            started.set()
             await release.wait()
             return "Позднее название"
 
         with patch("app.chat_titles.suggest", side_effect=slow):
             await self.mgr.send("shared", "Исходный текст", None, engine="claude")
+            await asyncio.wait_for(started.wait(), 2)
             with patch.object(main, "mgr", self.mgr), patch.object(main, "cfg", self.cfg):
-                await main.rename("shared", main.Rename(title="Моё имя"))
+                await main.rename("shared", main.Rename(title="Исходный текст"))
             release.set()
-            await self.finish()
-        self.assertEqual(self.chat.data["title"], "Моё имя")
+            await asyncio.wait_for(self.chat.task, 2)
+            with self.assertRaises(asyncio.CancelledError):
+                await self.chat.title_task
+        self.assertEqual(self.chat.data["title"], "Исходный текст")
 
     async def test_slash_command_is_not_a_title(self):
         with patch("app.chat_titles.suggest", AsyncMock(return_value=None)) as suggest:
@@ -237,6 +280,15 @@ class ConversationTitleTests(unittest.IsolatedAsyncioTestCase):
             await self.finish()
             self.assertEqual(self.chat.data["title"], "Сделай сводку")
             self.assertEqual(suggest.call_count, 1)
+
+    async def test_absolute_path_can_start_first_message(self):
+        text = "/var/log/nginx/error.log — проверь ошибки"
+        with patch("app.chat_titles.suggest", AsyncMock(return_value="Ошибки nginx")) as suggest:
+            await self.mgr.send("shared", text, None, engine="claude")
+            self.assertEqual(self.chat.data["title"], text)
+            await self.finish()
+        self.assertEqual(suggest.await_args.args[3], text)
+        self.assertEqual(self.chat.data["title"], "Ошибки nginx")
 
     async def test_attachments_fallback_and_prompt_flag(self):
         images = [{"media_type": "image/png", "data": "aGVsbG8="}]

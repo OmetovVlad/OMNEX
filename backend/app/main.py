@@ -897,6 +897,8 @@ async def rename(sid: str, body: Rename) -> dict:
     if chat:
         if not cfg.path_allowed(chat.data["cwd"]):
             raise HTTPException(404, "Чат не найден")
+        if chat.title_task is not None:
+            chat.title_task.cancel()
         chat.data["title"] = body.title.strip()[:200]
         chat.data["titleAuto"] = False  # ручное имя не перезаписывается автоназванием
         chat.save()
