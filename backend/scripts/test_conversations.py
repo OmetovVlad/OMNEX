@@ -188,6 +188,26 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         FakeWorker.gate.set()
         await self.finish()
 
+    async def test_switch_packs_large_history_and_preserves_current_message(self):
+        for n in range(195):
+            self.chat.items.append({"kind": "tool", "id": f"tool:{n}", "engine": "claude",
+                                    "name": "Read", "input": {"index": n},
+                                    "result": "начало" + "Ж" * 15000 + f"конец {n}"})
+        current = "Продолжай" + "!" * 900000
+        await self.mgr.send("shared", current, None, engine="codex")
+        await self.finish()
+        prompt = FakeWorker.calls[-1][1]
+        self.assertTrue(prompt.endswith(current))
+        self.assertLessEqual(len(prompt.encode()), 1024 * 1024)
+        prefix = prompt[:-len(current)]
+        self.assertLessEqual(len(prefix.encode()), 256 * 1024)
+        self.assertIn("history was shortened", prefix)
+        start = prefix.index("\n[") + 1
+        records = json.loads(prefix[start:prefix.index("\n</conversation_history>")])
+        self.assertLess(len(records), 195)
+        self.assertIn("конец 194", records[-1]["result"])
+        self.assertEqual(self.chat.items[194]["result"], "начало" + "Ж" * 15000 + "конец 194")
+
     async def test_roundtrip_handoff_and_reload(self):
         await self.mgr.send("shared", "Design it", None, engine="claude")
         await self.finish()
