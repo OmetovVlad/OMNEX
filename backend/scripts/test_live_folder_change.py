@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="live-folder-data-"))
 
@@ -276,6 +276,7 @@ class LiveFolderTurnTests(unittest.IsolatedAsyncioTestCase):
             patch("app.runner.CodexWorker", FakeWorker),
             patch("app.runner.make_codex_worker", FakeWorker),
             patch("app.runner.ApiWorker", FakeWorker),
+            patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
             patch("app.runner.sessinfo.get_session_info", return_value=None),
             patch.object(main, "cfg", self.cfg),
         ]
