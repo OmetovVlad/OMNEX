@@ -178,6 +178,9 @@ class LimitWaits:
         return True
 
     def _drop(self, sid: str, note: str) -> None:
+        chat = self.mgr.conversations.chats.get(sid)
+        if chat:
+            chat.discard_recovery()
         self.items.pop(sid, None)
         self._changed(sid)
         self.mgr.add_note(sid, note)

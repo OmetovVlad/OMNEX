@@ -96,11 +96,15 @@ class Registry:
         nodes = {node["id"]: node for node in self._read_nodes(sid)}
         # Сервер перезапускался: всё, что «работало», уже не работает.
         live = sid in getattr(self.mgr, "workers", {})
+        changed = False
         for node in nodes.values():
             if not live and node.get("status") in ACTIVE:
+                changed = True
                 node.update(status="stopped", ended=node.get("ended") or node.get("updated") or time.time(),
                             action="Прерван перезапуском", can_stop=False)
         self.nodes[sid] = nodes
+        if changed:
+            self._schedule_save(sid)
         return nodes
 
     async def subagent_sessions(self, sids: set[str], threads: dict[str, str]) -> set[str]:
