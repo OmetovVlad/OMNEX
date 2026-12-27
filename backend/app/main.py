@@ -147,7 +147,7 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(mgr.processes.reap)
     await mgr.start_accounts()
     # ходы чатов и фоновые субагенты, оборванные перезапуском сервера, продолжают работу
-    asyncio.create_task(mgr.resume_interrupted())
+    recovery = asyncio.create_task(mgr.resume_interrupted())
     mgr.limit_waits.start()  # чаты, остановленные лимитом подписки, продолжатся после сброса
     for tasks in jobs.values():
         tasks.start()
@@ -157,6 +157,8 @@ async def lifespan(_: FastAPI):
     # Виджет Argus включён — поднять Argus в трее, если он ещё не запущен.
     asyncio.create_task(asyncio.to_thread(argus.autostart))
     yield
+    recovery.cancel()
+    await asyncio.gather(recovery, return_exceptions=True)
     update_checks.cancel()
     for tasks in jobs.values():
         await tasks.shutdown()
@@ -899,7 +901,10 @@ async def rename(sid: str, body: Rename) -> dict:
     if chat:
         if not cfg.path_allowed(chat.data["cwd"]):
             raise HTTPException(404, "Чат не найден")
+        if chat.title_task is not None:
+            chat.title_task.cancel()
         chat.data["title"] = body.title.strip()[:200]
+        chat.data["titleAuto"] = False  # ручное имя не перезаписывается автоназванием
         chat.save()
         mgr.publish_all({"type": "sessions_changed"})
         return {"ok": True}
@@ -1204,6 +1209,7 @@ async def delete(sid: str) -> dict:
         if chat.busy:
             raise HTTPException(409, "Чат сейчас работает")
         # Keep native histories and ownership tombstones so children never reappear in the list.
+        chat.discard_recovery()
         chat.data["deleted"] = True
         chat.save()
         mgr.limit_waits.cancel(sid)

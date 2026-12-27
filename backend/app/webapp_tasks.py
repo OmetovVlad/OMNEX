@@ -368,6 +368,7 @@ class WebAppTasks:
                 # Запуск API-задания — обычный общий чат: история в data/conversations и api_sessions.
                 chat = self.mgr.conversations.create(sid, task["cwd"], "api", account=task.get("account"))
                 chat.data["title"] = task.get("name") or chat.data["title"]
+                chat.data["titleAuto"] = False  # у чата задания уже есть название
                 chat.save()
                 self.mgr.prefs.set(chat.ensure_agent("api"), mode=task["mode"], model=task["model"])
             else:
