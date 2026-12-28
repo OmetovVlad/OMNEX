@@ -399,6 +399,47 @@ export function Composer({ view }: { view: SessionView }) {
       <ModelPicker key={view.engine} view={view} chip={mobile} />
     </>
   )
+  // Скрепка: на телефоне — в верхней строке слева от переключателя режима, на ПК — у поля ввода.
+  const attachButton = (
+    <button
+      ref={attachBtn}
+      title="Прикрепить файл · Ctrl+V — вставить картинку"
+      aria-label="Прикрепить файл"
+      onClick={() => setAttachMenu(!attachMenu)}
+      className={mobile
+        ? `flex min-w-9 shrink-0 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${CHIP} ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`
+        : `flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
+    >
+      <Paperclip size={16} />
+    </button>
+  )
+  const attachControl = (
+    <>
+      {mobile ? attachButton : <div className="relative">{attachButton}</div>}
+      {attachMenu && (
+        <Dropdown anchor={attachBtn} onClose={() => setAttachMenu(false)} side="top" width={240} title="Прикрепить">
+          <MenuItem
+            icon={<Smartphone size={16} className="text-muted" />}
+            label="С этого устройства"
+            hint="загрузить файл или фото"
+            onClick={() => {
+              setAttachMenu(false)
+              fileRef.current?.click()
+            }}
+          />
+          <MenuItem
+            icon={<Monitor size={16} className="text-accent" />}
+            label={pc}
+            hint="выбрать в проводнике"
+            onClick={() => {
+              setAttachMenu(false)
+              setBrowser(true)
+            }}
+          />
+        </Dropdown>
+      )}
+    </>
+  )
 
   return (
     <div className={`composer-dock shrink-0 md:safe-bottom md:px-6 md:pt-2 ${keyboardOpen ? 'keyboard-open' : ''}`}>
@@ -449,7 +490,7 @@ export function Composer({ view }: { view: SessionView }) {
             // z-[2]: иначе поле ввода перекрывает нижние 4px области касания чипов
             <div className="composer-settings relative z-[2] flex flex-col gap-2.5 px-2 pt-2">
               {folderControl && <div className="flex min-w-0">{folderControl}</div>}
-              <div className="flex min-w-0 items-center gap-1.5">{settingsControls}</div>
+              <div className="flex min-w-0 items-center gap-1.5">{attachControl}{settingsControls}</div>
             </div>
           )}
           {(files.length > 0 || docs.length > 0) && (
@@ -563,39 +604,7 @@ export function Composer({ view }: { view: SessionView }) {
                 e.target.value = ''
               }}
             />
-            <div className="relative max-md:min-w-9 max-md:flex-[0_1_44px]">
-              <button
-                ref={attachBtn}
-                title="Прикрепить файл · Ctrl+V — вставить картинку"
-                aria-label="Прикрепить файл"
-                onClick={() => setAttachMenu(!attachMenu)}
-                className={`flex h-11 w-full items-center justify-center rounded-full md:h-7 md:w-7 hover:bg-surface2 hover:text-fg ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
-              >
-                <Paperclip size={16} />
-              </button>
-              {attachMenu && (
-                <Dropdown anchor={attachBtn} onClose={() => setAttachMenu(false)} side="top" width={240} title="Прикрепить">
-                  <MenuItem
-                    icon={<Smartphone size={16} className="text-muted" />}
-                    label="С этого устройства"
-                    hint="загрузить файл или фото"
-                    onClick={() => {
-                      setAttachMenu(false)
-                      fileRef.current?.click()
-                    }}
-                  />
-                  <MenuItem
-                    icon={<Monitor size={16} className="text-accent" />}
-                    label={pc}
-                    hint="выбрать в проводнике"
-                    onClick={() => {
-                      setAttachMenu(false)
-                      setBrowser(true)
-                    }}
-                  />
-                </Dropdown>
-              )}
-            </div>
+            {!mobile && attachControl}
             {!isApi && <button
               title="Скиллы, агенты, MCP, контекст"
               onClick={() => openWindow('caps')}

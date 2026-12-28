@@ -34,7 +34,16 @@ await page.route('**/api/**', async route => {
     '/api/meta': { models: [], efforts: [], modes: [], roots: [], default_model: null, default_mode: 'default' },
     '/api/projects': [],
     '/api/projects/known-folders': [],
+    '/api/addons': [],
+    '/api/argus': { supported: false },
+    '/api/scenarios': { scenarios: [], templates: [], runs: [] },
+    '/api/activity': { agents: [], feed: [] },
     '/api/accounts': { accounts: [{ id: 'c1', engine: 'claude', name: 'Аккаунт', email: null, kind: 'system', status: 'ok', isDefault: true }], defaultAccount: { claude: 'c1', codex: null } },
+    '/api/limits/claude': { limits: null },
+    '/api/limits/claude/resets': { available: 0, cooldownUntil: null, updated: Date.now() / 1000, grants: [] },
+    '/api/ui-prefs': {},
+    '/api/delegation/team': { workers: [] },
+    '/api/projects/hidden': [],
     '/api/sessions': sessions,
     '/api/jobs': { engine: 'codex', tasks: [], status: { state: 'idle', error: null, at: null }, found: true },
     '/api/limits/codex': { limits: null },
@@ -132,11 +141,12 @@ try {
   await page.setViewportSize({ width: 430, height: 844 })
   await status('unread-codex', true)
   await status('unread-codex', false)
-  const tab = page.locator('main button[data-active]').filter({ hasText: 'Второй чат' })
-  await unread(tab).waitFor()
+  await page.locator('main header button').filter({ has: page.locator('.lucide-menu') }).click()
+  await unread(row('Второй чат')).waitFor()
   await page.screenshot({ path: '../screenshots/unread-mobile.png', animations: 'disabled' })
-  await tab.click()
-  await unread(tab).waitFor({ state: 'detached' })
+  await row('Второй чат').click()
+  await unread(row('Второй чат')).waitFor({ state: 'detached' })
+  await page.getByText('Ответ ассистента', { exact: true }).waitFor()
   await status('unread-claude', true)
   await status('unread-claude', false)
   await waitUnread('unread-claude')
@@ -144,7 +154,7 @@ try {
   await page.screenshot({ path: '../screenshots/unread-desktop.png', animations: 'disabled' })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   assert.deepEqual(errors, [])
-  console.log('Unread: completion, persistence, loaded snapshots, visible/background chats, offline completion, collapsed projects and mobile tabs passed')
+  console.log('Unread: completion, persistence, loaded snapshots, visible/background chats, offline completion, collapsed projects and mobile sidebar passed')
   process.exit(0)
 } catch (error) {
   console.error(error)

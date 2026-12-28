@@ -145,8 +145,10 @@ try {
   await panel.getByText('Результат проверки').waitFor()
   assert.equal(await child.getAttribute('aria-current'), 'true')
   assert.deepEqual(feedsLoaded.at(-1), ['live', 'new'])
-  const tab = page.locator('main button[data-active]').filter({ hasText: 'Текущая работа' })
-  await tab.getByRole('img', { name: 'Ждёт субагента', exact: true }).waitFor()
+  // На телефоне отметка «Ждёт субагента» видна в строке чата в меню.
+  await panel.getByTitle('Закрыть', { exact: true }).click()
+  await page.locator('main header button').filter({ has: page.locator('.lucide-menu') }).click()
+  await row.getByRole('img', { name: 'Ждёт субагента', exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log('subagent sidebar: ok')
 } finally {

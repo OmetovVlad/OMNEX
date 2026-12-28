@@ -3,10 +3,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChatContext } from '../lib/chat-context'
 import { groupChatItems } from '../lib/chat-items'
 import { selectedText } from '../lib/selection'
-import { ENGINE_NAME, folderLabel, primaryFolder, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { folderLabel, primaryFolder, sessionFolder } from '../lib/sessions'
 import { when } from '../lib/format'
-import { deleteSession, newSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useAwaitingChats, useChatSessions, useJobOf, useStore } from '../store'
-import type { Item, Job, Project, SessionInfo, SessionView } from '../types'
+import { deleteSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useJobOf, useStore } from '../store'
+import type { Item, Job, Project, SessionView } from '../types'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
 import { Composer } from './Composer'
 import { ProjectAvatar } from './ProjectAvatar'
@@ -18,7 +18,6 @@ import { SelectionBar } from './SelectionBar'
 import { Todos } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { AgentsStrip } from './Subagents'
-import { AwaitingBadge } from './AwaitingBadge'
 import { UnreadBadge } from './UnreadBadge'
 
 const PAGE = 60
@@ -40,11 +39,6 @@ function innerScrollsUp(root: HTMLElement, target: EventTarget | null) {
 }
 
 const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
-
-/** Ключ вкладки чата: проект целиком или папка чата вне проекта. */
-function tabKey(session: Pick<SessionInfo, 'projectId' | 'folder' | 'cwd'>) {
-  return session.projectId ? `project:${session.projectId}` : projectKey(sessionFolder(session))
-}
 
 function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
   const [now, setNow] = useState(Date.now())
@@ -115,10 +109,10 @@ function Header({ view }: { view: SessionView }) {
       </button>
       <span className="hidden md:block">{job ? <span className="flex h-[26px] w-[26px] items-center justify-center rounded-[calc(7px*var(--radius-scale,1))] bg-surface2 text-accent"><AlarmClock size={15} /></span> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={26} />}</span>
       <div className="min-w-0 flex-1">
-        {/* на мобиле сверху — только проект, чаты переключаются вкладками ниже */}
+        {/* на мобиле сверху — название чата или задания, чаты переключаются из меню */}
         <div className="flex min-w-0 items-center gap-1.5 md:hidden">
           {job ? <AlarmClock size={15} className="shrink-0 text-accent" /> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={20} />}
-          <span className="truncate text-[15px] font-medium" title={cwd || undefined}>{job ? job.name : folderLabel(cwd)}</span>
+          <span className="truncate text-[15px] font-medium" title={cwd || undefined}>{session?.title || (job ? job.name : folderLabel(cwd))}</span>
           {session?.branch && session.branch !== 'HEAD' && (
             <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint">
               <GitBranch size={11} />
@@ -176,60 +170,6 @@ function Header({ view }: { view: SessionView }) {
         </>
       )}
     </header>
-  )
-}
-
-/** Мобильные вкладки: все чаты текущего проекта + «＋» для нового чата в нём. */
-function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
-  const sessions = useChatSessions(view.sid)
-  const hiddenProjects = useStore((s) => s.hiddenProjects)
-  const running = useStore((s) => s.running)
-  const awaiting = useAwaitingChats()
-  const unread = useStore((s) => s.unread)
-  const chatFilter = useStore((s) => s.chatFilter)
-  const engine = view.engine || 'claude'
-  const account = useStore((s) => s.defaultAccount[engine])
-  const bar = useRef<HTMLDivElement>(null)
-  const key = view.projectId ? `project:${view.projectId}` : projectKey(cwd)
-  const tabs = useMemo(() => {
-    const removed = removedChecker(hiddenProjects) // чаты проекта, убранного из списка, — кроме открытого
-    return visibleSessions(sessions, chatFilter, engine, account, view.sid)
-      .filter((x) => tabKey(x) === key && (x.id === view.sid || !removed(x)))
-  }, [sessions, hiddenProjects, key, engine, view.sid, chatFilter, account])
-
-  // При вводе текста или отправке вкладка может переместиться без изменения их количества.
-  const activeIndex = tabs.findIndex((tab) => tab.id === view.sid)
-  useEffect(() => {
-    bar.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-  }, [view.sid, tabs.length, activeIndex])
-
-  const create = () => newSession(cwd, view.engine, [], view.projectId ?? null).catch((e) => toast(e.message))
-  return (
-    <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
-      <button onClick={create} title={cwd ? 'Новый чат в этом проекте' : 'Новый чат без папки'} className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
-        <Plus size={17} />
-      </button>
-      <div ref={bar} className="flex min-w-0 flex-1 gap-1 overflow-x-auto pr-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {tabs.map((t) => {
-          const active = t.id === view.sid
-          return (
-            <button
-              key={t.id}
-              data-active={active}
-              onClick={() => select(t.id)}
-              className={`tab-pill max-w-[11rem] ${active ? 'is-active' : ''}`}
-            >
-              {t.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
-              <span className={`truncate ${unread.has(t.id) ? 'font-semibold text-fg' : ''}`}>{t.title}</span>
-              <span className="tab-count shrink-0">{ENGINE_NAME[t.engine || 'claude']}</span>
-              {running.has(t.id) && <span className="busy-dot shrink-0 text-xs" />}
-              {awaiting.has(t.id) && <AwaitingBadge />}
-              {!running.has(t.id) && unread.has(t.id) && <UnreadBadge />}
-            </button>
-          )
-        })}
-      </div>
-    </div>
   )
 }
 
@@ -515,7 +455,7 @@ export function Chat({ view }: { view: SessionView }) {
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <Header view={view} />
-      {job ? <JobTabs view={view} job={job} /> : <ProjectTabs view={view} cwd={folder} />}
+      {job && <JobTabs view={view} job={job} />}
       <ChatContext value={place}>
       <div ref={scroller} onScroll={onScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
         {!view.loaded ? (

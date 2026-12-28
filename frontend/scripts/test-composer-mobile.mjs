@@ -106,6 +106,15 @@ try {
         return m.a < -0.99 && m.d < -0.99
       })
       assert.equal(await expand.getAttribute('aria-expanded'), 'true')
+      // Скрепка — чип в верхней строке, слева от переключателя режима.
+      const attach = composer.getByRole('button', { name: 'Прикрепить файл', exact: true })
+      const attachBox = await attach.boundingBox()
+      const modeBox = await mode.boundingBox()
+      const fieldTop = (await composer.locator('textarea').boundingBox()).y
+      assert.ok(attachBox && attachBox.height === 36, 'скрепка — чип 36px')
+      assert.ok(attachBox.y + attachBox.height <= fieldTop, 'скрепка над полем ввода')
+      assert.ok(attachBox.x + attachBox.width <= modeBox.x, 'скрепка слева от переключателя режима')
+      assert.ok(Math.abs(attachBox.y + attachBox.height / 2 - (modeBox.y + modeBox.height / 2)) < 1, 'скрепка в одной строке с режимом')
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
