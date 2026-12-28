@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config, norm_path
-from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets, ui_prefs
+from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, orchestrator, theme_assets, ui_prefs
 from . import argus
 from .accounts import cli_binary, read_json, save_json
 from .cli_updates import CliUpdates
@@ -445,6 +445,19 @@ async def project_remove_folder(project_id: str, path: str) -> dict:
 async def project_set_primary(project_id: str, body: ProjectFolder) -> dict:
     try:
         return mgr.projects.set_primary(project_id, body.path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+class ProjectOrchestrator(BaseModel):
+    orchestrator: dict | None  # None — новые чаты проекта начинают без режима
+
+
+@app.put("/api/projects/{project_id}/orchestrator", dependencies=[Depends(require_auth)])
+async def project_orchestrator(project_id: str, body: ProjectOrchestrator) -> dict:
+    try:
+        settings = orchestrator.check(body.orchestrator, mgr.claude_models()) if body.orchestrator else None
+        return mgr.projects.set_orchestrator(project_id, settings)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -1843,7 +1856,7 @@ async def handle(conn: Conn, data: dict[str, Any]) -> None:
         if not mgr.resolve(sid, data["token"], choice, data.get("message"), data.get("updated_input")):
             raise ValueError("Запрос разрешения уже неактуален")
     elif op == "prefs":
-        await mgr.set_prefs(sid, data.get("model"), data.get("mode"), data.get("effort"))
+        await mgr.set_prefs(sid, data.get("model"), data.get("mode"), data.get("effort"), data.get("orchestrator"))
     else:
         raise ValueError(f"Неизвестная операция: {op}")
 

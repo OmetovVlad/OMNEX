@@ -23,7 +23,7 @@ from typing import Any
 
 import claude_agent_sdk as sdk
 
-from . import addons, agent_defs, sessinfo, skills
+from . import addons, agent_defs, orchestrator, sessinfo, skills
 from .config import PERMISSION_MODES, Config, norm_path
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
@@ -128,7 +128,9 @@ class Prefs:
         effort = p.get("effort")
         return {"model": None if model == "default" else model,
                 "mode": p.get("mode") or self.cfg.permission_mode,
-                "effort": None if effort in (None, "", "default") else effort}
+                "effort": None if effort in (None, "", "default") else effort,
+                # ключ есть только у чатов, где режим оркестратора включали или выключали
+                **({"orchestrator": lead} if (lead := orchestrator.clean(p.get("orchestrator"))) else {})}
 
     def set(self, sid: str, **kw: Any) -> None:
         self.data.setdefault(sid, {}).update({k: v for k, v in kw.items() if v is not None})
@@ -303,6 +305,7 @@ class Worker:
         self.stderr: deque[str] = deque(maxlen=STDERR_LINES)
         self.exit: dict | None = None  # CLI завершился сам, без нашей команды: что он оставил
         self.recoveries: list[float] = []
+        self.reconnect = False  # настройки сменились, но переподключение ждёт фоновых субагентов
         self.task = asyncio.create_task(self._main(), name=f"worker:{sid}")
 
     # --- события ---
@@ -421,6 +424,7 @@ class Worker:
 
     async def _connection(self) -> bool:
         self.exit = None
+        self.reconnect = False
         self.stderr.clear()
         cfg, prefs = self.mgr.cfg, self.mgr.prefs.get(self.sid)
         self.account = self.mgr.account_for(self.sid, "claude")
@@ -466,6 +470,7 @@ class Worker:
             # без этого флага CLI отказывается переключаться в «Без вопросов» посреди сессии,
             # если она была запущена в другом режиме. Сам режим флаг не включает — только разрешает.
             extra_args={"allow-dangerously-skip-permissions": None},
+            **orchestrator.options(prefs.get("orchestrator"), self.account.home),
             **({"session_id": self.sid} if self.new else {"resume": self.sid}),
         )
         async with sdk.ClaudeSDKClient(options=options) as client:
@@ -500,11 +505,15 @@ class Worker:
                             self._emit({"op": "state", **self.state()})
                             continue
                     if job is None:  # смена уровня размышления: переподключиться с новыми настройками
+                        if self._agents_working() and not self.closing:
+                            self.reconnect = True  # субагенты живут внутри CLI и умерли бы вместе с ним
+                            continue
                         return not self.closing
                     if stops != self.stops:  # «Стоп», пока сообщение ждало конца хода CLI
                         self._emit({"op": "state", **self.state()})
                         continue
-                    if self.mgr.account_for(self.sid, "claude").id != self.account.id:
+                    if (self.mgr.account_for(self.sid, "claude").id != self.account.id
+                            or (self.reconnect and not self._agents_working())):
                         self.pending_job = job
                         return True
                     text, images, item_id = job_parts(job)
@@ -580,6 +589,9 @@ class Worker:
         if time.monotonic() - self.last_output > BACKGROUND_IDLE_LIMIT:
             return False  # CLI давно молчит: фоновая работа, скорее всего, зависла
         return bool(self.subagents.pending())
+
+    def _agents_working(self) -> bool:
+        return any(node.get("kind") == "agent" for node in self.subagents.pending())
 
     async def _wait_idle(self, reader: asyncio.Task) -> bool:
         """Ждёт конца текущего хода. False — процесс CLI завершился раньше."""
@@ -1518,7 +1530,15 @@ class Manager:
         worker = self.workers.get(sid)
         return bool(worker and worker.resolve(token, choice, message, updated_input))
 
-    async def set_prefs(self, sid: str, model: str | None, mode: str | None, effort: str | None = None) -> dict:
+    def claude_models(self) -> list[dict]:
+        try:
+            return json.loads((self.cfg.data_dir / "models.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            return []
+
+    async def set_prefs(self, sid: str, model: str | None, mode: str | None, effort: str | None = None,
+                        lead: dict | None = None) -> dict:
+        """lead — настройки режима оркестратора (orchestrator.py)."""
         chat = getattr(self, "conversations", None)
         chat = chat.get(sid) if chat else None
         if chat:
@@ -1539,12 +1559,13 @@ class Manager:
             if effort not in (None, "default"):
                 raise ValueError("Уровень размышления для API-провайдеров не настраивается")
         else:
-            try:
-                models = json.loads((self.cfg.data_dir / "models.json").read_text("utf-8"))
-            except (OSError, ValueError):
-                models = []
+            models = self.claude_models()
             if effort == "ultra":
                 raise ValueError("Claude не поддерживает этот уровень размышления")
+        if lead is not None:
+            if engine != "claude":
+                raise ValueError("Режим оркестратора работает только с Claude")
+            lead = orchestrator.check(lead, models)
         value = model if model is not None else old["model"] or "default"
         selected = next((m for m in models if value in (m.get("value"), m.get("resolvedModel"))), None)
         if model is not None and models and selected is None and not (engine == "api" and model == "default"):
@@ -1555,13 +1576,14 @@ class Manager:
             if effort is not None:
                 raise ValueError("Модель не поддерживает этот уровень размышления")
             effort = "default"
-        old_effort = old["effort"]
-        self.prefs.set(sid, model=model, mode=mode, effort=effort)
+        self.prefs.set(sid, model=model, mode=mode, effort=effort, orchestrator=lead)
         if model is not None or effort is not None:
             self.prefs.remember(sid, engine)
         worker = self.workers.get(sid)
         if worker is not None:
-            await worker.apply_prefs(model, mode, effort_changed=self.prefs.get(sid)["effort"] != old_effort)
+            new = self.prefs.get(sid)
+            await worker.apply_prefs(model, mode, effort_changed=new["effort"] != old["effort"]
+                                     or orchestrator.active(new.get("orchestrator")) != orchestrator.active(old.get("orchestrator")))
         prefs = self.prefs.get(sid)
         self.publish(sid, {"type": "prefs", "sid": sid, "prefs": prefs})
         return prefs

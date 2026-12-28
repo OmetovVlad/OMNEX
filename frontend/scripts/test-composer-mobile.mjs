@@ -117,6 +117,7 @@ try {
     const states = {
       'чат': view(),
       'новый чат': view({ items: [], folder: 'D:/Projects/очень-длинное-название-папки-проекта-для-проверки' }),
+      'оркестратор': view({ prefs: { model: 'opus', mode: 'bypassPermissions', effort: 'high', orchestrator: { on: true, model: 'sonnet', effort: 'medium' } } }),
       'Codex': view({ engine: 'codex', prefs: { model: null, mode: 'bypassPermissions', effort: 'max' } }),
       'API': view({ engine: 'api', prefs: { model: null, mode: 'bypassPermissions', effort: null } }),
       'очередь': view({ state: { running: true, queued: 3, model: null, started: null } }),

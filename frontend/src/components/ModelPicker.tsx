@@ -1,7 +1,8 @@
-import { Brain, Check, ChevronDown } from '../lib/icons'
+import { Brain, Check, ChevronDown, Network } from '../lib/icons'
 import { useRef, useState } from 'react'
 import { setPrefs, useSessionAccountId, useStore } from '../store'
 import { Dropdown } from './Dropdown'
+import { OrchestratorControl } from './OrchestratorControl'
 import type { ModelInfo, SessionView } from '../types'
 
 /** Чип верхней строки на телефоне: 36px на вид, 44px под пальцем (-5px с учётом рамки). */
@@ -120,6 +121,8 @@ export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: 
   const current = models.find((m) => m.value === value)
   const levels = current?.supportedEffortLevels || []
   const effort = view.prefs.effort
+  const claude = !isApi && view.engine !== 'codex'
+  const lead = claude && view.prefs.orchestrator?.on ? view.prefs.orchestrator : null
 
   return (
     <div className={chip ? 'flex min-w-[72px] flex-[0_1_auto]' : 'relative min-w-0'}>
@@ -132,6 +135,9 @@ export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: 
         <span title={effort ? `Размышление: ${EFFORT_LABELS[effort]}` : 'Размышление: авто'} className="flex shrink-0">
           <EffortBars effort={effort} />
         </span>
+        {lead && <span title={`Режим оркестратора: код пишет ${modelLabel(models, lead.model)}`} className="flex shrink-0 text-accent">
+          <Network size={14} aria-label="Режим оркестратора включён" />
+        </span>}
         {!chip && <ChevronDown size={12} className="shrink-0 opacity-60" />}
       </button>
       {open && (
@@ -159,6 +165,7 @@ export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: 
             </div>
             {levels.length > 0 && <EffortControl levels={levels} effort={effort} codex={view.engine === 'codex'} running={view.state.running}
               onChange={(l) => setPrefs(view.sid, { effort: l })} />}
+            {claude && models.length > 0 && <OrchestratorControl view={view} models={models} />}
         </Dropdown>
       )}
     </div>
@@ -166,18 +173,23 @@ export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: 
 }
 
 /** Уровень размышления — сегментированный переключатель: общая дорожка, выбранный сегмент приподнят. */
-function EffortControl({ levels, effort, codex, running, onChange }: { levels: string[]; effort?: string | null; codex: boolean; running: boolean; onChange: (level: string) => void }) {
+export function EffortControl({ levels, effort, codex, running, onChange, title = 'Уровень размышления', bare = false }: {
+  levels: string[]; effort?: string | null; codex: boolean; running: boolean; onChange: (level: string) => void
+  title?: string
+  bare?: boolean // уровень исполнителей внутри раздела «Оркестратор»: без рамки раздела и без «Авто»
+}) {
   const [hover, setHover] = useState<string | null>(null)
-  const options = ['default', ...levels]
   const selected = effort || 'default'
+  const options = bare && effort ? levels : ['default', ...levels]
   const shown = hover || selected
   const label = (l: string) => (l === 'default' ? 'Авто' : EFFORT_LABELS[l] || l)
   const hint = (l: string) => (l === 'default' ? (codex ? 'уровень из настроек Codex' : 'Claude сам решает, сколько думать') : EFFORT_HINTS[l] || '')
   const move = (step: number) => onChange(options[(options.indexOf(selected) + step + options.length) % options.length])
   return (
-    <div className="border-t border-line/60 px-3 pt-2.5 pb-3">
-      <div className="caption mb-2 flex items-center gap-1.5 px-0"><Brain size={12} /> Уровень размышления</div>
-      <div role="radiogroup" aria-label="Уровень размышления" className="flex gap-0.5 rounded-[calc(10px*var(--radius-scale,1))] border border-line/70 bg-bg p-[3px]"
+    <div className={bare ? 'mt-2.5' : 'border-t border-line/60 px-3 pt-2.5 pb-3'}>
+      {bare ? <div className="mb-1.5 text-[12px] text-muted">{title}</div>
+        : <div className="caption mb-2 flex items-center gap-1.5 px-0"><Brain size={12} /> {title}</div>}
+      <div role="radiogroup" aria-label={title} className="flex gap-0.5 rounded-[calc(10px*var(--radius-scale,1))] border border-line/70 bg-bg p-[3px]"
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); move(1) }
           else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); move(-1) }
