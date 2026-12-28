@@ -24,7 +24,7 @@ from typing import Any
 import claude_agent_sdk as sdk
 
 from .activity import detail_of, zone_of
-from .agents import TERMINAL, clip
+from .agents import OWN_SOURCES, TERMINAL, clip
 from .history import convert, result_text
 
 log = logging.getLogger(__name__)
@@ -264,7 +264,7 @@ class ClaudeAgents:
             return
         now = time.time()
         for node in reg.active(self.sid):
-            if node.get("source") != "delegation" and not node.get("background"):
+            if node.get("source") not in OWN_SOURCES and not node.get("background"):
                 reg.upsert(self.sid, node["id"], status="stopped" if interrupted else "completed")
         for node in list(reg._load(self.sid).values()):
             if node.get("kind") == "cron" and node.get("status") == "scheduled" and node.get("due") and node["due"] < now:
@@ -272,12 +272,12 @@ class ClaudeAgents:
 
     def pending(self) -> list[dict]:
         """Работа, которая живёт только в процессе CLI: фоновые субагенты, команды, пробуждения.
-        Поручения (delegation) идут в своих процессах и сюда не входят."""
+        Поручения (delegation, team) идут в своих процессах и сюда не входят."""
         reg = self.reg
         if reg is None:
             return []
         return [node for node in reg._load(self.sid).values()
-                if node.get("source") != "delegation" and node.get("status") in LIVE]
+                if node.get("source") not in OWN_SOURCES and node.get("status") in LIVE]
 
     def close(self) -> None:
         """Процесс CLI завершился: его фоновые задачи и пробуждения тоже."""

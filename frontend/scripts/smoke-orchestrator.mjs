@@ -18,6 +18,7 @@ try {
     const toggle = page.getByRole('switch', { name: 'Режим оркестратора' })
     const inProject = page.getByRole('switch', { name: 'Включать в новых чатах' })
     const workers = page.getByRole('radiogroup', { name: 'Модель исполнителей' })
+    const performer = page.getByLabel('Кто исполняет')
     const effort = page.getByRole('radiogroup', { name: 'Размышление исполнителей' })
     const shot = (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}-${viewport.width}.png` })
     const reopen = async () => {
@@ -46,6 +47,7 @@ try {
     assert.equal(await inProject.count(), 0)
     await toggle.click()
     await badge.waitFor()
+    assert.equal(await performer.inputValue(), 'claude|')
     assert.equal(await workers.getByRole('radio', { name: 'Sonnet' }).getAttribute('aria-checked'), 'true')
     assert.equal(await effort.getByRole('radio', { name: 'Средний' }).getAttribute('aria-checked'), 'true')
     assert.equal(await effort.getByRole('radio', { name: 'Авто' }).count(), 0)
@@ -55,7 +57,7 @@ try {
     await shot('on')
     await inProject.click()
     await page.getByText(/Проект «Демо» · Sonnet.*низкий/).waitFor()
-    assert.deepEqual((await project()).orchestrator, { on: true, model: 'sonnet', effort: 'low' })
+    assert.deepEqual((await project()).orchestrator, { on: true, engine: 'claude', account: null, model: 'sonnet', effort: 'low' })
 
     // настройки чата хранит сервер
     await reopen()
@@ -77,15 +79,17 @@ try {
     await inProject.waitFor({ state: 'detached' })
     assert.equal((await project()).orchestrator, null)
 
-    // первый чат всё ещё в режиме; у Codex режима нет
+    // первый чат всё ещё в режиме; режим, включённый в Claude, виден и после переключения на Codex
     await open(first)
     await badge.waitFor()
     await page.getByRole('button', { name: 'Агент для следующего сообщения' }).click()
     await page.getByRole('menuitem', { name: 'Codex', exact: true }).click()
     await page.waitForFunction(() => document.querySelector('textarea')?.placeholder.includes('Codex'))
-    assert.equal(await badge.count(), 0)
+    await badge.waitFor()
     await chip.click()
-    assert.equal(await toggle.count(), 0)
+    await toggle.waitFor()
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+    assert.equal(await performer.inputValue(), 'claude|')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Агент для следующего сообщения' }).click()
     await page.getByRole('menuitem', { name: 'Claude', exact: true }).click()

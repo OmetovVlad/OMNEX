@@ -21,7 +21,7 @@ import uuid
 from .codex_compact import compact_thread
 from .codex_context import read_context, read_rate_limits
 from .limit_waits import codex_limit
-from . import addons, codex_history
+from . import addons, codex_history, orchestrator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from .accounts import Account, NO_WINDOW, SYSTEM_DIR, cli_binary, kill_process, read_json, save_json
@@ -243,14 +243,35 @@ def _codex_cmd(account: Account | None = None) -> list[str]:
     return account.command() if account else [cli_binary("codex")]
 
 
+def is_team_worker(mgr, sid: str) -> bool:
+    team = getattr(mgr, "team", None)
+    return bool(team and team.is_worker(sid))
+
+
+def orchestrator_settings(mgr, sid: str) -> dict | None:
+    """Настройки режима оркестратора этой сессии; у исполнителя и в нетронутом чате — None."""
+    prefs = getattr(mgr, "prefs", None)
+    if prefs is None or is_team_worker(mgr, sid):
+        return None
+    return prefs.get(sid).get("orchestrator")
+
+
 def webapp_mcp_args(mgr, sid: str) -> list[str]:
-    args = []
-    for service, name, tools, timeout in (
+    worker = is_team_worker(mgr, sid)
+    lead = orchestrator.active(orchestrator_settings(mgr, sid))
+    bridges = [
         ("browser", "webapp_browser", ("browser",), 1900),
         ("delegation", "webapp_delegation", ("list_workers", "delegate"), 260),
         ("chat_files", "webapp_chat", ("send_files",), 120),
         ("chat_history", "webapp_chats", ("chats",), 60),
-    ):
+    ]
+    if worker:
+        bridges = bridges[:1]  # исполнителю из мостов OMNEX нужен только браузер
+    elif lead:
+        bridges[1] = ("team", "webapp_team", ("assign", "wait"), 1900)
+    # Встроенные субагенты Codex работают на модели ведущего, а исполнитель не делегирует дальше.
+    args = ["-c", "agents.enabled=false"] if worker or lead else []
+    for service, name, tools, timeout in bridges:
         bridge = getattr(mgr, service, None)
         if bridge is not None:
             args += mcp_cli_args(name, bridge.mcp_config(sid), tools, timeout)

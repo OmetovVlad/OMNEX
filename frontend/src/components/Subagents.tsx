@@ -1,11 +1,12 @@
 import { ArrowLeft, Bot, ChevronRight, Clock, Download, ListTree, Loader2, Square, Terminal, Timer, X, type LucideIcon } from '../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
-import { focusAgent, isActive, KIND_LABEL, loadAgentFeed, STATUS_LABEL, stopAgent, useAgentFeed, useAgents, useSessionAgents, useToolAgent } from '../agents'
+import { ACTIVE, focusAgent, isActive, KIND_LABEL, loadAgentFeed, STATUS_LABEL, stopAgent, useAgentFeed, useAgents, useSessionAgents, useToolAgent } from '../agents'
 import { ChatContext } from '../lib/chat-context'
 import { duration, plural, tokens, when } from '../lib/format'
 import { downloadFile } from '../lib/files'
+import { isPastCard } from '../lib/team-tools'
 import { openSessionAgent, toast, toggleTool, useStore } from '../store'
-import type { AgentNode, Item } from '../types'
+import type { AgentNode, AgentNodeStatus, Item } from '../types'
 import { ItemView } from './Items'
 import { CopyButton, Markdown } from './Markdown'
 import { Todos } from './ToolCard'
@@ -37,14 +38,15 @@ function spent(node: AgentNode, now: number): number | null {
 }
 
 function engineName(node: AgentNode) {
+  if (node.engine === 'api') return node.account_name || 'API'
   return node.engine === 'codex' ? 'Codex' : 'Claude'
 }
 
-/** Значки: фон, модель, токены, вызовы, время. */
-function Facts({ node, now }: { node: AgentNode; now: number }) {
-  const ms = spent(node, now)
-  const total = node.usage?.total_tokens
-  const tools = node.usage?.tool_uses
+/** Значки: фон, модель, токены, вызовы, время. past — без расхода: он уже от другого поручения. */
+function Facts({ node, now, past = false }: { node: AgentNode; now: number; past?: boolean }) {
+  const ms = past ? null : spent(node, now)
+  const total = past ? null : node.usage?.total_tokens
+  const tools = past ? null : node.usage?.tool_uses
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
       {node.background && node.kind === 'agent' && <span className="rounded-sm bg-surface2 px-1.5 text-muted">фон</span>}
@@ -80,12 +82,12 @@ export function StopAgentButton({ node, sid, small = false }: { node: AgentNode;
   )
 }
 
-function StatusIcon({ node }: { node: AgentNode }) {
+function StatusIcon({ node }: { node: Pick<AgentNode, 'kind' | 'status'> }) {
   const Icon = KIND_ICON[node.kind]
   return (
     <span className={`relative mt-[1px] shrink-0 ${STATUS_COLOR[node.status]}`} title={STATUS_LABEL[node.status]}>
       <Icon size={15} />
-      {isActive(node) && <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
+      {ACTIVE.includes(node.status) && <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
     </span>
   )
 }
@@ -97,8 +99,9 @@ export function AgentFeed({ sid, node, cwd }: { sid: string; node: AgentNode; cw
     loadAgentFeed(sid, node.id)
   }, [sid, node.id])
   // Codex в режиме exec: лента дочернего треда берётся из файла — обновляем, пока он работает
+  // (у делегированных и поручений оркестратора лента приходит сама)
   useEffect(() => {
-    if (!isActive(node) || node.engine !== 'codex' || node.source === 'delegation') return
+    if (!isActive(node) || node.engine !== 'codex' || node.source === 'delegation' || node.source === 'team') return
     const t = setInterval(() => loadAgentFeed(sid, node.id, true), 4000)
     return () => clearInterval(t)
   }, [sid, node.id, node.status, node.engine, node.source])
@@ -155,36 +158,47 @@ export function cleanReport(text: string | null | undefined): string {
 }
 
 /** Карточка вызова Agent/Task (Claude) или spawn_agent (Codex) в ленте чата. */
-export function SubagentCard({ item }: { item: Pick<Tool, 'id' | 'name' | 'input' | 'result'> }) {
+export function SubagentCard({ item, status }: {
+  item: Pick<Tool, 'id' | 'name' | 'input' | 'result'>
+  /** Исход поручения оркестратора по ответу assign. */
+  status?: AgentNodeStatus | null
+}) {
   const sid = useStore((s) => s.current)
   const cwd = useStore((s) => (sid ? s.views[sid]?.cwd ?? null : null))
   const node = useToolAgent(sid, item.id, item.input?.thread)
-  const active = node ? isActive(node) : !item.result
+  // исполнитель мог уже получить другое поручение: тогда ход и итог берём из самой карточки
+  const past = isPastCard(node, item.input?.prompt)
+  const live = past ? undefined : node
+  const state = live?.status ?? status
+  const active = live ? isActive(live) : !past && !status && !item.result
   const now = useNow(active)
   const [open, setOpen] = useState(false)
   const name = node?.name || item.input?.subagent_type || 'субагент'
-  const description = node?.description || item.input?.description || ''
-  const prompt = node?.prompt || item.input?.prompt
+  const description = live?.description || item.input?.description || ''
+  const prompt = live?.prompt || item.input?.prompt
   // итог из узла уже очищен от служебной обёртки CLI; сырой результат — если узла нет
-  const result = node?.summary || (node && isActive(node) ? '' : cleanReport(item.result?.text)) || ''
-  const failed = node ? node.status === 'failed' : !!item.result?.is_error
+  const result = live?.summary || (live && active ? '' : cleanReport(item.result?.text)) || ''
+  const failed = state ? state === 'failed' : !past && !!item.result?.is_error
+  // у субагента Codex описание — техническое имя; у поручения оркестратора — обычное название
+  const codexThread = node?.engine === 'codex' && node.source !== 'team'
   return (
     <div className="rounded-lg border border-line/70 bg-surface/40">
       <div className="flex items-start gap-2 px-3 py-2">
-        {node ? <StatusIcon node={node} /> : <Bot size={15} className={`mt-[1px] shrink-0 ${active ? 'text-accent' : failed ? 'text-bad' : 'text-ok'}`} />}
+        {state ? <StatusIcon node={{ kind: node?.kind ?? 'agent', status: state }} />
+          : <Bot size={15} className={`mt-[1px] shrink-0 ${past ? 'text-faint' : active ? 'text-accent' : failed ? 'text-bad' : 'text-ok'}`} />}
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="min-w-0 flex-1 text-left">
           <div className="flex flex-wrap items-baseline gap-x-1.5 text-[13px]">
             <span className="font-semibold text-fg">{name}</span>
-            {node?.engine === 'codex' && node.description && node.description !== name && <span className="font-mono text-[11px] text-faint">{node.description}</span>}
-            {description && node?.engine !== 'codex' && <span className="text-muted">· {description}</span>}
-            <span className={`text-[11px] ${node ? STATUS_COLOR[node.status] : 'text-faint'}`}>{node ? STATUS_LABEL[node.status] : active ? 'работает' : failed ? 'ошибка' : 'готово'}</span>
+            {codexThread && node.description && node.description !== name && <span className="font-mono text-[11px] text-faint">{node.description}</span>}
+            {description && !codexThread && <span className="text-muted">· {description}</span>}
+            <span className={`text-[11px] ${state ? STATUS_COLOR[state] : 'text-faint'}`}>{state ? STATUS_LABEL[state] : past ? '' : active ? 'работает' : failed ? 'ошибка' : 'готово'}</span>
           </div>
-          {node && <Facts node={node} now={now} />}
-          {node && active && node.action && (
-            <div className="mt-0.5 truncate text-xs text-muted"><span className="shimmer">{node.action}</span>{node.detail && <span className="font-mono text-faint"> · {node.detail}</span>}</div>
+          {node && <Facts node={node} now={now} past={past} />}
+          {live && active && live.action && (
+            <div className="mt-0.5 truncate text-xs text-muted"><span className="shimmer">{live.action}</span>{live.detail && <span className="font-mono text-faint"> · {live.detail}</span>}</div>
           )}
         </button>
-        {node && sid && <StopAgentButton node={node} sid={sid} small />}
+        {live && sid && <StopAgentButton node={live} sid={sid} small />}
         <button type="button" onClick={() => setOpen(!open)} title={open ? 'Свернуть' : 'Показать ленту субагента'}
           className="shrink-0 rounded-sm p-1 text-faint hover:bg-surface2 hover:text-fg">
           <ChevronRight size={14} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
