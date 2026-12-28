@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import httpx2
 
-from . import api_tools, skills
+from . import api_tools, orchestrator, skills
 from .config import norm_path
 
 if TYPE_CHECKING:
@@ -506,11 +506,13 @@ def system_prompt(cwd: str, tools: list[dict] | None, model: str = "", provider:
                  "и не выдавай себя за другую модель или другую компанию.\n")
     if not tools:
         return base + "Инструменты недоступны: отвечай по тексту разговора. Отвечай на языке пользователя."
+    edits = ("Перед правкой файла прочитай его; правь через Edit (точный уникальный фрагмент) или Write. "
+             if any(t["name"] == "Edit" for t in tools) else "")
     prompt = base + (
         f"Доступные инструменты: {names}.\n"
         "Работай с проектом сам через инструменты: не проси пользователя прислать файлы — найди и прочитай их "
-        "(Glob, Grep, Read). Для чтения и поиска не используй команды оболочки. Перед правкой файла прочитай его; "
-        "правь через Edit (точный уникальный фрагмент) или Write. Пути — абсолютные или относительно рабочей папки. "
+        "(Glob, Grep, Read). Для чтения и поиска не используй команды оболочки. "
+        f"{edits}Пути — абсолютные или относительно рабочей папки. "
         "Если инструмент вернул ошибку, исправь вызов и продолжай. Многошаговую работу веди по плану через TodoWrite: перед финальным ответом обязательно обнови план — отметь выполненные пункты completed, а неактуальные убери. "
         "Когда задача выполнена, кратко сообщи результат. Если вёл план через TodoWrite, к финальному ответу незавершённых пунктов остаться не должно. Отвечай на языке пользователя.")
     if "Chats" in names:
@@ -538,6 +540,8 @@ def job_parts(job: tuple) -> tuple[str, list[dict], list[str] | None, str | None
 
 class ApiWorker:
     """Агент API-провайдера с тем же интерфейсом, что runner.Worker и CodexWorker."""
+
+    lead = False  # ведущий режима оркестратора; определяется в начале хода
 
     def __init__(self, mgr: Manager, sid: str, data: dict):
         self.mgr, self.sid, self.data = mgr, sid, data
@@ -678,7 +682,12 @@ class ApiWorker:
             self._note(f"Модель {info['displayName']} не принимает изображения — отправлен только текст.")
         key = (account.id, model)
         protocol = self.mgr.api_protocols.get(key) or protocol_for(model)
-        tools = None if key in self.mgr.api_no_tools else api_tools.definitions()
+        team = getattr(self.mgr, "team", None)
+        is_worker = bool(team and team.is_worker(self.sid))
+        settings = None if is_worker else self.mgr.prefs.get(self.sid).get("orchestrator")
+        self.lead = bool(orchestrator.active(settings))
+        lead_text = "\n\n" + orchestrator.lead_prompt("api", settings) if self.lead else ""
+        tools = None if key in self.mgr.api_no_tools else api_tools.definitions(lead=self.lead, worker=is_worker)
         loop = asyncio.get_running_loop()
 
         transcript = self.data.setdefault("messages", [])
@@ -722,7 +731,8 @@ class ApiWorker:
                 user_message = messages[turn_start]
                 messages[turn_start] = {**user_message, "content": user_message["content"] + skill_context}
             return await asyncio.to_thread(stream_step, proto, account.base_url or "", account.token or "", model,
-                                           system_prompt(cwd, tl, model, account.name, folders), messages, imgs, turn_start, tl,
+                                           system_prompt(cwd, tl, model, account.name, folders) + (lead_text if tl else ""),
+                                           messages, imgs, turn_start, tl,
                                            self.cancel, emit, self.calls, limit[0])
 
         def close_streams() -> None:
@@ -852,6 +862,10 @@ class ApiWorker:
         item = self._add({"kind": "tool", "id": call["id"], "name": name, "input": args, "result": None})
         if "_invalid_json" in args:
             result = ("Аргументы инструмента — некорректный JSON. Повторите вызов с правильным JSON.", True)
+        elif self.lead and name in api_tools.EDIT_TOOLS:
+            result = (orchestrator.EDIT_DENIED, True)
+        elif self.lead and name in api_tools.TEAM_TOOLS:
+            result = await self._team_call(name, args)
         else:
             decision = self._decision(name, args, cwd, folders)
             if decision == "ask":
@@ -878,6 +892,18 @@ class ApiWorker:
                 result = await asyncio.to_thread(api_tools.run, name, args, cwd, self.cancel)
         self._patch(item["id"], result={"text": result[0], "is_error": result[1]})
         return result
+
+    async def _team_call(self, name: str, args: dict) -> tuple[str, bool]:
+        """Поручение исполнителям или ожидание их отчётов: без запроса разрешения."""
+        if self.cancel.is_set():
+            return "Остановлено пользователем", True
+        from .team import Call
+        try:
+            data = await self.mgr.team.call(Call(sid=self.sid, action=api_tools.TEAM_TOOLS[name],
+                                                 tasks=args.get("tasks") or []))
+        except ValueError as exc:
+            return str(exc), True
+        return json.dumps(data, ensure_ascii=False), bool(data.get("error"))
 
     async def _ask(self, name: str, args: dict, call_id: str, cwd: str, folders: tuple[str, ...] = ()) -> tuple[str, str | None]:
         token = secrets.token_urlsafe(9)
@@ -964,6 +990,8 @@ class ApiWorker:
         if getattr(self.mgr, "browser", None):
             self.mgr.browser.finish(self.sid)
         self.cancel.set()
+        if team := getattr(self.mgr, "team", None):
+            team.interrupt(self.sid)  # иначе ход висел бы в ожидании исполнителей
         self._deny_all("Пользователь остановил выполнение")
         for call in list(self.calls):
             await asyncio.to_thread(call.close)

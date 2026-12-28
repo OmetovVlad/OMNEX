@@ -121,8 +121,7 @@ export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: 
   const current = models.find((m) => m.value === value)
   const levels = current?.supportedEffortLevels || []
   const effort = view.prefs.effort
-  const claude = !isApi && view.engine !== 'codex'
-  const lead = claude && view.prefs.orchestrator?.on ? view.prefs.orchestrator : null
+  const lead = view.prefs.orchestrator?.on ? view.prefs.orchestrator : null
 
   return (
     <div className={chip ? 'flex min-w-[72px] flex-[0_1_auto]' : 'relative min-w-0'}>
@@ -165,7 +164,8 @@ export function ModelPicker({ view, chip = false }: { view: SessionView; chip?: 
             </div>
             {levels.length > 0 && <EffortControl levels={levels} effort={effort} codex={view.engine === 'codex'} running={view.state.running}
               onChange={(l) => setPrefs(view.sid, { effort: l })} />}
-            {claude && models.length > 0 && <OrchestratorControl view={view} models={models} />}
+            {models.length > 0 && <OrchestratorControl view={view} models={models}
+              current={isApi ? apiCurrent?.value || null : view.prefs.model || view.state.model} />}
         </Dropdown>
       )}
     </div>

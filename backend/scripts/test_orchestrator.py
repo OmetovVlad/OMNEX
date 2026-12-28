@@ -1,6 +1,7 @@
 """Режим оркестратора: настройки чата и проекта, параметры сессии, запрет правок ведущему."""
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -16,17 +17,20 @@ from app.config import Config
 from app.runner import Conn, Manager
 from test_background_turns import FakeCLI
 
-ON = {"on": True, "model": "sonnet", "effort": "medium"}
+ON = {"on": True, "engine": "claude", "account": None, "model": "sonnet", "effort": "medium"}
 OFF = {**ON, "on": False}
 MODELS = [{"value": "default", "supportedEffortLevels": ["low", "high"]},
           {"value": "opus", "supportedEffortLevels": ["low", "medium", "high"]},
           {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "supportedEffortLevels": ["low", "medium", "high"]},
           {"value": "haiku", "supportedEffortLevels": None}]
+CODEX_LIST = [{"value": "default", "supportedEffortLevels": ["low", "high"]},
+              {"value": "gpt-mini", "supportedEffortLevels": ["low", "medium"]}]
+API_LIST = [{"value": "vendor/model"}]
 
 
 class SettingsTests(unittest.TestCase):
     def test_check_accepts_known_models_only(self):
-        self.assertEqual(orchestrator.check({"on": True}, MODELS), {"on": True, "model": "sonnet", "effort": None})
+        self.assertEqual(orchestrator.check({"on": True}, MODELS), {**ON, "effort": None})
         self.assertEqual(orchestrator.check(ON, MODELS), ON)
         self.assertEqual(orchestrator.check(ON, []), ON)  # список моделей ещё не загружен
         # у модели нет уровней размышления: выбор модели важнее
@@ -34,6 +38,28 @@ class SettingsTests(unittest.TestCase):
         for bad in ({}, {"on": "yes"}, {**ON, "model": "gpt"}, {**ON, "model": "default"}, {**ON, "effort": 5}, [], "on"):
             with self.assertRaises(ValueError):
                 orchestrator.check(bad, MODELS)
+
+    def test_old_settings_mean_claude_and_no_account(self):
+        old = {"on": True, "model": "opus", "effort": "low"}
+        self.assertEqual(orchestrator.clean(old), {**old, "engine": "claude", "account": None})
+        self.assertEqual(orchestrator.clean({**old, "engine": None, "account": ""}), {**ON, **old})
+        for bad in ({**ON, "engine": "gemini"}, {**ON, "account": 5},
+                    {**ON, "engine": "codex", "model": ""}, {"on": True, "engine": "api"}):
+            self.assertIsNone(orchestrator.clean(bad))
+
+    def test_check_codex_and_api_models(self):
+        codex = {**ON, "engine": "codex", "model": "gpt-mini"}
+        self.assertEqual(orchestrator.check(codex, CODEX_LIST), codex)
+        self.assertIsNone(orchestrator.check({**codex, "effort": "high"}, CODEX_LIST)["effort"])
+        api = {**ON, "engine": "api", "account": "a_1", "model": "vendor/model"}
+        self.assertEqual(orchestrator.check(api, API_LIST), {**api, "effort": None})
+        with self.assertRaisesRegex(ValueError, "API-провайдера"):
+            orchestrator.check({**api, "account": None}, API_LIST)
+        for settings, models in ((codex, CODEX_LIST), (api, API_LIST)):
+            with self.assertRaisesRegex(ValueError, "из списка"):
+                orchestrator.check({**settings, "model": "unknown"}, models)
+            off = {**settings, "on": False, "account": None, "model": "unknown"}
+            self.assertEqual(orchestrator.check(off, models), off)
 
     def test_options_of_untouched_off_and_on(self):
         home = Path("C:/home") if sys.platform == "win32" else Path("/home")
@@ -50,10 +76,11 @@ class SettingsTests(unittest.TestCase):
 
 
 class GuardTests(unittest.IsolatedAsyncioTestCase):
-    async def decide(self, tool, data, model="sonnet", **event):
+    async def decide(self, tool, data, model="sonnet", native=True, **event):
         with tempfile.TemporaryDirectory() as home:
             data = {k: v.replace("~", home) if isinstance(v, str) else v for k, v in data.items()}
-            result = await orchestrator.guard(model, Path(home))({"tool_name": tool, "tool_input": data, **event}, None, None)
+            check = orchestrator.guard(model, Path(home), native)
+            result = await check({"tool_name": tool, "tool_input": data, **event}, None, None)
         return result.get("hookSpecificOutput") or {}
 
     async def test_lead_cannot_edit_project_but_worker_can(self):
@@ -62,6 +89,26 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.decide(tool, {key: str(Path.cwd() / "app.py")}, agent_id="a1"), {})
         for path in ("app.py", "~/../app.py", None):  # относительный путь, выход из папки аккаунта, нет пути
             self.assertEqual((await self.decide("Write", {"file_path": path}))["permissionDecision"], "deny")
+
+    async def test_subagents_of_lead_with_omnex_executors_only_read(self):
+        sub = {"native": False, "agent_id": "a1"}
+        for tool, key in (("Edit", "file_path"), ("Write", "file_path"), ("NotebookEdit", "notebook_path")):
+            result = await self.decide(tool, {key: str(Path.cwd() / "app.py")}, **sub)
+            self.assertEqual((result["permissionDecision"], result["permissionDecisionReason"]),
+                             ("deny", orchestrator.SUBAGENT_DENIED))
+            self.assertEqual(await self.decide(tool, {key: "~/plans/plan.md"}, **sub), {})
+        for data in ({"subagent_type": "Explore"}, {"subagent_type": "fork"}):
+            self.assertEqual(await self.decide("Agent", data, **sub), {})
+        # сам ведущий получает прежний отказ
+        result = await self.decide("Edit", {"file_path": str(Path.cwd() / "app.py")}, native=False)
+        self.assertEqual(result["permissionDecisionReason"], orchestrator.EDIT_DENIED)
+
+    async def test_options_pass_pair_kind_to_guard(self):
+        event = {"tool_name": "Write", "tool_input": {"file_path": str(Path.cwd() / "app.py")}, "agent_id": "a1"}
+        with tempfile.TemporaryDirectory() as home:
+            for native in (True, False):
+                hooks = orchestrator.options(ON, Path(home), native=native)["hooks"]["PreToolUse"][0].hooks
+                self.assertEqual(await hooks[0](event, None, None) == {}, native)
 
     async def test_lead_keeps_own_plans_and_memory(self):
         self.assertEqual(await self.decide("Write", {"file_path": "~/plans/plan.md"}), {})
@@ -168,10 +215,70 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.connections), 2)
         self.assertEqual(self.connections[-1].agents["worker"].model, "haiku")
 
-    async def test_only_claude_chats(self):
+    def lead_of(self, chat, engine):
+        return self.mgr.prefs.get(chat.data["agents"][engine]["sid"]).get("orchestrator")
+
+    async def test_codex_chat_turns_mode_on(self):
         chat = self.mgr.conversations.create("codex", str(self.folder), "codex")
-        with patch("app.runner.codex_models", return_value=[]), self.assertRaisesRegex(ValueError, "только с Claude"):
-            await self.mgr.set_prefs(chat.sid, None, None, lead=ON)
+        lead = {**ON, "engine": "codex", "model": "gpt-mini"}
+        with patch("app.runner.codex_models", return_value=CODEX_LIST):
+            prefs = await self.mgr.set_prefs(chat.sid, None, None, lead=lead)
+        self.assertEqual(prefs["orchestrator"], lead)
+
+    async def test_api_executor_uses_models_of_its_account(self):
+        with patch("app.providers.fetch_models", return_value=API_LIST):
+            account = await self.mgr.accounts.create_api("Провайдер", "https://provider.test/v1", "test-token")
+        chat = self.chat()
+        lead = {**ON, "engine": "api", "account": account.id, "model": "vendor/model"}
+        with patch("app.runner.providers.model_list", return_value=API_LIST):
+            with self.assertRaisesRegex(ValueError, "API-провайдера"):
+                await self.mgr.set_prefs(chat.sid, None, None, lead={**lead, "account": None})
+            with self.assertRaisesRegex(ValueError, "из списка"):
+                await self.mgr.set_prefs(chat.sid, None, None, lead={**lead, "model": "unknown"})
+            prefs = await self.mgr.set_prefs(chat.sid, None, None, lead=lead)
+        self.assertEqual(prefs["orchestrator"], {**lead, "effort": None})
+
+    async def test_mode_is_shared_by_agents_of_chat(self):
+        chat = self.chat()
+        await self.mgr.set_prefs(chat.sid, None, None, lead=ON)
+        chat.ensure_agent("codex")
+        self.assertEqual(self.lead_of(chat, "codex"), ON)
+        await self.mgr.set_prefs(chat.sid, None, None, lead={**ON, "model": "haiku"})
+        for engine in ("claude", "codex"):
+            self.assertEqual(self.lead_of(chat, engine)["model"], "haiku")
+        # выключенный режим тоже наследуется и не заменяется настройкой проекта
+        self.mgr.projects.set_orchestrator(self.project["id"], ON)
+        await self.mgr.set_prefs(chat.sid, None, None, lead=OFF)
+        with patch("app.providers.fetch_models", return_value=API_LIST):
+            await self.mgr.accounts.create_api("Провайдер", "https://provider.test/v1", "test-token")
+        chat.ensure_agent("api")
+        self.assertEqual(self.lead_of(chat, "api"), OFF)
+
+    async def test_other_agent_worker_gets_new_mode(self):
+        chat = self.chat()
+        chat.ensure_agent("codex")
+        worker = self.mgr.workers[chat.data["agents"]["claude"]["sid"]] = AsyncMock()
+        self.addCleanup(self.mgr.workers.clear)
+        chat.data["engine"] = "codex"  # текущий агент — Codex, воркер Claude остаётся «чужим»
+        await self.mgr.set_prefs(chat.sid, None, None, lead=ON)
+        worker.apply_prefs.assert_awaited_once_with(None, None, effort_changed=True)
+        await self.mgr.set_prefs(chat.sid, None, None, lead=ON)  # настройка не изменилась
+        worker.apply_prefs.assert_awaited_once()
+
+    async def test_new_codex_chat_of_project_starts_with_mode(self):
+        self.mgr.projects.set_orchestrator(self.project["id"], ON)
+        chat = self.mgr.conversations.create("codex", str(self.folder), "codex", project_id=self.project["id"])
+        self.assertEqual(chat.snapshot()["prefs"]["orchestrator"], ON)
+
+    async def test_codex_exec_has_no_mode(self):
+        self.mgr.projects.set_orchestrator(self.project["id"], ON)
+        with patch.dict(os.environ, {"CODEX_TRANSPORT": "exec"}):
+            chat = self.mgr.conversations.create("codex", str(self.folder), "codex", project_id=self.project["id"])
+            self.assertIsNone(self.lead_of(chat, "codex"))
+            with self.assertRaisesRegex(ValueError, "app-server"):
+                await self.mgr.set_prefs(chat.sid, None, None, lead=ON)
+            prefs = await self.mgr.set_prefs(chat.sid, None, None, lead=OFF)
+        self.assertEqual(prefs["orchestrator"], OFF)
 
     async def test_moved_chat_keeps_mode(self):
         chat = self.chat()

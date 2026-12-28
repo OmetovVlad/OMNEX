@@ -432,7 +432,7 @@ class Tracker:
 
         def close() -> None:
             for node in reg.active(self.worker.sid):
-                if node.get("engine") == "codex" and node.get("source") != "delegation":
+                if node.get("engine") == "codex" and node.get("source") not in ("delegation", "team"):
                     reg.upsert(self.worker.sid, node["id"], status="stopped" if stopped else "completed")
                     card = self.cards.get(node["id"])
                     if card and card in self.worker.index and self.worker.index[card].get("result") is None:

@@ -1,8 +1,10 @@
 import { Check, Circle, CircleDot, ChevronRight, FolderOpen } from '../lib/icons'
-import { openFiles } from '../store'
+import { openFiles, useStore } from '../store'
+import { useAgents } from '../agents'
 import { memo, useId, useState } from 'react'
 import { lineCount, plural, relPath } from '../lib/format'
 import { toolName, toolSummary } from '../lib/tools'
+import { ASSIGN_TOOLS, assignCards } from '../lib/team-tools'
 import type { Item, ToolResult } from '../types'
 import { Diff } from './Diff'
 import { SubagentCard } from './Subagents'
@@ -161,8 +163,27 @@ export function ToolBody({ item, compact = false }: { item: Pick<Tool, 'name' | 
 export const ToolCard = memo(function ToolCard({ item, cwd, waiting }: { item: Tool; cwd: string | null; waiting: boolean }) {
   if (item.name === 'Agent' || item.name === 'Task') return <SubagentCard item={item} />
   if (item.name === SEND_FILES) return <SentFiles item={item} />
+  if (ASSIGN_TOOLS.has(item.name)) return <AssignCard item={item} cwd={cwd} waiting={waiting} />
   return <PlainToolCard item={item} cwd={cwd} waiting={waiting} />
 })
+
+/** Поручения оркестратора: по карточке субагента на каждое, с живым узлом исполнителя. */
+function AssignCard({ item, cwd, waiting }: { item: Tool; cwd: string | null; waiting: boolean }) {
+  const sid = useStore((s) => s.current)
+  const nodes = useAgents((s) => (sid ? s.nodes[sid] : undefined))
+  const cards = waiting ? null : assignCards(item, Object.values(nodes || {}))
+  if (!cards) return <PlainToolCard item={item} cwd={cwd} waiting={waiting} />
+  return (
+    <div className="space-y-2">
+      {cards.map((card, i) => (
+        <SubagentCard key={i} status={card.status} item={{
+          id: `${item.id}#${i}`, name: 'Agent', result: card.result,
+          input: { thread: card.nodeId, description: card.title, prompt: card.prompt, subagent_type: card.worker },
+        }} />
+      ))}
+    </div>
+  )
+}
 
 function PlainToolCard({ item, cwd, waiting }: { item: Tool; cwd: string | null; waiting: boolean }) {
   const state = waiting ? 'wait' : !item.result ? 'run' : item.result.is_error ? 'err' : 'ok'

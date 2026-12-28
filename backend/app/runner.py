@@ -30,7 +30,7 @@ from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove
 from .conversations import Conversations
 from .projects import Projects, extra_folders
 from .activity import Activity
-from .agents import TERMINAL, Registry
+from .agents import OWN_SOURCES, TERMINAL, Registry
 from .agent_processes import AgentProcesses
 from .claude_agents import LIVE, ClaudeAgents, Loader as ClaudeAgentsLoader
 from .codex_agents import Loader as CodexAgentsLoader
@@ -40,10 +40,11 @@ from .codex import CodexWorker, Store as CodexStore, SubscriptionLimits, codex_m
 from .cli_updates import installed_version
 from .limit_resets import LimitResets
 from .limit_waits import LimitWaits, claude_limit
-from .codex_app import codex_modes, make_codex_worker
+from .codex_app import codex_modes, make_codex_worker, transport as codex_transport
 from .delegation import Delegation, SERVER as DELEGATION_SERVER
 from .chat_files import ChatFiles, SERVER as CHAT_SERVER, TOOL as CHAT_TOOL
 from .chat_history import ChatHistory, SERVER as HISTORY_SERVER, TOOL as HISTORY_TOOL
+from .team import Team, SERVER as TEAM_SERVER
 
 log = logging.getLogger(__name__)
 
@@ -431,14 +432,20 @@ class Worker:
         await asyncio.to_thread(self.mgr.accounts.prepare, self.account)
         if not self.new:
             await asyncio.to_thread(repair_transcript, self.sid)
+        team = getattr(self.mgr, "team", None)
+        is_worker = bool(team and team.is_worker(self.sid))  # исполнитель не делегирует и не читает чужие чаты
+        lead = orchestrator.active(prefs.get("orchestrator"))
+        native = orchestrator.native(lead, "claude", self.account.id) if lead else True
         mcp_servers = {}
-        if delegation := getattr(self.mgr, "delegation", None):
+        if not native and team:
+            mcp_servers[TEAM_SERVER] = team.mcp_config(self.sid)
+        elif not is_worker and (delegation := getattr(self.mgr, "delegation", None)):
             mcp_servers[DELEGATION_SERVER] = delegation.mcp_config(self.sid)
         if browser := getattr(self.mgr, "browser", None):
             mcp_servers["webapp_browser"] = browser.mcp_config(self.sid)
-        if chat_files := getattr(self.mgr, "chat_files", None):
+        if not is_worker and (chat_files := getattr(self.mgr, "chat_files", None)):
             mcp_servers[CHAT_SERVER] = chat_files.mcp_config(self.sid)
-        if chat_history := getattr(self.mgr, "chat_history", None):
+        if not is_worker and (chat_history := getattr(self.mgr, "chat_history", None)):
             mcp_servers[HISTORY_SERVER] = chat_history.mcp_config(self.sid)
         # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
         mcp_servers = {**addons.claude_mcp(), **mcp_servers}
@@ -470,7 +477,8 @@ class Worker:
             # без этого флага CLI отказывается переключаться в «Без вопросов» посреди сессии,
             # если она была запущена в другом режиме. Сам режим флаг не включает — только разрешает.
             extra_args={"allow-dangerously-skip-permissions": None},
-            **orchestrator.options(prefs.get("orchestrator"), self.account.home),
+            **orchestrator.options(prefs.get("orchestrator"), self.account.home, native=native),
+            **({"disallowed_tools": ["Agent", "Task", "AskUserQuestion"]} if is_worker else {}),
             **({"session_id": self.sid} if self.new else {"resume": self.sid}),
         )
         async with sdk.ClaudeSDKClient(options=options) as client:
@@ -652,7 +660,8 @@ class Worker:
             self.subagents.task(msg)
         elif isinstance(msg, sdk.RateLimitEvent):
             self.mgr.update_limits(self.account.id, msg.rate_limit_info.raw or {})
-            self.mgr.activity.quota_sample(self.sid, (self.mgr.limits_by.get(self.account.id) or {}).get("windows"))
+            if not ((team := getattr(self.mgr, "team", None)) and team.is_worker(self.sid)):  # скрытая сессия
+                self.mgr.activity.quota_sample(self.sid, (self.mgr.limits_by.get(self.account.id) or {}).get("windows"))
         elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "status" and msg.data.get("permissionMode"):
             self.cli_mode = msg.data["permissionMode"]
         elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "compact_boundary":
@@ -824,8 +833,9 @@ class Worker:
                 and self.cli_mode in (None, "bypassPermissions"))
 
     async def _can_use_tool(self, tool_name: str, tool_input: dict, ctx: sdk.ToolPermissionContext):
-        # делегирование и отправка файлов пользователю в чат не требуют подтверждения
+        # делегирование, поручения исполнителям и отправка файлов пользователю в чат не требуют подтверждения
         if tool_name in (f"mcp__{DELEGATION_SERVER}__list_workers", f"mcp__{DELEGATION_SERVER}__delegate",
+                         f"mcp__{TEAM_SERVER}__assign", f"mcp__{TEAM_SERVER}__wait",
                          f"mcp__{CHAT_SERVER}__{CHAT_TOOL}", f"mcp__{HISTORY_SERVER}__{HISTORY_TOOL}"):
             return sdk.PermissionResultAllow()
         if self._removal_allowed(tool_name, ctx.decision_reason):
@@ -908,6 +918,7 @@ class Manager:
         self.processes = AgentProcesses(cfg.data_dir / "agent-processes.json")
         self.agents.loaders = {"claude": ClaudeAgentsLoader(), "codex": CodexAgentsLoader(self.codex)}
         self.delegation = Delegation(self)
+        self.team = Team(self)
         self.chat_files = ChatFiles(cfg)
         self.limit_waits = LimitWaits(self)
         self.chat_history = ChatHistory(self)
@@ -946,6 +957,8 @@ class Manager:
 
     def session_folders(self, sid: str) -> tuple[str, ...]:
         """Все папки, доступные сессии: папки проекта для чата проекта, иначе только её папка."""
+        if (team := getattr(self, "team", None)) and team.is_worker(sid):
+            sid = team.lead_of(sid)  # исполнителю — папки владельца
         chat = self._chat_of(sid, self.conversations)
         if chat is not None:
             return self.folders_for(chat.data.get("cwd"), chat.data.get("projectId"))
@@ -957,6 +970,8 @@ class Manager:
 
     def session_skill_folders(self, sid: str) -> tuple[str, ...]:
         """Папки для проектных скиллов и агентов; пусто у простого чата — только личные."""
+        if (team := getattr(self, "team", None)) and team.is_worker(sid):
+            sid = team.lead_of(sid)
         chat = self._chat_of(sid, self.conversations)
         if chat is not None:
             if not chat.data.get("projectId") and not chat.data.get("folder"):
@@ -1066,7 +1081,8 @@ class Manager:
         job = self.accounts.jobs.get(account_id)
         if job and job.active:
             raise ValueError("Сначала завершите или отмените вход")
-        if self.delegation.account_in_use(account_id):
+        team = getattr(self, "team", None)
+        if self.delegation.account_in_use(account_id) or (team and team.account_in_use(account_id)):
             raise ValueError("Дождитесь окончания поручения на этом аккаунте")
         workers = [w for w in self.workers.values() if getattr(w.account, "id", None) == account_id]
         if any(w.busy or not w.queue.empty() or getattr(w, "pending_job", None) for w in workers):
@@ -1112,8 +1128,14 @@ class Manager:
 
     def publish(self, sid: str, msg: dict) -> None:
         event = msg.get("ev") or {}
+        team = getattr(self, "team", None)
+        if team and team.is_worker(sid):
+            team.observe(sid, msg)  # сессию исполнителя видно только узлом в реестре ведущего
+            return
         if event.get("op") == "state" and event.get("running") is False:
             self.delegation.end_turn(sid)
+            if team:
+                team.end_turn(sid)
         self.activity.observe(sid, msg)
         chat = self.conversations.owners.get(sid)
         if chat:
@@ -1128,6 +1150,12 @@ class Manager:
 
     def publish_all(self, msg: dict) -> None:
         child = msg.get("sid")
+        team = getattr(self, "team", None)
+        if team and child and team.is_worker(child):
+            if msg.get("type") != "attention":
+                return
+            child = team.lead_of(child)
+            msg = {**msg, "sid": child}
         chat = self.conversations.owners.get(child)
         if chat:
             if msg.get("type") == "status":
@@ -1222,7 +1250,8 @@ class Manager:
         if (self.running() or any(w.busy or not w.queue.empty() or getattr(w, "pending_job", None)
                                   or self.agents.active(w.sid) for w in workers)
                 or any(job.active and job.account.engine == engine for job in self.accounts.jobs.values())
-                or any(run.account.engine == engine for run in self.delegation.jobs.values())):
+                or any(run.account.engine == engine for run in self.delegation.jobs.values())
+                or ((team := getattr(self, "team", None)) and team.engine_in_use(engine))):
             raise ValueError("Дождитесь окончания работы агентов и входа в аккаунт.")
         ready = self.cli_paused[engine] = asyncio.Event()
         try:
@@ -1350,13 +1379,16 @@ class Manager:
         (resume_turns) и фоновые субагенты, команды и пробуждения Claude — они погибли вместе со старыми
         процессами CLI. Сессии с такой недавней работой запускаются снова, и агент получает поручение
         продолжить её. Чат, где прервалось и то и другое, получает одно поручение."""
+        team = getattr(self, "team", None)
+
         def scan() -> dict[str, list[dict]]:
             found = {}
             for path in self.agents.root.glob("*.json"):
-                if time.time() - path.stat().st_mtime > RESUME_WINDOW or path.stem in self.workers:
+                if (time.time() - path.stat().st_mtime > RESUME_WINDOW or path.stem in self.workers
+                        or (team and team.is_worker(path.stem))):
                     continue
                 nodes = [n for n in self.agents._read_nodes(path.stem)
-                         if n.get("engine", "claude") == "claude" and n.get("source") != "delegation"
+                         if n.get("engine", "claude") == "claude" and n.get("source") not in OWN_SOURCES
                          and n.get("status") in LIVE and (n.get("background") or n.get("kind") == "cron")]
                 if nodes:
                     found[path.stem] = nodes
@@ -1417,6 +1449,8 @@ class Manager:
     async def stop(self, sid: str, *, _native: bool = False) -> bool:
         if sid in self.workers:
             self.delegation.interrupt(sid)
+            if team := getattr(self, "team", None):
+                team.interrupt(sid)
         if getattr(self, "browser", None):
             self.browser.finish(sid)
         if not _native:
@@ -1528,13 +1562,39 @@ class Manager:
         if chat:
             sid = chat.active_sid
         worker = self.workers.get(sid)
-        return bool(worker and worker.resolve(token, choice, message, updated_input))
+        if worker and worker.resolve(token, choice, message, updated_input):
+            return True
+        team = getattr(self, "team", None)  # запрос исполнителя, показанный у ведущего
+        return bool(team and team.resolve(sid, token, choice, message, updated_input))
 
     def claude_models(self) -> list[dict]:
         try:
             return json.loads((self.cfg.data_dir / "models.json").read_text("utf-8"))
         except (OSError, ValueError):
             return []
+
+    def models_for(self, account) -> list[dict]:
+        if account.engine == "codex":
+            return codex_models(account)
+        if account.engine == "api":
+            return providers.model_list(account)
+        return self.claude_models()
+
+    def check_lead(self, value, sid: str | None = None) -> dict:
+        """Настройки режима оркестратора, проверенные по моделям аккаунта исполнителя."""
+        settings = orchestrator.clean(value)
+        if settings is None:
+            raise ValueError("Некорректные настройки режима оркестратора")
+        engine, account_id = settings["engine"], settings["account"]
+        if not settings["on"] or (engine == "api" and not account_id):
+            return orchestrator.check(settings, [])  # без аккаунта API check вернёт ошибку
+        if account_id:
+            account = self.accounts.require_ready(account_id, engine)
+        elif sid and self.engine_of(sid) == engine:
+            account = self.account_for(sid, engine)  # исполнитель работает на аккаунте чата
+        else:
+            account = self.accounts.for_engine(engine)
+        return orchestrator.check(settings, self.models_for(account))
 
     async def set_prefs(self, sid: str, model: str | None, mode: str | None, effort: str | None = None,
                         lead: dict | None = None) -> dict:
@@ -1553,9 +1613,9 @@ class Manager:
             if mode is not None and mode not in codex_modes():
                 raise ValueError("Режим недоступен для Codex: в режиме exec (CODEX_TRANSPORT=exec) нет запросов разрешений. "
                                  "Выберите доступ к проекту, только чтение или полный доступ")
-            models = codex_models(self.account_for(sid, "codex"))
+            models = self.models_for(self.account_for(sid, "codex"))
         elif engine == "api":
-            models = providers.model_list(self.account_for(sid, "api"))
+            models = self.models_for(self.account_for(sid, "api"))
             if effort not in (None, "default"):
                 raise ValueError("Уровень размышления для API-провайдеров не настраивается")
         else:
@@ -1563,9 +1623,9 @@ class Manager:
             if effort == "ultra":
                 raise ValueError("Claude не поддерживает этот уровень размышления")
         if lead is not None:
-            if engine != "claude":
-                raise ValueError("Режим оркестратора работает только с Claude")
-            lead = orchestrator.check(lead, models)
+            lead = self.check_lead(lead, sid)
+            if lead["on"] and engine == "codex" and codex_transport() == "exec":
+                raise ValueError("Режим оркестратора для Codex работает только через app-server")
         value = model if model is not None else old["model"] or "default"
         selected = next((m for m in models if value in (m.get("value"), m.get("resolvedModel"))), None)
         if model is not None and models and selected is None and not (engine == "api" and model == "default"):
@@ -1584,6 +1644,13 @@ class Manager:
             new = self.prefs.get(sid)
             await worker.apply_prefs(model, mode, effort_changed=new["effort"] != old["effort"]
                                      or orchestrator.active(new.get("orchestrator")) != orchestrator.active(old.get("orchestrator")))
+        if lead is not None and chat:  # режим общий для чата: его получают сессии всех движков
+            for other in [a["sid"] for a in chat.data["agents"].values() if a["sid"] != sid]:
+                before = orchestrator.active(self.prefs.get(other).get("orchestrator"))
+                self.prefs.set(other, orchestrator=lead)
+                worker = self.workers.get(other)
+                if worker is not None and before != orchestrator.active(lead):
+                    await worker.apply_prefs(None, None, effort_changed=True)
         prefs = self.prefs.get(sid)
         self.publish(sid, {"type": "prefs", "sid": sid, "prefs": prefs})
         return prefs
@@ -1631,6 +1698,8 @@ class Manager:
 
     def worker_done(self, worker: Worker) -> None:
         self.delegation.end_turn(worker.sid)
+        if (team := getattr(self, "team", None)) and not team.is_worker(worker.sid):
+            team.end_turn(worker.sid)
         if getattr(self, "browser", None):
             self.browser.finish(worker.sid)
         chat = self.conversations.owners.get(worker.sid)
@@ -1643,7 +1712,9 @@ class Manager:
         self.publish_all({"type": "sessions_changed"})
 
     def running(self) -> set[str]:
-        return ({sid for sid, w in self.workers.items() if w.busy and sid not in self.conversations.owners}
+        team = getattr(self, "team", None)
+        return ({sid for sid, w in self.workers.items() if w.busy and sid not in self.conversations.owners
+                 and not (team and team.is_worker(sid))}
                 | {c.sid for c in self.conversations.chats.values() if c.busy})
 
     def background(self) -> set[str]:
@@ -1657,6 +1728,8 @@ class Manager:
         self.shutting_down = True
         await self.limit_waits.shutdown()
         await self.delegation.close()
+        if team := getattr(self, "team", None):
+            await team.close()
         await self.accounts.shutdown()
         tasks = [c.task for c in self.conversations.chats.values() if c.task and not c.task.done()]
         tasks += [c.title_task for c in self.conversations.chats.values()

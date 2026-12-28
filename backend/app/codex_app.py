@@ -9,6 +9,9 @@
     threadId ≠ основного; элементы кладутся в реестр исполнителей mgr.agents;
   * остановка отдельного субагента: turn/interrupt его активного хода.
 
+Ведущий режима оркестратора сам файлы не правит: песочница read-only, а в bypass — approval untrusted,
+и сервер отклоняет fileChange, одобряя команды.
+
 Транспорт выбирается переменной окружения CODEX_TRANSPORT=app|exec (по умолчанию app).
 """
 
@@ -32,8 +35,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .accounts import NO_WINDOW, kill_process
-from . import addons
-from .codex import CODEX_HOME, CodexWorker, _codex_cmd, webapp_mcp_args
+from . import addons, orchestrator
+from .codex import CODEX_HOME, CodexWorker, _codex_cmd, orchestrator_settings, webapp_mcp_args
 
 if TYPE_CHECKING:
     from .runner import Manager
@@ -411,12 +414,15 @@ class CodexAppWorker(CodexWorker):
 
     async def _ensure_server(self) -> AppServer:
         # После установки или настройки аддона app-server перезапускается, чтобы подхватить его MCP.
+        # Так же и при смене роли ведущего: набор мостов задаётся аргументами запуска.
         if (self.server is not None and self.server.alive and self.server_account == self.account.id
-                and (getattr(self, "server_addons", 0) == addons.generation or self.child_turns)):
+                and (self.child_turns or (getattr(self, "server_addons", 0) == addons.generation
+                                          and getattr(self, "server_lead", False) == self._lead()))):
             return self.server
         if self.server is not None:
             old, self.server = self.server, None
             await asyncio.to_thread(old.kill)
+        lead = self._lead()
         args = _codex_cmd(self.account) + self._config_args() + ["app-server"]
         try:
             server = AppServer(args, self.cwd, {**self.account.process_env(), **addons.codex_mcp()[1]}, asyncio.get_running_loop(),
@@ -431,7 +437,7 @@ class CodexAppWorker(CodexWorker):
             await asyncio.to_thread(server.kill)
             raise RuntimeError(f"Codex app-server не запустился: {e}") from None
         self.server, self.server_account, self.loaded_thread = server, self.account.id, None
-        self.server_addons = addons.generation
+        self.server_addons, self.server_lead = addons.generation, lead
         return server
 
     def _on_exit(self, server: AppServer) -> None:
@@ -449,6 +455,9 @@ class CodexAppWorker(CodexWorker):
             self._end_auto(None)
 
     # --- настройки ---
+    def _lead(self) -> bool:
+        return bool(orchestrator.active(orchestrator_settings(self.mgr, self.sid)))
+
     def _settings(self) -> dict:
         prefs = self.mgr.prefs.get(self.sid)
         config: dict = {}
@@ -458,6 +467,7 @@ class CodexAppWorker(CodexWorker):
             pass
         mode = prefs["mode"]
         unattended = bool(self.data.get("job_id"))  # задание по расписанию: спросить некого
+        lead = mode != "plan" and self._lead()
         if mode == "plan":
             sandbox, policy = "read-only", {"type": "readOnly", "networkAccess": False}
             approval = "never"
@@ -467,8 +477,12 @@ class CodexAppWorker(CodexWorker):
             policy = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": network,
                       "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}
             approval = "never" if unattended else "untrusted" if mode == "default" else "on-request"
+            if lead:
+                sandbox, policy = "read-only", {"type": "readOnly", "networkAccess": network}
         else:
             sandbox, policy, approval = "danger-full-access", {"type": "dangerFullAccess"}, "never"
+            if lead:
+                approval = "untrusted"  # Codex спрашивает о каждой правке и команде: правки отклоняем
         model = prefs["model"] if prefs["model"] and prefs["model"] != "default" else config.get("model")
         effort = prefs["effort"] or config.get("model_reasoning_effort") or "medium"
         return {"mode": mode, "sandbox": sandbox, "policy": policy, "approval": approval, "model": model, "effort": effort}
@@ -522,6 +536,12 @@ class CodexAppWorker(CodexWorker):
                         "sandboxPolicy": s["policy"], "effort": s["effort"]}
         if s["model"]:
             params["model"] = s["model"]
+        settings = orchestrator_settings(self.mgr, self.sid)
+        if settings is not None:
+            # Неизменившийся текст Codex сам не повторяет, а новый добавляет и в начатый тред.
+            value = (orchestrator.lead_prompt("codex", settings) if orchestrator.active(settings)
+                     else orchestrator.LEAD_OFF)
+            params["additionalContext"] = {"omnex_orchestrator": {"kind": "application", "value": value}}
         turn: dict | None = None
         try:
             try:
@@ -876,7 +896,7 @@ class CodexAppWorker(CodexWorker):
             return
         try:
             for node in reg.active(self.sid):
-                if node.get("engine") == "codex" and node.get("source") != "delegation":
+                if node.get("engine") == "codex" and node.get("source") not in ("delegation", "team"):
                     reg.upsert(self.sid, node["id"], status=status, can_stop=False)
         except Exception:
             log.exception("Codex %s: закрытие субагентов", self.sid)
@@ -1069,6 +1089,8 @@ class CodexAppWorker(CodexWorker):
         s = self._settings()
         thread = p.get("threadId")
         kind = method.split("/")[1] if method.startswith("item/") else "elicitation"
+        if kind == "fileChange" and self._lead():
+            return self._decision(kind, p, "deny")
         auto = None
         if s["mode"] == "bypassPermissions":
             auto = "allow"

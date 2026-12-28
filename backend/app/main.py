@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config, norm_path
-from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, orchestrator, theme_assets, ui_prefs
+from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, providers, theme_assets, ui_prefs
 from . import argus
 from .accounts import cli_binary, read_json, save_json
 from .cli_updates import CliUpdates
@@ -36,6 +36,7 @@ from .codex_app import codex_modes
 from .browser import Browser, BrowserError
 from .chat_files import IMAGE_TYPES, AUDIO_TYPES, VIDEO_TYPES
 from .delegation import Call as DelegationCall, Team as DelegationTeam
+from .team import Call as TeamCall
 from .projects_migrate import log_summary, migrate as migrate_projects, needs_migration
 from .webapp_tasks import RETRY_REASONS, RETRY_SCOPES, WebAppTasks
 from .runner import Conn, Manager
@@ -385,11 +386,12 @@ def _folder_in_use(path: str) -> bool:
         if folder and norm_path(folder) == key:
             return True
     for row in mgr.codex.list():
-        if row.get("cwd") and norm_path(row["cwd"]) == key:
+        if row.get("cwd") and norm_path(row["cwd"]) == key and not mgr.team.is_worker(row["id"]):
             return True
     for file in (cfg.data_dir / "api_sessions").glob("*.json"):
         data = read_json(file, None)
-        if isinstance(data, dict) and data.get("cwd") and norm_path(data["cwd"]) == key:
+        if (isinstance(data, dict) and data.get("cwd") and norm_path(data["cwd"]) == key
+                and not mgr.team.is_worker(file.stem)):
             return True
     return False
 
@@ -456,7 +458,7 @@ class ProjectOrchestrator(BaseModel):
 @app.put("/api/projects/{project_id}/orchestrator", dependencies=[Depends(require_auth)])
 async def project_orchestrator(project_id: str, body: ProjectOrchestrator) -> dict:
     try:
-        settings = orchestrator.check(body.orchestrator, mgr.claude_models()) if body.orchestrator else None
+        settings = mgr.check_lead(body.orchestrator) if body.orchestrator else None
         return mgr.projects.set_orchestrator(project_id, settings)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
@@ -493,13 +495,13 @@ async def sessions(cwd: str | None = None, limit: int | None = None, projectId: 
     if cwd is not None and not cfg.path_allowed(cwd):
         raise HTTPException(403, "Папка не разрешена")
     items = await asyncio.to_thread(sessinfo.list_sessions, cwd, None)
-    items = [s for s in items if _listed_workspace(s.cwd)]
+    items = [s for s in items if _listed_workspace(s.cwd) and not mgr.team.is_worker(s.session_id)]
     await asyncio.to_thread(mgr.accounts._scan_desktop)
     running = mgr.running()
     out = [_session_dict(s, running, mgr.account_ids(s.session_id)) for s in items]
     codex_sessions = await asyncio.to_thread(mgr.codex.list)
     for c in codex_sessions:
-        if c["empty"] or not _listed_workspace(c["cwd"]) or (cwd is not None and os.path.normcase(os.path.normpath(c["cwd"])) != os.path.normcase(os.path.normpath(cwd))):
+        if c["empty"] or mgr.team.is_worker(c["id"]) or not _listed_workspace(c["cwd"]) or (cwd is not None and os.path.normcase(os.path.normpath(c["cwd"])) != os.path.normcase(os.path.normpath(cwd))):
             continue
         accounts = mgr.account_ids(c["id"])
         out.append({"id": c["id"], "title": c["title"], "cwd": c["cwd"], "updated": c["updated"], "created": c["created"],
@@ -1002,7 +1004,7 @@ async def delegation_models(account: str) -> list[dict]:
     if selected.engine == "claude":
         models = cached_models()
         return models + [row for row in FALLBACK_MODELS if not any(m["value"] == row["value"] for m in models)]
-    raise HTTPException(400, "Выберите аккаунт Claude или Codex")
+    return providers.model_list(selected)
 
 
 @app.post("/api/delegation/agent")
@@ -1013,6 +1015,18 @@ async def delegation_agent(body: DelegationCall, request: Request) -> dict:
         raise HTTPException(401, "Нет доступа к делегированию")
     try:
         return await mgr.delegation.call(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.post("/api/team/agent")
+async def team_agent(body: TeamCall, request: Request) -> dict:
+    supplied = request.headers.get("authorization", "").encode("utf-8")
+    expected = f"Bearer {mgr.team.token(body.sid)}".encode("ascii")
+    if not hmac.compare_digest(supplied, expected):
+        raise HTTPException(401, "Нет доступа к поручениям")
+    try:
+        return await mgr.team.call(body)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 

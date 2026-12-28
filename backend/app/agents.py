@@ -7,9 +7,11 @@
 (транскрипты субагентов Claude, rollout-файлы дочерних тредов Codex).
 
 Узел:
-  id           ключ: tool_use_id вызова Agent (Claude), id дочернего треда (Codex), id задачи
+  id           ключ: tool_use_id вызова Agent (Claude), id дочернего треда (Codex), id задачи,
+               id скрытой сессии исполнителя (team)
   sid          сессия воркера, которой принадлежит узел
-  engine       claude | codex
+  engine       claude | codex | api
+  source       delegation | team — запущен самим OMNEX (лента: живая или сохранённая в feed)
   kind         agent | shell | cron
   parent       id родительского узла или None (запустил основной агент)
   tool_use_id  id карточки вызова в ленте чата (без префикса общего чата)
@@ -46,6 +48,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 ACTIVE = ("pending", "running", "waiting")
+OWN_SOURCES = ("delegation", "team")  # исполнителей запускает сам OMNEX, а не CLI сессии
 TERMINAL = ("completed", "failed", "stopped")
 MAX_ITEMS = 600          # элементов в живой ленте одного субагента
 MAX_NODES = 200          # узлов на сессию: старые завершённые выбрасываются
@@ -272,7 +275,7 @@ class Registry:
     def finish_all(self, sid: str, status: str = "stopped", *, background: bool = False) -> None:
         """Ход закончился: синхронные субагенты не могут работать дальше. Фоновые — только если background."""
         for node in list(self._load(sid).values()):
-            if (node.get("source") != "delegation" and node.get("status") in ACTIVE
+            if (node.get("source") not in OWN_SOURCES and node.get("status") in ACTIVE
                     and (background or not node.get("background"))):
                 self.upsert(sid, node["id"], status=status)
 
@@ -315,7 +318,7 @@ class Registry:
         if node is None:
             raise KeyError(node_id)
         live = self.items.get((sid, node_id))
-        if node.get("source") == "delegation":
+        if node.get("source") in OWN_SOURCES:
             return copy.deepcopy(live or node.get("feed") or [])
         loader = self.loaders.get(node.get("engine") or self._engine(sid))
         disk: list[dict] = []
@@ -349,7 +352,9 @@ class Registry:
         if out:
             self._send(sid, {"type": "agents", "nodes": out})
             activity = getattr(self.mgr, "activity", None)
-            if activity is not None:
+            team = getattr(self.mgr, "team", None)
+            # фоновые задачи самого исполнителя не должны вывести его скрытую сессию в «офис»
+            if activity is not None and not (team and team.is_worker(sid)):
                 activity.agents_changed(sid)
 
     def _send(self, sid: str, msg: dict) -> None:
@@ -396,6 +401,9 @@ class Registry:
             raise ValueError("Исполнитель уже завершён")
         if node.get("source") == "delegation":
             await self.mgr.delegation.stop(sid, node)
+            return
+        if node.get("source") == "team":
+            await self.mgr.team.stop(sid, node)
             return
         worker = self.mgr.workers.get(sid)
         stop = getattr(worker, "stop_agent", None) if worker is not None else None

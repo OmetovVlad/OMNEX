@@ -1,5 +1,6 @@
 import type { AgentEngine, Item } from '../types'
 import { SEND_FILES } from './sent-files.ts'
+import { ASSIGN_TOOLS } from './team-tools.ts'
 
 type Tool = Extract<Item, { kind: 'tool' }>
 type Thinking = Extract<Item, { kind: 'thinking' }>
@@ -18,7 +19,7 @@ export type ChatEntry =
 
 // Поручения субагентам — отдельными карточками: у них своя лента и статус.
 // Присланные агентом файлы — часть ответа, их не прячем в свёрнутые действия.
-const STANDALONE = new Set(['Agent', 'Task', SEND_FILES])
+const STANDALONE = new Set(['Agent', 'Task', SEND_FILES, ...ASSIGN_TOOLS])
 
 // Форматируем только целый ответ Codex. В старых сохранённых чатах он тоже лежит
 // как обычный текст. Внутри message возможны Markdown и неэкранированные < и &.
