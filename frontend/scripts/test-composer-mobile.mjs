@@ -115,6 +115,21 @@ try {
       assert.ok(attachBox.y + attachBox.height <= fieldTop, 'скрепка над полем ввода')
       assert.ok(attachBox.x + attachBox.width <= modeBox.x, 'скрепка слева от переключателя режима')
       assert.ok(Math.abs(attachBox.y + attachBox.height / 2 - (modeBox.y + modeBox.height / 2)) < 1, 'скрепка в одной строке с режимом')
+      // Поле ввода — плавающая полупрозрачная «пилюля» с размытием фона, как в ChatGPT.
+      const look = await composer.evaluate((el) => {
+        const s = getComputedStyle(el)
+        return { bg: s.backgroundColor, blur: s.backdropFilter }
+      })
+      const alpha = Number(look.bg.match(/rgba?\([^)]*?,\s*([\d.]+)\)$/)?.[1] ?? '1')
+      assert.ok(alpha > 0.2 && alpha < 0.95, `фон поля полупрозрачный: ${look.bg}`)
+      assert.match(look.blur, /blur\(/, 'фон поля размывается')
+      const float = await page.evaluate(() => {
+        const chat = document.querySelector('.chat-scroll')
+        const box = document.querySelector('.composer').getBoundingClientRect()
+        return { pad: parseFloat(getComputedStyle(chat).paddingBottom), chatBottom: chat.getBoundingClientRect().bottom, composerTop: box.top }
+      })
+      assert.ok(float.pad >= 60, 'у ленты есть нижний отступ под полем')
+      assert.ok(float.composerTop < float.chatBottom, 'поле плавает поверх ленты')
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()

@@ -578,11 +578,28 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   --composer-r: min(calc(22px * var(--radius-scale, 1)), 24px, var(--island-radius, 24px));
   --composer-pad: max(8px, calc(var(--composer-r) - 16px));
 }
+/* Нижняя группа чата: на ПК — обычный столбец, на телефоне плавает поверх ленты (см. ниже). */
+.chat-bottom { display: flex; flex-direction: column; }
 /* На телефоне скруглён только верх поля — тоже не больше 20 px. */
 @media (max-width: 767px) {
-  .composer-dock { padding: 4px 10px max(6px, var(--sab)); }
+  /* Поле ввода и нижние панели плавают поверх ленты, как в ChatGPT: лента идёт до самого низа. */
+  .chat-bottom { position: absolute; inset: auto 0 0; z-index: 30; pointer-events: none; }
+  .chat-bottom > :not(.chat-jump) { pointer-events: auto; }
+  .chat-scroll { padding-bottom: var(--chat-bottom-h, 84px); }
+  .composer-dock { padding: 4px 12px max(8px, var(--sab)); }
   .composer-dock.keyboard-open { padding-bottom: 4px; }
-  .composer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 2px 4px; border: 1px solid var(--color-line); border-radius: 26px; }
+  /* Слабая тёмная тонировка и размытие того, что под полем (в светлой теме — светлая). */
+  .composer {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 2px 4px;
+    border: 1px solid rgb(255 255 255 / .10); border-radius: 26px;
+    background: rgb(16 16 18 / .46);
+    box-shadow: 0 10px 30px -12px rgb(0 0 0 / .55);
+    -webkit-backdrop-filter: blur(20px) saturate(1.35); backdrop-filter: blur(20px) saturate(1.35);
+  }
+  html[data-theme='light'] .composer { border-color: var(--color-line); background: rgb(255 255 255 / .62); box-shadow: 0 8px 24px -12px rgb(20 22 28 / .22); }
+  .composer[data-expanded] { background: rgb(18 18 20 / .78); }
+  html[data-theme='light'] .composer[data-expanded] { background: rgb(255 255 255 / .86); }
+  .composer.border-accent { border-color: var(--color-accent); }
   .composer-settings, .composer-extra { display: none; }
   .composer[data-expanded] .composer-settings, .composer[data-expanded] .composer-extra { display: flex; grid-column: 1 / -1; }
   .composer-settings { margin-bottom: 5px; }

@@ -290,6 +290,7 @@ function Empty({ view, cwd }: { view: SessionView; cwd: string | null }) {
 
 export function Chat({ view }: { view: SessionView }) {
   const scroller = useRef<HTMLDivElement>(null)
+  const bottom = useRef<HTMLDivElement>(null)
   // true — держим ленту у низа, пока агент пишет. Любой жест вверх снимает это,
   // и лента стоит там, где её оставили, пока сами не вернутся к низу
   const stick = useRef(true)
@@ -441,6 +442,22 @@ export function Chat({ view }: { view: SessionView }) {
     setShowDown(false)
   }, [sentId])
 
+  // На телефоне поле ввода и нижние панели плавают поверх ленты — отдаём ленте их высоту,
+  // чтобы последний ответ не прятался под ними. На ПК это правило не действует.
+  useLayoutEffect(() => {
+    const el = bottom.current
+    const root = el?.parentElement
+    if (!el || !root) return
+    const apply = () => root.style.setProperty('--chat-bottom-h', `${el.offsetHeight}px`)
+    apply()
+    const observer = new ResizeObserver(apply)
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      root.style.removeProperty('--chat-bottom-h')
+    }
+  }, [])
+
   // подгрузка ранних элементов без прыжка позиции
   const showEarlier = () => {
     const el = scroller.current
@@ -453,7 +470,7 @@ export function Chat({ view }: { view: SessionView }) {
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
+    <div className="relative flex h-full min-w-0 flex-1 flex-col">
       <Header view={view} />
       {job && <JobTabs view={view} job={job} />}
       <ChatContext value={place}>
@@ -497,32 +514,35 @@ export function Chat({ view }: { view: SessionView }) {
         )}
       </div>
       </ChatContext>
-      <div className="pointer-events-none relative z-10">
-        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2">
-          {showDown && (
-            <button
-              type="button"
-              className="pointer-events-auto rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg pointer-coarse:p-2.5"
-              aria-label="К последнему сообщению"
-              title="К последнему сообщению"
-              onClick={() => {
-                stick.current = true
-                const el = scroller.current
-                if (selectedText(el)) document.getSelection()?.removeAllRanges()
-                if (el) el.scrollTop = el.scrollHeight
-              }}
-            >
-              <ChevronDown size={16} />
-            </button>
-          )}
-          <SelectionBar key={view.sid} feed={scroller} sid={view.sid} />
+      {/* На телефоне вся нижняя группа плавает поверх ленты (см. .chat-bottom в index.css). */}
+      <div ref={bottom} className="chat-bottom">
+        <div className="chat-jump pointer-events-none relative z-10">
+          <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2">
+            {showDown && (
+              <button
+                type="button"
+                className="pointer-events-auto rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg pointer-coarse:p-2.5"
+                aria-label="К последнему сообщению"
+                title="К последнему сообщению"
+                onClick={() => {
+                  stick.current = true
+                  const el = scroller.current
+                  if (selectedText(el)) document.getSelection()?.removeAllRanges()
+                  if (el) el.scrollTop = el.scrollHeight
+                }}
+              >
+                <ChevronDown size={16} />
+              </button>
+            )}
+            <SelectionBar key={view.sid} feed={scroller} sid={view.sid} />
+          </div>
         </div>
+        <AgentsStrip sid={view.sid} />
+        <TodoPanel items={view.items} />
+        <LimitWaitBar view={view} />
+        <ContextWarning view={view} cwd={cwd} />
+        <Composer key={view.sid} view={view} />
       </div>
-      <AgentsStrip sid={view.sid} />
-      <TodoPanel items={view.items} />
-      <LimitWaitBar view={view} />
-      <ContextWarning view={view} cwd={cwd} />
-      <Composer key={view.sid} view={view} />
     </div>
   )
 }
