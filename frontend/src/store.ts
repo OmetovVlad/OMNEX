@@ -9,7 +9,7 @@ import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus } from './update'
 import { chatSessions, hiddenFromProjects, jobKey, projectKey, projectOfSession, sessionFolder } from './lib/sessions'
-import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, HiddenProject, Item, Job, KnownFolder, LimitWait, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
+import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, HiddenProject, Item, Job, KnownFolder, LimitWait, Meta, OfficeAgent, OfficeEvent, Orchestrator, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
 import { applyServerPrefs } from './lib/synced'
 import { handleScenariosMessage, loadScenarios, parseScenarioHash, routeHash, setScenarioRoute } from './scenarios/store'
 import type { ScenarioRoute } from './scenarios/types'
@@ -993,6 +993,13 @@ export async function removeProjectFolder(id: string, path: string): Promise<Pro
 
 export async function setProjectPrimary(id: string, path: string): Promise<Project> {
   const project = await api<Project>(`/api/projects/${id}/primary`, { method: 'POST', json: { path } })
+  replaceProject(project)
+  return project
+}
+
+/** Режим оркестратора для новых чатов проекта; null — новые чаты начинают без него. */
+export async function setProjectOrchestrator(id: string, orchestrator: Orchestrator | null): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}/orchestrator`, { method: 'PUT', json: { orchestrator } })
   replaceProject(project)
   return project
 }

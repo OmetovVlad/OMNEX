@@ -491,7 +491,17 @@ class Conversation:
             elif engine == "api":
                 self.mgr.api.create(sid, self.data["cwd"])
             self.mgr.prefs.initialize(sid, engine)
+            if engine == "claude":
+                self._project_orchestrator()
         return agents[engine]["sid"]
+
+    def _project_orchestrator(self) -> None:
+        """Новый чат проекта начинает с режима оркестратора, если он включён в проекте."""
+        projects = getattr(self.mgr, "projects", None)
+        project = projects.get(self.data.get("projectId")) if projects and self.data.get("projectId") else None
+        agent = self.data["agents"].get("claude")
+        if agent and project and project.get("orchestrator"):
+            self.mgr.prefs.set(agent["sid"], orchestrator=project["orchestrator"])
 
     def set_folder(self, folder: str | None, project_id: str | None = None):
         if self.items or self.busy or not self.queue.empty() or (self.task and not self.task.done()):
@@ -509,6 +519,7 @@ class Conversation:
                     data["cwd"] = cwd
                     self.mgr.api.save(data)
         self.data.update(cwd=cwd, folder=folder, projectId=project_id or None)
+        self._project_orchestrator()
         self.save()
 
     async def move(self, folder: str | None, project_id: str | None = None):
@@ -566,7 +577,7 @@ class Conversation:
         self.mgr.accounts.bind(new, self.data.get("accounts", {}).get("claude"))
         self.mgr.prefs.initialize(new, "claude")
         if prefs:
-            self.mgr.prefs.set(new, **{k: v for k, v in prefs.items() if k in ("model", "mode", "effort") and v is not None})
+            self.mgr.prefs.set(new, **{k: v for k, v in prefs.items() if k in ("model", "mode", "effort", "orchestrator") and v is not None})
 
     def _publish_snapshot(self) -> None:
         self.mgr._publish(self.sid, self.snapshot())

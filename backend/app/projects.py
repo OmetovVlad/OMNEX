@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from . import orchestrator
 from .accounts import save_json
 from .config import norm_path
 
@@ -113,6 +114,8 @@ class Projects:
             "folders": folders,
             "hidden": hidden,
             "hiddenAt": at if hidden else None,
+            # режим оркестратора для новых чатов проекта; None — новые чаты начинают без него
+            "orchestrator": orchestrator.active(orchestrator.clean(record.get("orchestrator"))),
             "createdAt": record.get("createdAt") if isinstance(record.get("createdAt"), int) else now,
             "updatedAt": record.get("updatedAt") if isinstance(record.get("updatedAt"), int) else now,
         }
@@ -251,6 +254,7 @@ class Projects:
                 "folders": [{"path": path, "primary": index == 0} for index, path in enumerate(checked)],
                 "hidden": bool(hidden),
                 "hiddenAt": (hidden_at or now) if hidden else None,
+                "orchestrator": None,
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -326,6 +330,17 @@ class Projects:
                 raise ValueError("Папки нет в проекте")
             for folder in item["folders"]:
                 folder["primary"] = folder is target
+            item["updatedAt"] = int(time.time() * 1000)
+            self._write()
+            result = self._copy(item)
+        self._notify()
+        return result
+
+    def set_orchestrator(self, project_id: str, settings: dict | None) -> dict:
+        """Режим оркестратора для новых чатов проекта; уже созданные чаты не меняются."""
+        with self.lock:
+            item = self._find(project_id)
+            item["orchestrator"] = orchestrator.active(settings)
             item["updatedAt"] = int(time.time() * 1000)
             self._write()
             result = self._copy(item)

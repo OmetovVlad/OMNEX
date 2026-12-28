@@ -31,7 +31,9 @@ export type RunState = {
 }
 /** Чат остановлен лимитом подписки и продолжится сам, until — в секундах. */
 export type LimitWait = { until: number; engine: Engine; account: string }
-export type Prefs = { model: string | null; mode: string; effort: string | null }
+/** Режим оркестратора: model и effort — у исполнителей, ведёт работу модель чата. */
+export type Orchestrator = { on: boolean; model: string; effort: string | null }
+export type Prefs = { model: string | null; mode: string; effort: string | null; orchestrator?: Orchestrator }
 
 export type SessionInfo = {
   unsent?: boolean // черновик с набранным сообщением или вложениями в этой вкладке
@@ -97,6 +99,8 @@ export type ProjectFolder = { path: string; primary: boolean }
 export type Project = {
   id: string; name: string; folders: ProjectFolder[]
   hidden: boolean; hiddenAt: number | null; createdAt: number; updatedAt: number
+  /** С какими настройками режима оркестратора начинаются новые чаты проекта. */
+  orchestrator?: Orchestrator | null
 }
 /** Папка из PROJECT_ROOTS и её подпапки — подсказки в выборе папки (старый плоский скан). */
 export type KnownFolder = { path: string; name: string; root: boolean }
