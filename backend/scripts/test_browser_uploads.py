@@ -4,17 +4,19 @@ import base64
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 # `from app import main` in the fixture must never touch the production data folder.
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="webapp-test-data-"))
@@ -53,6 +55,14 @@ def attach(browser, viewer, key):
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
 
 
+def png(width, height):
+    """A plain grey PNG of the given size."""
+    chunk = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = (b'\0' + b'\x80' * width) * height
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
 class UploadMCPTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='webapp-upload-')
@@ -83,6 +93,8 @@ class UploadMCPTests(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.post('/api/browser/agent')(main.browser_agent)
         app.get('/fixture')(lambda: HTMLResponse(HTML))
+        self.served = png(300, 300)
+        app.get('/served.png')(lambda: Response(self.served, media_type='image/png'))
         self.server = uvicorn.Server(uvicorn.Config(app, log_level='error', lifespan='off'))
         self.server_task = asyncio.create_task(self.server.serve(sockets=[self.sock]))
         while not self.server.started:
@@ -183,6 +195,48 @@ class UploadMCPTests(unittest.IsolatedAsyncioTestCase):
         # Source files are unchanged.
         self.assertEqual(self.first.read_bytes(), PNG)
         self.assertEqual(self.second.read_bytes(), PNG)
+
+    async def test_save_image_writes_new_file_only_inside_allowed_roots(self):
+        await self.call('navigate', url=self.url)
+        # A generated picture shown twice from one blob:, a picture served by the site and an icon.
+        await self.page().evaluate("""async () => {
+          const c = document.createElement('canvas'); c.width = 300; c.height = 400;
+          c.getContext('2d').fillRect(0,0,300,400);
+          const blob = await new Promise(r => c.toBlob(r,'image/png')); const url = URL.createObjectURL(blob);
+          const add = (src,alt) => new Promise(r => { const i = new Image(); i.onload = r; i.alt = alt; i.src = src; document.querySelector('dialog').append(i); });
+          await add(url,'Generated'); await add(url,'Backdrop'); await add('/served.png','Served');
+          c.width = c.height = 32; await add(c.toDataURL(),'Icon');
+        }""")
+        snap = await self.call('snapshot')
+        self.assertEqual([(i['text'], i['width'], i['height']) for i in snap['images']],
+                         [('Generated', 300, 400), ('Served', 300, 300)])
+        generated, served = (i['ref'] for i in snap['images'])
+        for ref, name, magic in ((generated, 'фото 1.png', b'\x89PNG'), (generated, 'photo.jpg', b'\xff\xd8\xff')):
+            result = await self.call('save_image', ref=ref, path=str(self.media / name))
+            self.assertEqual((result['status'], result['width'], result['height']), ('image_saved', 300, 400))
+            self.assertTrue((self.media / name).read_bytes().startswith(magic))
+            self.assertEqual(result['size'], (self.media / name).stat().st_size)
+        # The file of the site is stored byte for byte.
+        await self.call('save_image', ref=served, path=str(self.media / 'served.png'))
+        self.assertEqual((self.media / 'served.png').read_bytes(), self.served)
+        button = next(e['ref'] for e in snap['elements'] if e['text'] == 'Caption')
+        for ref, path, code in [
+            (generated, str(self.first), 'file_exists'),
+            (generated, str(self.media / 'a.svg'), 'unsupported_type'),
+            (generated, 'relative.png', 'invalid_paths'),
+            (generated, str(self.media / 'нет' / 'a.png'), 'missing_folder'),
+            (generated, str(Path(self.root.anchor) / 'closed.png'), 'forbidden_file'),
+            (button, str(self.media / 'a.png'), 'not_image'),
+            ('old-r1', str(self.media / 'a.png'), 'stale_ref'),
+        ]:
+            with self.subTest(code=code):
+                result = await self.call('save_image', ref=ref, path=path)
+                self.assertEqual((result['code'], result['status']), (code, 'not_performed'))
+        self.assertEqual(self.first.read_bytes(), PNG)
+        self.assertFalse((self.media / 'a.png').exists())
+        await self.page().evaluate("document.querySelector('img[alt=Generated]').remove()")
+        result = await self.call('save_image', ref=generated, path=str(self.media / 'a.png'))
+        self.assertEqual(result['code'], 'stale_ref')
 
     async def test_unreadable_file_rejects_entire_batch_before_selection(self):
         await self.call('navigate', url=self.url)

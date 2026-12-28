@@ -85,6 +85,23 @@
 
 `status=not_performed` означает отказ до передачи. `status=outcome_unknown` означает, что действие могло сработать: при тайм-ауте Playwright, сбое соединения или другой неопределённости сначала проверяйте страницу. Автоматически повторять загрузку или публикацию нельзя. Для самого `upload_files` неизвестный результат также содержит `tab`, `url`, `ref` и метаданные файлов. MCP не принимает JS-код, base64 или CDP-команды от агента.
 
+## Сохранение картинки со страницы
+
+Скачиваний в браузере нет. Готовую картинку (например, сгенерированную на chatgpt.com под входом пользователя)
+агент сохраняет действием `save_image`:
+
+```json
+{"action":"save_image","ref":"<ref из snapshot.images>","path":"D:/Projects/my-site/img/src/cover.png"}
+```
+
+`snapshot.images` перечисляет загруженные видимые картинки от 256×256: `ref`, `text` (alt), `width`, `height`, `bounds`.
+Копии одного адреса показаны один раз, максимум 20 последних. `path` — абсолютный путь нового PNG/JPG/JPEG
+в существующей папке внутри `PROJECT_ROOTS`; существующий файл не перезаписывается.
+Если картинка на сайте уже в нужном формате, сохраняется исходный файл, иначе кадр того же размера.
+Ответ: `{"status":"image_saved","path","size","width","height"}`.
+Ошибки: `stale_ref`, `not_image`, `invalid_paths`, `unsupported_type`, `forbidden_file`, `missing_folder`, `file_exists`,
+`image_protected`, `image_unreadable`, `write_failed`. Действие доступно только агентам, не панели.
+
 ## Результаты заданий
 
 Задания Claude и Codex выполняет сервер WebApp (Claude Code CLI и Codex CLI), данные лежат в `data/claude-jobs.json` и `data/codex-jobs.json`. Синхронизации с заданиями Claude Desktop больше нет.
