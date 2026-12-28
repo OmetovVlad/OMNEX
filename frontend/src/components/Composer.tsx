@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Mic, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
+import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Mic, Monitor, Plus, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
 import { useTeamSize } from './DelegationTeam'
 import { ComposerAddons } from './ComposerAddons'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
@@ -101,6 +101,7 @@ export function Composer({ view }: { view: SessionView }) {
   const mobile = useIsMobile()
   const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
   const ref = useRef<HTMLTextAreaElement>(null)
+  const [expanded, setExpanded] = useState(false)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   useEffect(() => {
     const input = ref.current
@@ -406,7 +407,7 @@ export function Composer({ view }: { view: SessionView }) {
   )
 
   return (
-    <div className="shrink-0 md:safe-bottom md:px-6 md:pt-2">
+    <div className={`composer-dock shrink-0 md:safe-bottom md:px-6 md:pt-2 ${keyboardOpen ? 'keyboard-open' : ''}`}>
       <div className="relative mx-auto layout-content">
         {slashQuery !== null && (
           <div className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-[45vh] overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-2xl">
@@ -435,7 +436,8 @@ export function Composer({ view }: { view: SessionView }) {
           </div>
         )}
         <div
-          className={`composer rounded-t-2xl border-t bg-surface ${keyboardOpen ? 'pb-1' : 'pb-[max(0.25rem,var(--sab))]'} shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
+          data-expanded={mobile && expanded || undefined}
+          className={`composer rounded-t-2xl border-t bg-surface shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
@@ -451,13 +453,13 @@ export function Composer({ view }: { view: SessionView }) {
         >
           {mobile && (
             // z-[2]: иначе поле ввода перекрывает нижние 4px области касания чипов
-            <div className="relative z-[2] flex flex-col gap-2.5 px-2 pt-2">
+            <div className="composer-settings relative z-[2] flex flex-col gap-2.5 px-2 pt-2">
               {folderControl && <div className="flex min-w-0">{folderControl}</div>}
               <div className="flex min-w-0 items-center gap-1.5">{settingsControls}</div>
             </div>
           )}
           {(files.length > 0 || docs.length > 0) && (
-            <div className="flex gap-2 overflow-x-auto px-3 pt-3 md:px-[var(--composer-pad)] md:pt-[var(--composer-pad)]">
+            <div className="composer-attachments flex gap-2 overflow-x-auto px-3 pt-3 md:px-[var(--composer-pad)] md:pt-[var(--composer-pad)]">
               {docs.map((d) => (
                 <div key={d.id} className="relative flex h-16 w-44 shrink-0 items-center gap-2 rounded-lg border border-line bg-bg px-2.5">
                   {d.uploaded ? <FileText size={20} className="shrink-0 text-accent" /> : <Loader2 size={20} className="shrink-0 animate-spin text-faint" />}
@@ -488,7 +490,9 @@ export function Composer({ view }: { view: SessionView }) {
               ))}
             </div>
           )}
-          <div className="relative">
+          {mobile && <button className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
+            aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Plus size={20} /></button>}
+          <div className="composer-input relative">
             {hasSkill && <div ref={mirror} aria-hidden="true"
               className={`${INPUT_STYLE} pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-transparent [scrollbar-gutter:stable]`}>
               {draftParts.map((part, i) => part.skill ? <span key={i} className="rounded bg-accent/20 ring-1 ring-accent/25">{part.text}</span> : part.text)}{'\u200b'}
@@ -552,9 +556,9 @@ export function Composer({ view }: { view: SessionView }) {
               className={`${INPUT_STYLE} relative block max-h-[40vh] resize-none bg-transparent outline-none placeholder:text-faint ${hasSkill ? '[scrollbar-gutter:stable]' : ''}`}
             />
           </div>
-          <div className="flex items-center gap-1 px-2 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
+          <div className="composer-controls flex items-center gap-1 px-2 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
             {/* на телефоне кнопки сжимаются до 36px и помещаются без прокрутки */}
-            <div className="flex min-w-0 flex-1 items-center md:flex-wrap md:gap-0.5 md:[&>*]:shrink-0">
+            <div className="composer-extra flex min-w-0 flex-1 items-center md:flex-wrap md:gap-0.5 md:[&>*]:shrink-0">
             {!mobile && folderControl}
             <input
               ref={fileRef}
@@ -635,9 +639,9 @@ export function Composer({ view }: { view: SessionView }) {
             {!mobile && <span aria-hidden="true" className="mx-1 h-4 w-px bg-line" />}
             {!mobile && settingsControls}
             </div>
-            <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1 md:gap-2">
+            <div className="composer-send ml-auto flex shrink-0 items-center gap-0.5 pl-1 md:gap-2">
               {!mobile && view.state.queued > 0 && <span className="text-xs text-faint">в очереди: {view.state.queued}</span>}
-              {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
+              {view.engine !== 'api' && <div className={mobile && !expanded ? 'hidden' : 'contents'}><LimitsBadge engine={view.engine || 'claude'} sid={view.sid} /></div>}
               {speechSupported && (
                 <button
                   type="button"

@@ -1,10 +1,12 @@
-import { lazy, Suspense, useRef, type CSSProperties } from 'react'
-import { closeTool, toggleTool, useStore, type WorkspaceTool } from '../store'
+import { lazy, Suspense, useEffect, useRef, type CSSProperties } from 'react'
+import { closeTool, toggleTool, toggleToolDrawer, useStore, type WorkspaceTool } from '../store'
 import { clampSize } from '../lib/layout'
 import { resetPanelSize, setPanelSize, useLayout } from '../lib/layout-store'
 import { useElementSize } from '../lib/use-element-size'
 import { usePcName } from '../lib/pc'
 import { inTelegram } from '../lib/telegram'
+import { useDrawerSwipe } from '../lib/use-drawer-swipe'
+import { useIsMobile, useScrollLock } from './Sheet'
 import { BrowserPanel } from './BrowserPanel'
 import { FileExplorer } from './FileExplorer'
 import { GitPanel } from './GitPanel'
@@ -38,6 +40,18 @@ export function WorkspaceTools() {
   const railPrefs = useAppearance((s) => s.tools)
   const fileRequest = useStore((s) => s.fileRequest)
   const rail = useRef<HTMLElement>(null)
+  const mobile = useIsMobile()
+  const open = useStore((s) => s.toolDrawer)
+  const sidebar = useStore((s) => s.sidebar)
+  const offset = useDrawerSwipe(rail, mobile && !sidebar, open, toggleToolDrawer, 'right')
+  useScrollLock(mobile && open)
+  useEffect(() => {
+    if (!open) return
+    if (!mobile) { toggleToolDrawer(false); return }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') toggleToolDrawer(false) }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [mobile, open])
   const available = useElementSize(rail, { parent: true })
   const sizes = useLayout((s) => s.sizes)
   const sidebarWidth = clampSize(sizes.sidebar, { min: 220, max: Math.min(480, available.width * .35) })
@@ -79,13 +93,17 @@ export function WorkspaceTools() {
         : active === 'argus' ? <ArgusPanel onClose={close} />
         : <FileExplorer openRequest={fileRequest} onClose={close} />}
     </aside>}
-    <nav ref={rail} aria-label="Инструменты" className="app-tool-rail" data-place={places?.rail}>
+    {mobile && (open || offset !== null) && <div className="drawer-backdrop fixed inset-0 z-[39] bg-black/50"
+      style={offset === null ? undefined : { opacity: 1 - offset / (rail.current?.offsetWidth || 1) }}
+      onClick={() => toggleToolDrawer(false)} />}
+    <nav ref={rail} inert={mobile && !open} data-open={open || undefined}
+      style={offset === null ? undefined : { translate: `${offset}px 0`, visibility: 'visible', transition: 'none' }} aria-label="Инструменты" className="app-tool-rail" data-place={places?.rail}>
       {visibleItems(railTools, railPrefs).map(({ id, label: name, icon, addon: a }) => {
         // «Рабочий ПК» заодно показывает, на связи ли компьютер, где работают агенты
         const label = id === 'files' ? `${pc} · ${CONN[conn].text}` : name
         return <button key={id} type="button" data-tool={id}
           aria-label={label} aria-pressed={active === id} aria-expanded={active === id} aria-controls={active === id ? 'workspace-tool-panel' : undefined}
-          onClick={() => toggleTool(id as WorkspaceTool)} className={`workspace-tool ${active === id ? 'is-active' : ''}`}>
+          onClick={() => { toggleTool(id as WorkspaceTool); if (mobile) toggleToolDrawer(false) }} className={`workspace-tool ${active === id ? 'is-active' : ''}`}>
           {icon}
           {id === 'files' && <span aria-hidden="true" className={`workspace-tool-dot ${CONN[conn].dot}`} />}
           {a && !a.settings.configured && <span aria-hidden="true" className="workspace-tool-dot bg-warn" />}

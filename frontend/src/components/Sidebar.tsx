@@ -22,7 +22,7 @@ import { inTelegram } from '../lib/telegram'
 import { availableReleases, isUpdating, openUpdate, useUpdate } from '../update'
 import { useAnyRunning, useWaitingCount } from '../scenarios/store'
 import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, primaryFolder, sessionFolder, visibleSessions } from '../lib/sessions'
-import { closeTool, deleteSession, logout, newSession, openProjectDialog, removeProject, renameSession, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, setSessionFolder, toast, toggleAccounts, toggleProviders, toggleSidebar, useAwaitingChats, useChatSessions, useStore } from '../store'
+import { closeTool, deleteSession, logout, newSession, openProjectDialog, removeProject, renameSession, restoreProject, setEngine, openAgents, openJobs, openScenarios, openOffice, openSessionAgent, openSkills, select, setChatFilter, setDefaultAccount, setSessionFolder, toast, toggleAccounts, toggleProviders, toggleSidebar, toggleToolDrawer, useAwaitingChats, useChatSessions, useStore } from '../store'
 import { FolderPicker } from './FolderPicker'
 
 const MENU_ROW = 'flex w-full items-center gap-2.5 px-4 py-3 text-left hover:bg-surface2 md:mx-1 md:w-[calc(100%-0.5rem)] md:rounded-md md:px-2.5 md:py-[7px]'
@@ -453,7 +453,8 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const agentPanelOpen = useStore((s) => s.activeTool === 'agents')
   const open = useStore((s) => s.sidebar)
   const mobile = useIsMobile()
-  const offset = useDrawerSwipe(panel, mobile, open, toggleSidebar)
+  const toolsOpen = useStore((s) => s.toolDrawer)
+  const offset = useDrawerSwipe(panel, mobile && !toolsOpen, open, toggleSidebar)
   useScrollLock(open && mobile)
   const page = useStore((s) => s.page)
   const navPrefs = useAppearance((s) => s.nav)
@@ -674,6 +675,7 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
         </div>
         <div className="drawer-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
         <div className="shrink-0 space-y-0.5 px-2 pt-2 pb-1">
+          {mobile && <button className={NAV} onClick={() => toggleToolDrawer(true)}><ListFilter size={16} /> Инструменты</button>}
           {visibleItems(NAV_ITEMS, navPrefs).map(({ id }) => {
             if (id === 'jobs') return (
               <button key={id} onClick={openJobs} className={`${NAV} ${inJobs ? 'bg-surface2 text-fg' : 'text-muted'}`}>

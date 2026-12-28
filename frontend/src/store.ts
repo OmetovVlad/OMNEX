@@ -35,6 +35,7 @@ type Store = {
   views: Record<string, SessionView>
   drafts: Record<string, Draft> // новые чаты до их появления в списке сервера
   toast: Toast | null
+  toolDrawer: boolean
   sidebar: boolean
   page: 'chat' | 'jobs' | 'skills' | 'agents' | 'office' | 'scenarios'
   office: { agents: Record<string, OfficeAgent>; feed: OfficeEvent[]; loaded: boolean }
@@ -92,6 +93,7 @@ export const useStore = create<Store>(() => ({
   views: {},
   drafts: loadDrafts(),
   toast: null,
+  toolDrawer: false,
   sidebar: false,
   page: 'chat',
   office: { agents: {}, feed: [], loaded: false },
@@ -1045,7 +1047,8 @@ export const openGallery = (images: LightboxImage[], index = 0) =>
   set({ lightbox: images.length ? { images, index: Math.min(Math.max(0, index), images.length - 1) } : null })
 export const closeLightbox = () => set({ lightbox: null })
 
-export const toggleSidebar = (v?: boolean) => set({ sidebar: v ?? !get().sidebar })
+export const toggleSidebar = (v?: boolean) => set({ sidebar: v ?? !get().sidebar, toolDrawer: false })
+export const toggleToolDrawer = (open: boolean) => set({ toolDrawer: open, sidebar: false })
 
 // ---------- возможности сессии: скиллы, команды, агенты, MCP, контекст ----------
 const capsCache: Record<string, { at: number; data: Caps }> = {}

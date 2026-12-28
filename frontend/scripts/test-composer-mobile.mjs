@@ -88,6 +88,11 @@ try {
     const model = composer.locator('button:has(> [title^="Размышление"])')
     const send = composer.getByRole('button', { name: /^(Отправить|Поставить в очередь)/ })
     await show(view())
+    if (mobile) {
+      const box = await composer.boundingBox()
+      assert.ok(box.x >= 8 && box.height <= 56, 'Свернутое поле занимает одну строку')
+      await composer.getByRole('button', { name: 'Действия и настройки сообщения' }).tap()
+    }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
 
@@ -101,6 +106,7 @@ try {
       // Переход через границу переносит чипы, но не пересоздаёт поле ввода.
       await page.locator('textarea').evaluate((el) => { el.dataset.mark = 'same' })
       await page.setViewportSize({ width: 390, height: 844 })
+      await composer.getByRole('button', { name: 'Действия и настройки сообщения' }).click()
       await page.waitForFunction(() => {
         const text = document.querySelector('.composer textarea')
         const chip = document.querySelector('.composer button[title*="Shift+Tab"]')
@@ -117,8 +123,8 @@ try {
     await page.evaluate(() => document.documentElement.style.setProperty('--sab', '34px'))
     const waitForGap = (gap) => page.waitForFunction((gap) => {
       const composer = document.querySelector('.composer')
-      const send = composer.querySelector('button[aria-label="Отправить"]')
-      return Math.abs(composer.getBoundingClientRect().bottom - send.getBoundingClientRect().bottom - gap) < 1
+      const dock = composer.closest('.composer-dock')
+      return Math.abs(dock.getBoundingClientRect().bottom - composer.getBoundingClientRect().bottom - gap) < 1
     }, gap)
     await waitForGap(34)
     await composer.locator('textarea').focus()
@@ -143,15 +149,27 @@ try {
       assert.equal(await backdrop.count(), 0)
     }
     for (const closeX of [200, width - 15]) {
-      await swipe(8, 320, 160, 2)
+      await swipe(54, 320, 160, 2)
       await backdrop.waitFor()
       await page.waitForFunction(() => Math.abs(document.querySelector('.app-sidebar').getBoundingClientRect().left) < 1)
       await swipe(closeX, 320, -150, 2)
       await backdrop.waitFor({ state: 'detached' })
     }
+    const rail = page.getByRole('navigation', { name: 'Инструменты' })
+    assert.equal(await rail.isVisible(), false)
+    await swipe(width - 54, 320, -150, 2)
+    await rail.waitFor()
+    await swipe(width - 160, 320, 140, 0)
+    await rail.waitFor({ state: 'hidden' })
+    await swipe(width - 54, 320, -150, 2)
+    await rail.locator('[data-tool="files"]').tap()
+    await rail.waitFor({ state: 'hidden' })
+    const panel = page.locator('.app-files-panel')
+    assert.equal(Math.round((await panel.boundingBox()).width), width)
+    await panel.getByRole('button', { name: 'Закрыть проводник' }).click()
     await mode.tap()
     await page.locator('.sheet-body').waitFor()
-    await swipe(8, 320, 160, 2)
+    await swipe(54, 320, 160, 2)
     assert.equal(await backdrop.count(), 0)
     await page.keyboard.press('Escape')
 
