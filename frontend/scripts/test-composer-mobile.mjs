@@ -148,8 +148,11 @@ try {
       await swipe(8, 320, dx, dy)
       assert.equal(await backdrop.count(), 0)
     }
+    const leftBoundary = Math.floor(width * 0.4)
+    await swipe(leftBoundary + 1, 320, 160, 2)
+    assert.equal(await backdrop.count(), 0)
     for (const closeX of [200, width - 15]) {
-      await swipe(54, 320, 160, 2)
+      await swipe(leftBoundary, 320, 160, 2)
       await backdrop.waitFor()
       await page.waitForFunction(() => Math.abs(document.querySelector('.app-sidebar').getBoundingClientRect().left) < 1)
       await swipe(closeX, 320, -150, 2)

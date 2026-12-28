@@ -52,7 +52,8 @@ export function useDrawerSwipe(panel: RefObject<HTMLElement | null>, mobile: boo
       if (document.querySelector('.sheet-backdrop, [aria-modal=true]') || ownsGesture(target)) return
       startX = e.touches[0].clientX
       const edgeDistance = side === 'left' ? startX : window.innerWidth - startX
-      if (open ? !(panel.current.contains(target) || target.closest('.drawer-backdrop')) : edgeDistance > Math.min(96, window.innerWidth / 4)) return
+      const startZone = side === 'left' ? window.innerWidth * 0.4 : Math.min(96, window.innerWidth / 4)
+      if (open ? !(panel.current.contains(target) || target.closest('.drawer-backdrop')) : edgeDistance > startZone) return
       tracking = true
       startY = e.touches[0].clientY
       width = panel.current.getBoundingClientRect().width
