@@ -122,7 +122,7 @@
   &nbsp;
   <img src="docs/images/phone-diff.png" alt="OMNEX на телефоне: правки и тесты" width="32%">
 </p>
-<p align="center"><sub>На телефоне и в Telegram — тот же интерфейс</sub></p>
+<p align="center"><sub>На телефоне свайп вправо от левого края открывает меню. Свайп влево по меню или затемнению закрывает его.</sub></p>
 
 > Скриншоты сняты на демо-данных: `backend/scripts/demo_server.py` и `backend/scripts/readme_shots.py`.
 

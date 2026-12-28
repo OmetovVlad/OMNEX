@@ -1,0 +1,66 @@
+import { useEffect, useState, type RefObject } from 'react'
+
+/** Вкладки, галереи, прокрутка кода и выделение текста обрабатывают жест самостоятельно. */
+function ownsGesture(target: Element) {
+  if (target.closest('input, textarea, select, [contenteditable=true], .swiper, .xterm')) return true
+  for (let el: Element | null = target; el && el !== document.body; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth + 1 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowX)) return true
+  }
+  return Boolean(window.getSelection()?.toString())
+}
+
+export function useDrawerSwipe(panel: RefObject<HTMLElement | null>, mobile: boolean, open: boolean, setOpen: (open: boolean) => void) {
+  const [offset, setOffset] = useState<number | null>(null)
+  useEffect(() => {
+    if (!mobile) return
+    let startX = 0, startY = 0, width = 0, started = 0
+    let dragging = false
+
+    function reset() {
+      window.removeEventListener('touchmove', move)
+      window.removeEventListener('touchend', end)
+      window.removeEventListener('touchcancel', reset)
+      dragging = false
+      setOffset(null)
+    }
+    function move(e: TouchEvent) {
+      if (e.touches.length !== 1 || !e.cancelable) return reset()
+      const dx = e.touches[0].clientX - startX
+      const dy = e.touches[0].clientY - startY
+      if (!dragging) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
+        if (Math.abs(dx) < Math.abs(dy) * 1.3 || (open ? dx >= 0 : dx <= 0)) return reset()
+        dragging = true
+      }
+      e.preventDefault()
+      setOffset(Math.max(-width, Math.min(0, (open ? 0 : -width) + dx)))
+    }
+    function end(e: TouchEvent) {
+      if (dragging) {
+        const distance = (e.changedTouches[0].clientX - startX) * (open ? -1 : 1)
+        if (distance > width / 3 || (distance > 32 && distance / Math.max(1, performance.now() - started) > 0.5)) setOpen(!open)
+      }
+      reset()
+    }
+    function start(e: TouchEvent) {
+      reset()
+      const target = e.target
+      if (e.touches.length !== 1 || !(target instanceof Element) || !panel.current) return
+      if (document.querySelector('.sheet-backdrop, [aria-modal=true]') || ownsGesture(target)) return
+      startX = e.touches[0].clientX
+      if (open ? !target.closest('.app-sidebar, .drawer-backdrop') : startX > 24) return
+      startY = e.touches[0].clientY
+      width = panel.current.getBoundingClientRect().width
+      started = performance.now()
+      window.addEventListener('touchmove', move, { passive: false })
+      window.addEventListener('touchend', end)
+      window.addEventListener('touchcancel', reset)
+    }
+    window.addEventListener('touchstart', start, { passive: true })
+    return () => {
+      window.removeEventListener('touchstart', start)
+      reset()
+    }
+  }, [panel, mobile, open, setOpen])
+  return mobile ? offset : null
+}

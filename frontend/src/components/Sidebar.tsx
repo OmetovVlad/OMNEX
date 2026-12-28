@@ -1,5 +1,6 @@
 import { AlarmClock, ArchiveRestore, ArrowUpCircle, Bot, Building2, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Clock, FolderOpen, FolderPlus, HardDrive, Pencil, Settings2, Sparkles, KeyRound, ListFilter, LogOut, MoreHorizontal, Palette, Plus, Search, SquarePen, Store, Trash2, UsersRound, Workflow, X } from '../lib/icons'
-import { isMobile, useScrollLock } from './Sheet'
+import { useDrawerSwipe } from '../lib/use-drawer-swipe'
+import { useIsMobile, useScrollLock } from './Sheet'
 import { Dropdown, MenuDivider, MenuItem, MenuLabel } from './Dropdown'
 import type { AgentNode, Project, SessionInfo } from '../types'
 import { isActive, listSessionAgents, STATUS_LABEL, useAgents } from '../agents'
@@ -451,7 +452,9 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
   const focusedAgent = useAgents((s) => s.focus?.sid === current ? s.focus.id : null)
   const agentPanelOpen = useStore((s) => s.activeTool === 'agents')
   const open = useStore((s) => s.sidebar)
-  useScrollLock(open && isMobile())
+  const mobile = useIsMobile()
+  const offset = useDrawerSwipe(panel, mobile, open, toggleSidebar)
+  useScrollLock(open && mobile)
   const page = useStore((s) => s.page)
   const navPrefs = useAppearance((s) => s.nav)
   const recentChats = useAppearance((s) => s.recentChats)
@@ -621,11 +624,11 @@ export function Sidebar({ onNew }: { onNew: () => void }) {
 
   return (
     <>
-      {open && <div className="drawer-backdrop fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => toggleSidebar(false)} />}
+      {(open || offset !== null) && <div style={offset === null ? undefined : { opacity: 1 + offset / (panel.current?.offsetWidth || 1) }} className="drawer-backdrop fixed inset-0 z-[39] bg-black/50 md:hidden" onClick={() => toggleSidebar(false)} />}
       <aside
         ref={panel}
         data-place={place}
-        style={{ '--sidebar-width': `${panelWidth}px`, '--sidebar-height': `${panelHeight}px` } as CSSProperties}
+        style={{ ...(offset !== null && { translate: `${offset}px 0`, transition: 'none' }), '--sidebar-width': `${panelWidth}px`, '--sidebar-height': `${panelHeight}px` } as CSSProperties}
         className={`app-sidebar fixed inset-y-0 left-0 z-40 flex flex-col border-r border-line/60 bg-side transition-transform md:relative md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div className="pt-safe flex h-12 shrink-0 items-center gap-1 border-b border-line/60 px-2">

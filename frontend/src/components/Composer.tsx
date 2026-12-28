@@ -44,7 +44,7 @@ function ModeSelect({ value, modes, codex = false, chip = false, onChange }: { v
         aria-label={m?.label || value}
         aria-expanded={open}
         title={`${m ? `${m.label}: ${m.hint}` : value} · Shift+Tab — сменить`}
-        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
+        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} min-w-9 shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
       >
         <Icon size={14} className="shrink-0" />
       </button>
@@ -101,6 +101,32 @@ export function Composer({ view }: { view: SessionView }) {
   const mobile = useIsMobile()
   const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
   const ref = useRef<HTMLTextAreaElement>(null)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+  useEffect(() => {
+    const input = ref.current
+    if (!mobile || !input) { setKeyboardOpen(false); return }
+    const viewport = window.visualViewport
+    const height = () => viewport?.height ?? window.innerHeight
+    let restingHeight = height()
+    const update = () => {
+      if (viewport && viewport.scale !== 1) return
+      const focused = document.activeElement === input
+      if (!focused) restingHeight = height()
+      // Chromium can resize both viewports. On iOS only the visual viewport may shrink.
+      setKeyboardOpen(focused && Math.max(restingHeight, window.innerHeight) - height() > 120)
+    }
+    input.addEventListener('focus', update)
+    input.addEventListener('blur', update)
+    window.addEventListener('resize', update)
+    viewport?.addEventListener('resize', update)
+    update()
+    return () => {
+      input.removeEventListener('focus', update)
+      input.removeEventListener('blur', update)
+      window.removeEventListener('resize', update)
+      viewport?.removeEventListener('resize', update)
+    }
+  }, [mobile])
   const mirror = useRef<HTMLDivElement>(null)
   const [caret, setCaret] = useState<number | null>(null)
   const [dismissed, setDismissed] = useState<{ text: string; caret: number | null } | null>(null)
@@ -409,7 +435,7 @@ export function Composer({ view }: { view: SessionView }) {
           </div>
         )}
         <div
-          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
+          className={`composer rounded-t-2xl border-t bg-surface ${keyboardOpen ? 'pb-1' : 'pb-[max(0.25rem,var(--sab))]'} shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
@@ -526,7 +552,7 @@ export function Composer({ view }: { view: SessionView }) {
               className={`${INPUT_STYLE} relative block max-h-[40vh] resize-none bg-transparent outline-none placeholder:text-faint ${hasSkill ? '[scrollbar-gutter:stable]' : ''}`}
             />
           </div>
-          <div className="flex items-center gap-1 px-2 pb-1.5 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
+          <div className="flex items-center gap-1 px-2 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
             {/* на телефоне кнопки сжимаются до 36px и помещаются без прокрутки */}
             <div className="flex min-w-0 flex-1 items-center md:flex-wrap md:gap-0.5 md:[&>*]:shrink-0">
             {!mobile && folderControl}

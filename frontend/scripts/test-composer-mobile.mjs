@@ -55,7 +55,7 @@ function measure(page) {
   })
 }
 
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL ?? 'msedge' })
 try {
   for (const width of [360, 390, 1280]) {
     const mobile = width < 768
@@ -96,7 +96,7 @@ try {
       const textBox = await page.locator('textarea').boundingBox()
       for (const chip of [mode, agent, model]) {
         assert.ok((await chip.boundingBox()).y >= textBox.y + textBox.height, 'на ПК чип не под полем ввода')
-        assert.equal(await chip.locator('svg.lucide-chevron-down').count(), 1)
+        assert.equal(await chip.locator('svg.lucide-chevron-down').count(), chip === mode ? 0 : 1)
       }
       // Переход через границу переносит чипы, но не пересоздаёт поле ввода.
       await page.locator('textarea').evaluate((el) => { el.dataset.mark = 'same' })
@@ -113,6 +113,47 @@ try {
       await context.close()
       continue
     }
+
+    await page.evaluate(() => document.documentElement.style.setProperty('--sab', '34px'))
+    const waitForGap = (gap) => page.waitForFunction((gap) => {
+      const composer = document.querySelector('.composer')
+      const send = composer.querySelector('button[aria-label="Отправить"]')
+      return Math.abs(composer.getBoundingClientRect().bottom - send.getBoundingClientRect().bottom - gap) < 1
+    }, gap)
+    await waitForGap(34)
+    await composer.locator('textarea').focus()
+    await page.setViewportSize({ width, height: 505 })
+    await waitForGap(4)
+    await page.setViewportSize({ width, height: 844 })
+    await waitForGap(34)
+    await composer.locator('textarea').blur()
+    await page.evaluate(() => document.documentElement.style.removeProperty('--sab'))
+
+    const cdp = await context.newCDPSession(page)
+    async function swipe(x, y, dx, dy) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      for (let i = 1; i <= 6; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 6, y: y + dy * i / 6 }] })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    const backdrop = page.locator('.drawer-backdrop')
+    for (const [dx, dy] of [[15, 0], [1, -90]]) {
+      await swipe(8, 320, dx, dy)
+      assert.equal(await backdrop.count(), 0)
+    }
+    for (const closeX of [200, width - 15]) {
+      await swipe(8, 320, 160, 2)
+      await backdrop.waitFor()
+      await page.waitForFunction(() => Math.abs(document.querySelector('.app-sidebar').getBoundingClientRect().left) < 1)
+      await swipe(closeX, 320, -150, 2)
+      await backdrop.waitFor({ state: 'detached' })
+    }
+    await mode.tap()
+    await page.locator('.sheet-body').waitFor()
+    await swipe(8, 320, 160, 2)
+    assert.equal(await backdrop.count(), 0)
+    await page.keyboard.press('Escape')
 
     const states = {
       'чат': view(),
@@ -145,8 +186,8 @@ try {
         assert.equal(r.height, 36)
         assert.ok(r.y + r.height <= textTop, `${where}: чип не над полем`)
       }
-      // Режим подписан целиком, столбики размышления не обрезаны.
-      assert.ok((await mode.innerText()).trim().length > 0, `${where}: у режима нет подписи`)
+      // У кнопки режима есть доступное имя, столбики размышления не обрезаны.
+      assert.ok((await mode.getAttribute('aria-label'))?.trim().length > 0, `${where}: у режима нет подписи`)
       assert.ok((await agent.boundingBox()).width >= 72 && (await model.boundingBox()).width >= 72)
       const bars = await model.locator('svg').last().boundingBox()
       const chipBox = await model.boundingBox()
