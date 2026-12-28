@@ -10,7 +10,10 @@ TOOL = {"name": "browser", "description": (
     "Start with snapshot or navigate. Use element refs from the latest snapshot for click/fill. "
     "snapshot includes hidden file_inputs with unique refs, accept, multiple and dialog context. "
     "upload_files requires tab, fresh file input ref and ordered absolute paths (MP4/PNG/JPEG). "
-    "It selects files only, never publishes. If outcome_unknown, inspect snapshot before any retry. "
+    "It selects files only, never publishes. "
+    "snapshot.images lists loaded pictures (256 px and larger); save_image with ref from it and path "
+    "(absolute path of a new PNG/JPEG file in an existing folder) saves one picture to disk. "
+    "If outcome_unknown, inspect snapshot before any retry. "
     "Other chats work in parallel. An action waits FIFO up to wait_seconds (default 300, max 1800) only "
     "while the user controls this window or all windows are busy; status shows the window and queue. "
     "Use release after the browser stage. After manual control, snapshot is required before actions. "
@@ -23,7 +26,8 @@ TOOL = {"name": "browser", "description": (
     "inputSchema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["navigate", "snapshot", "screenshot", "click", "fill", "text", "key",
             "scroll", "new_tab", "select_tab", "close_tab", "back", "forward", "reload", "dialog", "viewport",
-            "upload_files", "status", "release", "report_result"]},
+            "upload_files", "save_image", "status", "release", "report_result"]},
+        "path": {"type": "string"},
         "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
         "wait_seconds": {"type": "number", "minimum": 0, "maximum": 1800},
         "outcome": {"type": "string", "enum": ["completed", "partial", "blocked", "error"]},
