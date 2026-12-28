@@ -27,7 +27,8 @@ export function useDrawerSwipe(panel: RefObject<HTMLElement | null>, mobile: boo
     }
     function move(e: TouchEvent) {
       if (!tracking) return
-      if (e.touches.length !== 1 || !e.cancelable) return reset()
+      // После чужой прокрутки браузер помечает touchmove как неотменяемое — жест всё равно ведём.
+      if (e.touches.length !== 1) return reset()
       const dx = (e.touches[0].clientX - startX) * direction
       const dy = e.touches[0].clientY - startY
       if (!dragging) {
@@ -35,7 +36,7 @@ export function useDrawerSwipe(panel: RefObject<HTMLElement | null>, mobile: boo
         if (Math.abs(dx) < Math.abs(dy) * 1.3 || (open ? dx >= 0 : dx <= 0)) return reset()
         dragging = true
       }
-      e.preventDefault()
+      if (e.cancelable) e.preventDefault()
       setOffset(direction * Math.max(-width, Math.min(0, (open ? 0 : -width) + dx)))
     }
     function end(e: TouchEvent) {
@@ -52,7 +53,7 @@ export function useDrawerSwipe(panel: RefObject<HTMLElement | null>, mobile: boo
       if (document.querySelector('.sheet-backdrop, [aria-modal=true]') || ownsGesture(target)) return
       startX = e.touches[0].clientX
       const edgeDistance = side === 'left' ? startX : window.innerWidth - startX
-      const startZone = side === 'left' ? window.innerWidth * 0.4 : Math.min(96, window.innerWidth / 4)
+      const startZone = side === 'left' ? window.innerWidth * 0.6 : Math.min(96, window.innerWidth / 4)
       if (open ? !(panel.current.contains(target) || target.closest('.drawer-backdrop')) : edgeDistance > startZone) return
       tracking = true
       startY = e.touches[0].clientY

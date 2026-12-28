@@ -91,10 +91,25 @@ try {
     if (mobile) {
       const box = await composer.boundingBox()
       assert.ok(box.x >= 8 && box.height <= 56, 'Свернутое поле занимает одну строку')
-      await composer.getByRole('button', { name: 'Действия и настройки сообщения' }).tap()
+      // Раскрытие настроек — стрелка вверх, «плюса» нет.
+      const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
+      assert.equal(await expand.locator('svg.lucide-chevron-up').count(), 1, 'Раскрытие — стрелка вверх')
+      assert.equal(await expand.locator('svg.lucide-plus').count(), 0, 'Плюса у раскрытия нет')
+      assert.equal(await expand.locator('svg').evaluate((el) => getComputedStyle(el).transform), 'none', 'В свёрнутом виде стрелка не повёрнута')
+      await expand.tap()
+      // При раскрытии стрелка поворачивается вниз.
+      await page.waitForFunction(() => {
+        const svg = document.querySelector('.composer-expand svg')
+        const transform = svg && getComputedStyle(svg).transform
+        if (!transform || transform === 'none') return false
+        const m = new DOMMatrixReadOnly(transform)
+        return m.a < -0.99 && m.d < -0.99
+      })
+      assert.equal(await expand.getAttribute('aria-expanded'), 'true')
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
+    assert.equal(await composer.getByRole('button', { name: /Голосовой ввод|Остановить диктовку/ }).count(), 0, 'Кнопки голосового ввода нет')
 
     if (!mobile) {
       // На ПК чипы под полем ввода, в нижней строке (она может переноситься), без отдельной строки сверху.
@@ -148,11 +163,26 @@ try {
       await swipe(8, 320, dx, dy)
       assert.equal(await backdrop.count(), 0)
     }
-    const leftBoundary = Math.floor(width * 0.4)
-    await swipe(leftBoundary + 1, 320, 160, 2)
+    const message = 'Проверяем горизонтальный свайп прямо по строке ответа в центре экрана.'
+    await show(view({ items: [{ id: 'reply', kind: 'text', text: message }] }))
+    const textLine = await page.locator('.chat-scroll').getByText(message, { exact: true }).evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const x = window.innerWidth / 2
+      const line = [...range.getClientRects()].find(rect => rect.left < x && rect.right > x)
+      if (!line) throw new Error('Текст должен пересекать середину экрана')
+      return { x, y: line.top + line.height / 2 }
+    })
+    await swipe(textLine.x, textLine.y, 110, 2)
+    await backdrop.waitFor()
+    await backdrop.tap({ position: { x: width - 8, y: 320 } })
+    await backdrop.waitFor({ state: 'detached' })
+
+    const leftBoundary = Math.floor(width * 0.6)
+    await swipe(leftBoundary + 1, 320, 110, 2)
     assert.equal(await backdrop.count(), 0)
     for (const closeX of [200, width - 15]) {
-      await swipe(leftBoundary, 320, 160, 2)
+      await swipe(leftBoundary, 320, 110, 2)
       await backdrop.waitFor()
       await page.waitForFunction(() => Math.abs(document.querySelector('.app-sidebar').getBoundingClientRect().left) < 1)
       await swipe(closeX, 320, -150, 2)
