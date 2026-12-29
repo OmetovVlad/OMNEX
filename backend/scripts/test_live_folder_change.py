@@ -22,6 +22,7 @@ from app import codex as codex_mod
 from app import main
 from app.api.dependencies import require_auth
 from app.api.router.v1.sessions import session_folder, SessionFolder
+from app.services.sessions import SessionService
 from app.config import Config, norm_path
 from app.runner import Conn, Manager
 
@@ -297,7 +298,7 @@ class LiveFolderTurnTests(unittest.IsolatedAsyncioTestCase):
         return [call for call in FakeWorker.calls if call[0] == sid]
 
     async def move(self, sid, **body):
-        return await session_folder(self.cfg, self.mgr, sid, SessionFolder(**body))
+        return await session_folder(SessionService(self.cfg, self.mgr), sid, SessionFolder(**body))
 
     async def test_claude_turn_after_move_starts_new_session_with_history(self):
         chat = self.mgr.conversations.create("c1", str(self.a), "claude", project_id=self.project["id"])

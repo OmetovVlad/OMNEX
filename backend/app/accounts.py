@@ -298,7 +298,7 @@ class Accounts:
                 self.sessions.pop(sid, None)
             self._save()
 
-    def _scan_desktop(self) -> None:
+    def scan_desktop(self) -> None:
         with self._lock:
             for account in list(self.items.values()):
                 for root in account.desktop:
@@ -360,7 +360,7 @@ class Accounts:
                 self.prepare(account)
             except OSError:
                 log.warning("Не удалось восстановить связи CLI аккаунта %s", account.id)
-        self._scan_desktop()
+        self.scan_desktop()
 
     def create(self, engine: str, name: str) -> Account:
         name = self.valid_name(name)

@@ -20,6 +20,8 @@ from app.services.mcp import McpService
 from app.services.preferences import PreferenceService
 from app.services.project_sessions import ProjectSessionService
 from app.services.projects import ProjectService
+from app.services.session_queries import SessionQueryService
+from app.services.sessions import SessionService
 from app.services.skills import SkillService
 from app.services.storage import Storage
 from app.services.updater import Updater
@@ -196,3 +198,19 @@ async def get_limits(mgr: ManagerDep) -> LimitService:
 
 
 LimitsDep = Annotated[LimitService, Depends(get_limits)]
+
+
+async def get_sessions(cfg: ConfigDep, mgr: ManagerDep) -> SessionService:
+    return SessionService(cfg, mgr)
+
+
+SessionsDep = Annotated[SessionService, Depends(get_sessions)]
+
+
+async def get_session_queries(
+    cfg: ConfigDep, mgr: ManagerDep, jobs: JobsDep, scenarios: ScenariosDep
+) -> SessionQueryService:
+    return SessionQueryService(cfg, mgr, jobs, scenarios)
+
+
+SessionQueryDep = Annotated[SessionQueryService, Depends(get_session_queries)]

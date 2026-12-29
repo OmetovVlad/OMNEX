@@ -25,7 +25,7 @@ class ApiSessionRepository:
     def save(self, data: dict) -> None:
         data["updated"] = int(time.time() * 1000)
         with self._lock:
-            save_json(self.path(data["id"]), data)
+            save_json(self.path(data["id"]), data, indent=None)
 
     def create(self, sid: str, cwd: str) -> dict:
         data = {"id": sid, "cwd": cwd, "created": int(time.time() * 1000), "messages": [], "context": None}
