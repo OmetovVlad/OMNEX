@@ -378,6 +378,12 @@ body {
 .md tr > :last-child { border-right-width: 0; }
 .md tr:last-child > td { border-bottom-width: 0; }
 .md th { background: var(--color-surface); font-weight: 600; }
+/* При anywhere колонка сжимается до одной буквы. Здесь слово держит ширину, а лишнее уходит в прокрутку таблицы. */
+.md th, .md td { overflow-wrap: break-word; }
+.md :is(th, td) a { overflow-wrap: inherit; }
+/* Ячейки с длинным текстом и с адресами или путями — размечает cellClass в Markdown.tsx */
+.md .cell-wide { min-width: 11rem; }
+.md .cell-break { overflow-wrap: anywhere; }
 
 /* ---------- highlight.js (тёплая тёмная тема) ---------- */
 .hljs { color: #e6e1d8; }
