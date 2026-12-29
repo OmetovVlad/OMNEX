@@ -91,6 +91,13 @@ try {
     if (mobile) {
       const box = await composer.boundingBox()
       assert.ok(box.x >= 8 && box.height <= 56, 'Свернутое поле занимает одну строку')
+      // Лимиты — в самом окне ввода, слева от кнопки отправки, в том числе в свёрнутом виде.
+      const limits = composer.locator('button[title^="Лимиты"]')
+      await limits.waitFor()
+      const limitsBox = await limits.boundingBox()
+      const sendBox0 = await send.boundingBox()
+      assert.ok(limitsBox && sendBox0 && limitsBox.x + limitsBox.width <= sendBox0.x, 'лимиты слева от кнопки отправки')
+      assert.ok(limitsBox.y >= box.y && limitsBox.y + limitsBox.height <= box.y + box.height && limitsBox.x >= box.x, 'лимиты внутри окна ввода')
       // Раскрытие настроек — стрелка вверх, «плюса» нет.
       const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
       assert.equal(await expand.locator('svg.lucide-chevron-up').count(), 1, 'Раскрытие — стрелка вверх')
@@ -115,6 +122,11 @@ try {
       assert.ok(attachBox.y + attachBox.height <= fieldTop, 'скрепка над полем ввода')
       assert.ok(attachBox.x + attachBox.width <= modeBox.x, 'скрепка слева от переключателя режима')
       assert.ok(Math.abs(attachBox.y + attachBox.height / 2 - (modeBox.y + modeBox.height / 2)) < 1, 'скрепка в одной строке с режимом')
+      // Иконки скиллов, аддонов и команды — тоже над полем ввода, а не под ним.
+      const team = composer.getByRole('button', { name: 'Исполнители проекта' })
+      await team.waitFor()
+      const teamBox = await team.boundingBox()
+      assert.ok(teamBox.y + teamBox.height <= fieldTop, 'иконки над полем ввода')
       // Свёрнутое поле — плавающая полупрозрачная «пилюля» с размытием фона, как в ChatGPT.
       const look = await composer.evaluate((el) => {
         const s = getComputedStyle(el)
@@ -142,6 +154,18 @@ try {
       assert.ok(float.composerTop < float.chatBottom, 'свёрнутое поле плавает поверх ленты')
       await expand.tap()
       await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+      // Большой текст: кнопки отправки и раскрытия остаются у нижнего края поля.
+      await composer.locator('textarea').fill(Array.from({ length: 12 }, (_, i) => `Строка ${i + 1}`).join('\n'))
+      await page.waitForFunction(() => document.querySelector('.composer textarea').getBoundingClientRect().height > 120)
+      const tall = await page.evaluate(() => {
+        const c = document.querySelector('.composer').getBoundingClientRect()
+        const sb = document.querySelector('.composer-send button[aria-label^="Отправить"]')?.getBoundingClientRect()
+        const ex = document.querySelector('.composer-expand')?.getBoundingClientRect()
+        return { bottom: c.bottom, send: sb?.bottom, expand: ex?.bottom }
+      })
+      assert.ok(tall.send && tall.bottom - tall.send <= 5, `отправка не у нижнего края: ${tall.bottom - tall.send}`)
+      assert.ok(tall.expand && tall.bottom - tall.expand <= 5, `стрелка не у нижнего края: ${tall.bottom - tall.expand}`)
+      await composer.locator('textarea').fill('')
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
@@ -244,6 +268,21 @@ try {
     await field.fill('')
     await expand.tap()
     await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // Скрепка при открытой клавиатуре не должна забирать фокус у поля и сворачивать клавиатуру.
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const attach = composer.getByRole('button', { name: 'Прикрепить файл', exact: true })
+    const attachTapBox = await attach.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: attachTapBox.x + attachTapBox.width / 2, y: attachTapBox.y + attachTapBox.height / 2 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.locator('.sheet-body').waitFor()
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'скрепка не забирает фокус у поля')
+    assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'клавиатура осталась открытой')
+    await page.keyboard.press('Escape')
+    await page.locator('.sheet-body').waitFor({ state: 'detached' })
+    await page.setViewportSize({ width, height: 844 })
+    await field.blur()
     async function swipe(x, y, dx, dy) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
       for (let i = 1; i <= 6; i++) {

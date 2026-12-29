@@ -605,17 +605,21 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   html[data-theme='light'] .composer[data-expanded] { background: rgb(255 255 255 / .86); }
   .composer.border-accent { border-color: var(--color-accent); }
   .composer-settings, .composer-extra { display: none; }
+  /* Обе строки настроек над полем: чипы (скрепка, режим, агент, модель), затем иконки
+     скиллов, аддонов и команды. Раньше вторая строка уезжала под поле ввода. */
+  .composer-settings, .composer-extra { order: -1; }
   .composer[data-expanded] .composer-settings, .composer[data-expanded] .composer-extra { display: flex; grid-column: 1 / -1; }
   .composer-settings { margin-bottom: 5px; }
+  .composer-extra { padding: 0 8px 2px; }
   .composer-attachments { grid-column: 1 / -1; }
-  .composer-expand { display: grid; place-items: center; width: 44px; height: 44px; color: var(--color-muted); }
+  .composer-expand { display: grid; place-items: center; width: 44px; height: 44px; color: var(--color-muted); align-self: end; }
   .composer-expand svg { transition: transform .15s; }
   .composer[data-expanded] .composer-expand svg { transform: rotate(180deg); }
   .composer-controls { display: contents; }
   .composer-input textarea::placeholder { white-space: nowrap; text-overflow: ellipsis; }
   .composer-input :is(textarea, [aria-hidden=true]) { padding: 8px 0; }
-  .composer-send { grid-column: 3; }
-  .composer-extra { order: 1; margin-top: 3px; }
+  /* При большом тексте кнопки остаются у нижнего края поля, а не посередине. */
+  .composer-send { grid-column: 3; align-self: end; }
   .app-tool-rail { position: fixed; inset: 0 0 0 auto; z-index: 40; width: min(245px, 80vw); align-items: stretch; padding: max(8px, var(--sat)) max(8px, var(--sar)) max(8px, var(--sab)) 8px; overflow-y: auto; overscroll-behavior: contain; translate: 100% 0; visibility: hidden; transition: translate .2s, visibility 0s .2s; }
   .app-tool-rail[data-open] { visibility: visible; translate: 0 0; transition-delay: 0s; }
   .app-tool-rail .workspace-tool { width: 100%; min-height: 44px; flex-shrink: 0; justify-content: flex-start; gap: 12px; padding: 0 10px; }

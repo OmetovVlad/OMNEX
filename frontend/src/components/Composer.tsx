@@ -292,6 +292,15 @@ export function Composer({ view }: { view: SessionView }) {
     el.addEventListener('touchstart', stop, { passive: false })
     return () => el.removeEventListener('touchstart', stop)
   }, [mobile, running, hasContent])
+  // Скрепка: при открытой клавиатуре её тап тоже не должен забирать фокус у поля.
+  // Слушатель нативный и не-пассивный — React-обработчик touchstart пассивный.
+  useEffect(() => {
+    const el = attachBtn.current
+    if (!mobile || !el) return
+    const stop = (e: TouchEvent) => e.preventDefault()
+    el.addEventListener('touchstart', stop, { passive: false })
+    return () => el.removeEventListener('touchstart', stop)
+  }, [mobile])
 
   // картинки — Claude видит их напрямую; остальные файлы загружаются на ПК, Claude получает путь
   const addFiles = async (list: FileList | File[]) => {
@@ -456,6 +465,7 @@ export function Composer({ view }: { view: SessionView }) {
       ref={attachBtn}
       title="Прикрепить файл · Ctrl+V — вставить картинку"
       aria-label="Прикрепить файл"
+      onPointerDown={(e) => tapAction(e, () => setAttachMenu((v) => !v))}
       onClick={() => setAttachMenu(!attachMenu)}
       className={mobile
         ? `flex min-w-9 shrink-0 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${CHIP} ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`
@@ -708,7 +718,7 @@ export function Composer({ view }: { view: SessionView }) {
             </div>
             <div className="composer-send ml-auto flex shrink-0 items-center gap-0.5 pl-1 md:gap-2">
               {!mobile && view.state.queued > 0 && <span className="text-xs text-faint">в очереди: {view.state.queued}</span>}
-              {view.engine !== 'api' && <div className={mobile && !expanded ? 'hidden' : 'contents'}><LimitsBadge engine={view.engine || 'claude'} sid={view.sid} /></div>}
+              {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
               {running && !hasContent ? (
                 <button
                   ref={actionBtn}
