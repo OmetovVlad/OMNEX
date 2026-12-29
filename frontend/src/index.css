@@ -457,9 +457,6 @@ html.theme-switching * { transition: background-color 0.2s ease, border-color 0.
   --sab: calc(max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
   --sal: calc(max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px)) + var(--tg-content-safe-area-inset-left, 0px));
   --sar: calc(max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px)) + var(--tg-content-safe-area-inset-right, 0px));
-  /* Насколько панель браузера (адресная строка и кнопки Safari) перекрывает страницу:
-     высокий вьюпорт её включает, динамический — нет. На ПК и в веб-приложении 0. */
-  --browser-bar: max(0px, calc(100lvh - 100dvh));
 }
 #root { height: 100dvh; padding-left: var(--sal); padding-right: var(--sar); box-sizing: border-box; }
 @utility pt-safe { padding-top: var(--sat); box-sizing: content-box; }
@@ -583,7 +580,6 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
 }
 /* Нижняя группа чата: на ПК — обычный столбец, на телефоне плавает поверх ленты (см. ниже). */
 .chat-bottom { display: flex; flex-direction: column; }
-/* На телефоне скруглён только верх поля — тоже не больше 20 px. */
 @media (max-width: 767px) {
   /* Поле ввода и нижние панели плавают поверх ленты, как в ChatGPT: лента идёт до самого низа. */
   .chat-bottom { position: absolute; inset: auto 0 0; z-index: 30; pointer-events: none; }
@@ -624,19 +620,45 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   .app-tool-rail .workspace-tool { width: 100%; min-height: 44px; flex-shrink: 0; justify-content: flex-start; gap: 12px; padding: 0 10px; }
   .app-tool-rail .workspace-tool-label { position: static; opacity: 1; background: transparent; padding: 0; border: 0; box-shadow: none; }
   .app-tool-panel { right: 0; padding-right: var(--sar); }
-  /* ---------- Панель браузера на iPhone ----------
-     Внизу Safari 26 рисует плавающие стеклянные кнопки поверх страницы. Стекло светлеет от того,
-     что под ним: над фоном чата кнопки выглядели серыми. Под ними уходим на цвет «между островками»
-     темы — тот же, что под плавающими панелями на ПК (у Graphite Islands почти чёрный), — и кнопки
-     читаются тёмной пилюлей, как поле ввода. Вне оболочки этот фон даёт body (сама оболочка красит
-     себя фоном чата), а в полосе, которую панель перекрывает внутри страницы, — ::after нижней группы. */
-  html[data-theme='dark'][data-islands]:not([data-glow]),
-  html[data-theme='dark'][data-islands]:not([data-glow]) body { background-color: var(--island-canvas); }
-  html[data-theme='dark'][data-islands]:not([data-glow]) #root { background: var(--color-bg); }
-  .composer-dock { position: relative; }
-  html[data-theme='dark'] .composer-dock::after { content: ''; position: absolute; inset: auto 0 0; height: var(--browser-bar, 0px); background: var(--island-canvas, transparent); pointer-events: none; }
-  .composer-dock.keyboard-open::after { display: none; }
 }
+
+/* Safari на iPhone. Скролл принадлежит документу, поэтому сообщения могут
+   проходить под системными кнопками. У нижнего края нет закреплённой подложки. */
+html:has([data-page-scroll]), body:has([data-page-scroll]),
+#root:has([data-page-scroll]), .app-shell:has([data-page-scroll]) {
+  height: auto;
+}
+.app-shell:has([data-page-scroll]) { overflow: visible; }
+.app-main:has(> [data-page-scroll]) { container-type: normal; }
+[data-page-scroll] {
+  --chat-gap: max(8px, var(--sab));
+  --chat-lift: max(0px, 100dvh - var(--chat-view-bottom, 100dvh));
+  height: auto;
+  min-height: 100dvh;
+}
+[data-page-scroll]:has(.keyboard-open) { --chat-gap: 4px; }
+[data-page-scroll] > :is(header, .chat-job-tabs) {
+  position: sticky;
+  top: var(--chat-view-top, 0px);
+  z-index: 20;
+  background: var(--color-bg);
+}
+[data-page-scroll] > .chat-job-tabs { top: calc(var(--chat-view-top, 0px) + var(--sat) + 3rem); }
+[data-page-scroll] > .chat-scroll {
+  overflow: visible;
+  flex: 1 0 auto;
+  padding-bottom: calc(var(--chat-bottom-h, 84px) + var(--chat-gap) + var(--chat-lift));
+}
+[data-page-scroll] > .chat-bottom {
+  position: fixed;
+  /* Отсчёт от верхней границы layout viewport остаётся точным и при
+     смещении visual viewport за пределы 100dvh во время показа клавиатуры. */
+  inset: auto var(--sar) calc(100% - var(--chat-view-bottom, 100%) + var(--chat-gap)) var(--sal);
+}
+[data-page-scroll] .composer-dock { padding-bottom: 0; }
+[data-page-scroll] .chat-scroll:has(> .h-full) { display: flex; flex-direction: column; }
+[data-page-scroll] .chat-scroll > .h-full { flex: 1 0 auto; height: auto; }
+
 @container composer (max-width: 600px) { .cq-label { display: none !important; } }
 
 /* Главные кнопки — «таблетки», как у herdr.dev и DeepSeek Harness. Вне слоёв, чтобы перебить rounded-* из утилит. */

@@ -55,6 +55,63 @@ function measure(page) {
   })
 }
 
+// На iPhone браузер двигает видимую область, оставляя высоту документа прежней.
+// Проверяем именно прокрутку страницы, без замены CSS или размеров оболочки.
+async function checkSafariFeed(page) {
+  const field = page.locator('.composer textarea')
+  const atBottom = () => page.waitForFunction(() => {
+    const doc = document.scrollingElement
+    const last = document.querySelector('.chat-scroll .space-y-4 > div:last-child')
+    return scrollY > 0 && doc.scrollHeight - scrollY - doc.clientHeight < 2 &&
+      last.getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top
+  })
+  await atBottom()
+  for (const theme of ['dark', 'light']) {
+    const result = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme
+      document.documentElement.dataset.islands = ''
+      const feed = document.querySelector('.chat-scroll')
+      const last = feed.querySelector('.space-y-4 > div:last-child')
+      scrollBy(0, last.getBoundingClientRect().bottom - innerHeight + 3)
+      return {
+        scroll: getComputedStyle(feed).overflowY,
+        header: document.querySelector('header').getBoundingClientRect().top,
+        message: last.contains(document.elementFromPoint(innerWidth / 2, innerHeight - 5)),
+      }
+    }, theme)
+    assert.deepEqual(result, { scroll: 'visible', header: 0, message: true }, 'низ страницы, ' + theme)
+  }
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.islands
+    scrollTo(0, document.scrollingElement.scrollHeight)
+  })
+  await atBottom()
+  await field.focus()
+  for (const offset of [0, 140, 320, 440]) {
+    await page.evaluate(offset => {
+      Object.defineProperties(visualViewport, {
+        height: { configurable: true, value: 430 },
+        offsetTop: { configurable: true, value: offset },
+      })
+      visualViewport.dispatchEvent(new Event(offset ? 'scroll' : 'resize'))
+    }, offset)
+    await page.locator('.composer-dock.keyboard-open').waitFor()
+    await atBottom()
+    const boxes = await page.evaluate(() => [
+      document.querySelector('header').getBoundingClientRect().top,
+      document.querySelector('.composer').getBoundingClientRect().bottom,
+    ])
+    assert.deepEqual(boxes, [offset, offset + 430 - 4], 'сдвиг видимой области при клавиатуре')
+  }
+  await page.evaluate(() => {
+    delete visualViewport.height
+    delete visualViewport.offsetTop
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await field.blur()
+  await atBottom()
+}
+
 const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL ?? 'msedge' })
 try {
   for (const width of [360, 390, 1280]) {
@@ -64,6 +121,7 @@ try {
     page.setDefaultTimeout(10_000)
     const errors = []
     page.on('pageerror', (error) => errors.push(error.message))
+    await page.route('https://telegram.org/**', route => route.abort())
     await page.route('**/api/**', async (route) => {
       const { pathname } = new URL(route.request().url())
       if (pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
@@ -71,6 +129,11 @@ try {
       if (pathname === '/api/limits/codex') return route.fulfill({ json: { limits } })
       if (pathname === '/api/delegation/team') return route.fulfill({ json: { workers: [{}, {}] } })
       return route.fulfill({ status: 404, json: { detail: 'Not found' } })
+    })
+    // 360 px — обычная мобильная раскладка, 390 px — путь iOS WebKit.
+    if (width === 390) await page.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS)
+      CSS.supports = (...args) => args[0] === '-webkit-touch-callout' || supports(...args)
     })
     await page.goto(base)
     await page.getByRole('button', { name: 'Войти', exact: true }).waitFor()
@@ -176,6 +239,7 @@ try {
         const box = document.querySelector('.composer').getBoundingClientRect()
         return last && last.bottom <= box.top + 1
       })
+      if (width === 390) await checkSafariFeed(page)
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
@@ -208,8 +272,7 @@ try {
     await page.evaluate(() => document.documentElement.style.setProperty('--sab', '34px'))
     const waitForGap = (gap) => page.waitForFunction((gap) => {
       const composer = document.querySelector('.composer')
-      const dock = composer.closest('.composer-dock')
-      return Math.abs(dock.getBoundingClientRect().bottom - composer.getBoundingClientRect().bottom - gap) < 1
+      return Math.abs(innerHeight - composer.getBoundingClientRect().bottom - gap) < 1
     }, gap)
     await waitForGap(34)
     await composer.locator('textarea').focus()
@@ -226,6 +289,10 @@ try {
     const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
     await expand.tap()
     assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+    // Следующее нажатие с клавиатуры не должно считаться дублем касания.
+    await expand.press('Enter')
+    assert.equal(await expand.getAttribute('aria-expanded'), 'true')
+    await expand.tap()
     const field = composer.locator('textarea')
     await field.focus()
     await page.setViewportSize({ width, height: 505 })

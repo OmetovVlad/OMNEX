@@ -106,17 +106,22 @@ export function Composer({ view }: { view: SessionView }) {
   const swallowClick = useRef<(() => void) | null>(null)
   const suppressNextClick = () => {
     swallowClick.current?.()
+    // Если touchstart отменил синтетический click, не гасим следующее касание
+    // или активацию кнопки с клавиатуры.
     const swallow = (event: MouseEvent) => {
+      if (event.detail === 0) return
       event.preventDefault()
       event.stopPropagation()
       cleanup()
     }
     const cleanup = () => {
+      document.removeEventListener('pointerdown', cleanup, true)
       document.removeEventListener('click', swallow, true)
       window.clearTimeout(timer)
       if (swallowClick.current === cleanup) swallowClick.current = null
     }
     const timer = window.setTimeout(cleanup, 500)
+    document.addEventListener('pointerdown', cleanup, true)
     document.addEventListener('click', swallow, true)
     swallowClick.current = cleanup
   }
@@ -138,6 +143,7 @@ export function Composer({ view }: { view: SessionView }) {
     const input = ref.current
     if (!mobile || !input) { setKeyboardOpen(false); return }
     const viewport = window.visualViewport
+    const chat = input.closest<HTMLElement>('[data-page-scroll]')
     const height = () => viewport?.height ?? window.innerHeight
     let restingHeight = height()
     const update = () => {
@@ -145,18 +151,34 @@ export function Composer({ view }: { view: SessionView }) {
       const focused = document.activeElement === input
       if (!focused) restingHeight = height()
       // Chromium can resize both viewports. On iOS only the visual viewport may shrink.
-      setKeyboardOpen(focused && Math.max(restingHeight, window.innerHeight) - height() > 120)
+      const open = focused && Math.max(restingHeight, window.innerHeight) - height() > 120
+      setKeyboardOpen(open)
+      // Safari при фокусе ещё и сдвигает видимую область. Отсчёт от её нижней
+      // границы не даёт второй раз компенсировать уже выполненный сдвиг.
+      if (chat && viewport) {
+        if (open) {
+          chat.style.setProperty('--chat-view-top', `${viewport.offsetTop}px`)
+          chat.style.setProperty('--chat-view-bottom', `${viewport.offsetTop + viewport.height}px`)
+        } else {
+          chat.style.removeProperty('--chat-view-top')
+          chat.style.removeProperty('--chat-view-bottom')
+        }
+      }
     }
     input.addEventListener('focus', update)
     input.addEventListener('blur', update)
     window.addEventListener('resize', update)
     viewport?.addEventListener('resize', update)
+    if (chat) viewport?.addEventListener('scroll', update)
     update()
     return () => {
       input.removeEventListener('focus', update)
       input.removeEventListener('blur', update)
       window.removeEventListener('resize', update)
       viewport?.removeEventListener('resize', update)
+      viewport?.removeEventListener('scroll', update)
+      chat?.style.removeProperty('--chat-view-top')
+      chat?.style.removeProperty('--chat-view-bottom')
     }
   }, [mobile])
   const mirror = useRef<HTMLDivElement>(null)
