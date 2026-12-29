@@ -190,6 +190,20 @@ try {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     await field.blur()
     await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // Обратный тап: скрытие панели при открытой клавиатуре не должно сворачивать клавиатуру.
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const arrow2 = await expand.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: arrow2.x + arrow2.width / 2, y: arrow2.y + arrow2.height / 2 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'после скрытия панели поле осталось в фокусе')
+    assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'клавиатура осталась открытой')
+    await page.setViewportSize({ width, height: 844 })
+    await field.blur()
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
     async function swipe(x, y, dx, dy) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
       for (let i = 1; i <= 6; i++) {

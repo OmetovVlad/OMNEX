@@ -552,6 +552,12 @@ export function Composer({ view }: { view: SessionView }) {
               // При открытой клавиатуре первый тап сначала сворачивает её и сдвигает поле —
               // click приходит уже мимо кнопки. Раскрываем панель сразу на касании.
               suppressNextClick()
+              if (expanded) {
+                // Закрываем панель — поле не должно терять фокус, иначе iOS свернёт
+                // клавиатуру вместе с меню.
+                e.preventDefault()
+                ref.current?.focus({ preventScroll: true })
+              }
               setExpanded((v) => !v)
             }}
             onClick={() => setExpanded((v) => !v)}><ChevronUp size={20} /></button>}
