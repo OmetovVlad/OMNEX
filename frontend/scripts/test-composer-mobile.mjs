@@ -204,6 +204,15 @@ try {
     await field.blur()
     await expand.tap()
     await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // При скрытой клавиатуре стрелка не должна фокусировать поле и поднимать клавиатуру.
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'тап по стрелке не фокусирует поле')
+    assert.ok(!(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))), 'клавиатура осталась скрытой')
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'скрытие панели не фокусирует поле')
+    assert.ok(!(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))), 'скрытие панели не поднимает клавиатуру')
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
     async function swipe(x, y, dx, dy) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
       for (let i = 1; i <= 6; i++) {

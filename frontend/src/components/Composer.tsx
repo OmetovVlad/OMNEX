@@ -563,12 +563,13 @@ export function Composer({ view }: { view: SessionView }) {
               // При открытой клавиатуре первый тап сначала сворачивает её и сдвигает поле —
               // click приходит уже мимо кнопки. Раскрываем панель сразу на касании.
               suppressNextClick()
+              const input = ref.current
+              // Фокус возвращаем только если поле уже было в фокусе (клавиатура открыта):
+              // иначе тап по стрелке сам поднял бы клавиатуру.
+              const hadFocus = !!input && document.activeElement === input
               // Кнопка не должна забирать фокус у поля — клавиатура остаётся открытой.
               e.preventDefault()
-              const input = ref.current
-              if (input && mobile) {
-                if (document.activeElement !== input && expanded) input.focus({ preventScroll: true })
-              }
+              if (hadFocus && document.activeElement !== input) input.focus({ preventScroll: true })
               setExpanded((v) => !v)
             }}
             onClick={() => setExpanded((v) => !v)}><ChevronUp size={20} /></button>}
