@@ -133,6 +133,7 @@ try {
 
   // Узкое окно: стандартная раскладка.
   await page.setViewportSize({ width: 900, height: 800 })
+  await page.locator('.app-shell:not([data-layout])').waitFor()
   assert.equal(await shell.getAttribute('data-layout'), null)
   assert.equal(await page.locator('.app-tool-rail').getAttribute('data-place'), null)
   await page.setViewportSize({ width: 1400, height: 900 })

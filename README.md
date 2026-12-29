@@ -134,7 +134,7 @@
   &nbsp;
   <img src="docs/images/phone-diff.png" alt="OMNEX на телефоне: правки и тесты" width="32%">
 </p>
-<p align="center"><sub>На телефоне и в Telegram — тот же интерфейс</sub></p>
+<p align="center"><sub>На телефоне потяните от левой стороны к центру, чтобы открыть чаты, или от правой — чтобы открыть инструменты. Обратный свайп закрывает панель. Стрелка у поля ввода раскрывает действия и настройки сообщения.</sub></p>
 
 > Скриншоты сняты на демо-данных: `backend/scripts/demo_server.py` и `backend/scripts/readme_shots.py`.
 
