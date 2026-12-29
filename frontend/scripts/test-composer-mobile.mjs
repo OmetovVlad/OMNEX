@@ -189,6 +189,7 @@ async function checkVoice(page, mobile, width) {
   const mic = composer.locator('.composer-send button[aria-pressed]')
   const listening = () => page.waitForFunction(() => document.querySelector('.composer button[aria-pressed="true"]'))
   const stopped = () => page.waitForFunction(() => !document.querySelector('.composer button[aria-pressed="true"]'))
+  const value = (text) => page.waitForFunction((text) => document.querySelector('.composer textarea')?.value === text, text)
   const current = () => page.evaluate(() => {
     const r = window.__voice.current
     return { started: r.started, stopped: r.stopped, aborted: r.aborted }
@@ -200,6 +201,11 @@ async function checkVoice(page, mobile, width) {
   assert.equal(await mic.getAttribute('aria-pressed'), 'false')
   assert.equal(await mic.getAttribute('title'), 'Голосовой ввод')
   assert.equal(await mic.getAttribute('aria-label'), 'Голосовой ввод')
+  // Микрофон стоит вплотную слева от кнопки отправки (или остановки).
+  const micBox = await mic.boundingBox()
+  const actionBox = await sendButton.boundingBox()
+  assert.ok(micBox.x + micBox.width <= actionBox.x + 1, 'микрофон слева от кнопки отправки')
+  assert.equal(await mic.evaluate((el) => el.nextElementSibling === document.querySelector('.composer-send > :last-child')), true, 'микрофон перед кнопкой отправки')
 
   // Запуск: черновик остаётся, распознанное дописывается по мере речи.
   await field.fill('Черновик')
@@ -210,9 +216,9 @@ async function checkVoice(page, mobile, width) {
   assert.equal(await mic.getAttribute('title'), 'Остановить диктовку')
   assert.equal((await current()).started, true)
   await page.evaluate(() => window.__say('привет'))
-  assert.equal(await field.inputValue(), 'Черновик привет')
+  await value('Черновик привет')
   await page.evaluate(() => window.__say('привет', ' мир'))
-  assert.equal(await field.inputValue(), 'Черновик привет мир')
+  await value('Черновик привет мир')
   if (mobile) {
     // При скрытой клавиатуре тап по микрофону не фокусирует поле и не поднимает клавиатуру.
     assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'микрофон не фокусирует поле')
@@ -224,7 +230,7 @@ async function checkVoice(page, mobile, width) {
   await press()
   await stopped()
   assert.equal((await current()).stopped, true)
-  assert.equal(await field.inputValue(), 'Черновик привет мир')
+  await value('Черновик привет мир')
 
   // Ручная правка прерывает диктовку, чтобы она не затёрла набранное.
   await field.fill('Текст')
@@ -234,7 +240,7 @@ async function checkVoice(page, mobile, width) {
   await field.fill('Правка')
   await stopped()
   assert.equal((await current()).aborted, true)
-  assert.equal(await field.inputValue(), 'Правка')
+  await value('Правка')
 
   // Отправка тоже прерывает диктовку и не запускает распознавание заново.
   await field.fill('Отправка')
