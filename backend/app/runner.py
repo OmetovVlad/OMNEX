@@ -19,7 +19,7 @@ from typing import Any
 import claude_agent_sdk as sdk
 
 from . import agent_defs, providers, sessinfo, skills
-from .accounts import ENGINES, Accounts, cli_binary, cli_run, remove_managed_directory, save_json
+from .accounts import ENGINES, Accounts, cli_binary, cli_run, remove_managed_directory
 from .activity import Activity
 from .agent_processes import AgentProcesses
 from .agents import TERMINAL, Registry
@@ -41,11 +41,13 @@ from .limit_waits import LimitWaits
 from .projects import Projects
 from .providers import ApiWorker
 from .repositories.api_sessions import ApiSessionRepository
+from .repositories.limits import LimitRepository
 from .repositories.session_preferences import SessionPreferences as Prefs
 from .runtime.claude import MAX_BUFFER, RECOVER_PROMPT, Worker, _context_tokens, _size, interrupted_work
 from .runtime.claude import PERMISSION_TIMEOUT as PERMISSION_TIMEOUT
 from .runtime.events import Conn, SessionEvents
 from .services.cli_updates import installed_version
+from .services.usage import ClaudeUsage
 
 log = logging.getLogger(__name__)
 
@@ -130,12 +132,8 @@ class Manager:
         self.shutting_down = False
         # Сессии шагов сценариев: свои настройки Claude Code (запреты) и окружение (Git без push).
         self.session_overrides: dict[str, dict] = {}
-        self.limits_path = cfg.data_dir / "limits.json"
-        try:
-            data = json.loads(self.limits_path.read_text("utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        self.limits_by: dict[str, dict] = data
+        self.limit_repository = LimitRepository(cfg.data_dir)
+        self.limits_by = self.limit_repository.data
         self.events = SessionEvents()
         # Проекты с папками должны быть загружены до чатов: чаты ссылаются на projectId.
         self.projects = Projects(cfg, on_change=lambda items: self.publish_all({"type": "projects_changed", "items": items}))
@@ -147,6 +145,8 @@ class Manager:
         self.delegation = Delegation(self)
         self.chat_files = ChatFiles(cfg)
         self.limit_waits = LimitWaits(self)
+        self.usage = ClaudeUsage(self.limit_repository, lambda msg: self.publish_all(msg),
+                                 lambda account: self.limit_waits.limits_changed(account))
         self.chat_history = ChatHistory(self)
 
     # --- папки чата и проекта ---
@@ -330,8 +330,7 @@ class Manager:
                     raise ValueError("Некорректная папка аккаунта")
                 await asyncio.to_thread(remove_managed_directory, account.home)
             self.accounts.forget(account)
-            self.limits_by.pop(account_id, None)
-            save_json(self.limits_path, self.limits_by)
+            self.limit_repository.remove(account_id)
             for chat in self.conversations.chats.values():
                 chat.normalize_accounts()
             self.accounts_changed(account)
@@ -810,38 +809,10 @@ class Manager:
         return prefs
 
     def update_limits(self, pid: str, raw: dict) -> None:
-        """Лимиты подписки (5-часовое окно и неделя) — приходят от CLI после каждого запроса."""
-        windows = raw.get("unifiedWindows") or {}
-        if not windows and raw.get("rateLimitType"):
-            windows = {raw["rateLimitType"]: {"utilization": raw.get("utilization"), "resetsAt": raw.get("resetsAt"),
-                                              "status": raw.get("status")}}
-        if not windows:
-            return
-        prev = (self.limits_by.get(pid) or {}).get("windows", {})
-        self._save_limits(pid, {"windows": {**prev, **windows}, "updated": time.time(),
-                                "overage": raw.get("overageStatus"), "status": raw.get("status")})
+        self.usage.update_limits(pid, raw)
 
     def limits_cleared(self, pid: str, cleared: list[str], weekly_resets_at: float | None) -> None:
-        """После сброса лимитов: обнуляет шкалы сразу, не дожидаясь следующего ответа CLI."""
-        limits = self.limits_by.get(pid)
-        if not limits:
-            return
-        windows = dict(limits.get("windows") or {})
-        for key in cleared:
-            if key in windows:
-                # Неделя продолжается по прежнему расписанию, 5-часовое окно начнётся со следующего запроса.
-                resets_at = (weekly_resets_at or windows[key].get("resetsAt")) if key != "five_hour" else None
-                windows[key] = {"utilization": 0, "resetsAt": resets_at, "status": "allowed"}
-        self._save_limits(pid, {**limits, "windows": windows, "updated": time.time(), "status": "allowed"})
-
-    def _save_limits(self, pid: str, limits: dict) -> None:
-        self.limits_by[pid] = limits
-        try:
-            save_json(self.limits_path, self.limits_by)
-        except OSError:
-            pass
-        self.publish_all({"type": "limits", "engine": "claude", "id": pid, "limits": self.limits_by[pid]})
-        self.limit_waits.limits_changed(pid)
+        self.usage.limits_cleared(pid, cleared, weekly_resets_at)
 
     def reload_all(self) -> None:
         """Скиллы и настройки читаются при подключении: просим работающие сессии переподключиться
