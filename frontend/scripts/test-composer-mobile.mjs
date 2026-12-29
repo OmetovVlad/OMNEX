@@ -416,6 +416,22 @@ try {
       await page.keyboard.press('Escape')
       await page.locator('.sheet-body').waitFor({ state: 'detached' })
     }
+    // Цвет интерфейса браузера (theme-color) — видимый фон: на телефоне это фон чата даже
+    // у темы с островками; при повороте в широкое окно — фон между островками, и обратно.
+    const themeColor = () => page.evaluate(() => document.querySelector('meta[name="theme-color"]')?.content)
+    await page.evaluate(() => {
+      document.documentElement.dataset.islands = ''
+      document.documentElement.style.setProperty('--color-canvas', '#123456')
+    })
+    assert.equal(await themeColor(), '#fafafa', 'на телефоне адресная строка цвета фона чата')
+    await page.setViewportSize({ width: 900, height: 844 })
+    await page.waitForFunction(() => document.querySelector('meta[name="theme-color"]')?.content === '#123456')
+    await page.setViewportSize({ width, height: 844 })
+    await page.waitForFunction(() => document.querySelector('meta[name="theme-color"]')?.content === '#fafafa')
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.islands
+      document.documentElement.style.removeProperty('--color-canvas')
+    })
     assert.deepEqual(errors, [])
     await context.close()
   }
