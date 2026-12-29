@@ -26,7 +26,7 @@ import { listedSessions, primaryFolder, sessionFolder, visibleSessions } from '.
 import { initTelegram, setBackButton } from './lib/telegram'
 import { applyTheme, watchSystemTheme } from './lib/theme'
 import { closeWindow, useWindows } from './lib/windows'
-import { checkAuth, closeLightbox, closeProjectDialog, closeToast, closeTool, newSession, toast, toggleAccounts, toggleProviders, toggleSidebar, useStore } from './store'
+import { checkAuth, closeLightbox, closeProjectDialog, closeToast, closeTool, newSession, toast, toggleAccounts, toggleProviders, toggleSidebar, toggleToolDrawer, useStore } from './store'
 import { ResizeHandle } from './components/ResizeHandle'
 import { resetPanelSize, setPanelSize, useLayout } from './lib/layout-store'
 import { useElementSize } from './lib/use-element-size'
@@ -130,6 +130,7 @@ export default function App() {
   const welcome = !['jobs', 'office', 'skills', 'agents', 'scenarios'].includes(page) && !(current && view)
 
   const sidebar = useStore((s) => s.sidebar)
+  const toolDrawer = useStore((s) => s.toolDrawer)
   const accountsOpen = useStore((s) => s.accountsOpen)
   const providersOpen = useStore((s) => s.providersOpen)
   const projectDialog = useStore((s) => s.projectDialog)
@@ -165,9 +166,10 @@ export default function App() {
     else if (storageOpen) setBackButton(() => closeWindow('storage'))
     else if (marketplaceOpen) setBackButton(() => closeWindow('marketplace'))
     else if (sidebar) setBackButton(() => toggleSidebar(false))
+    else if (toolDrawer) setBackButton(() => toggleToolDrawer(false))
     else if (activeTool) setBackButton(closeTool)
     else setBackButton(null)
-  }, [sidebar, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, storageOpen, activeTool, projectDialog])
+  }, [sidebar, toolDrawer, lightbox, accountsOpen, providersOpen, marketplaceOpen, updateOpen, addonSettingsOpen, appearanceOpen, storageOpen, activeTool, projectDialog])
 
   useEffect(() => {
     const running = view?.state.running

@@ -1,6 +1,9 @@
 import { relPath } from './format'
+import { ASSIGN_TOOLS, WAIT_TOOLS } from './team-tools'
 
 export function toolName(name: string): string {
+  if (ASSIGN_TOOLS.has(name)) return 'Поручения исполнителям'
+  if (WAIT_TOOLS.has(name)) return 'Ожидание исполнителей'
   const m = name.match(/^mcp__(.+?)__(.+)$/)
   if (m) return `${m[1].replace(/^claude_ai_/, '')} · ${m[2]}`
   return name
@@ -15,7 +18,8 @@ function firstLine(s: unknown, max = 120): string {
 
 /** Краткое описание вызова — то, что Claude Code пишет в скобках: Bash(git status). */
 export function toolSummary(name: string, input: Record<string, any>, cwd: string | null): string {
-  if (!input) return ''
+  if (!input || WAIT_TOOLS.has(name)) return ''
+  if (ASSIGN_TOOLS.has(name)) return Array.isArray(input.tasks) ? firstLine(input.tasks.map((t: any) => t?.title).filter(Boolean).join(', '), 80) : ''
   switch (name) {
     case 'Shell':
     case 'Bash':

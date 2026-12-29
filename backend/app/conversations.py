@@ -535,7 +535,34 @@ class Conversation:
             elif engine == "api":
                 self.mgr.api.create(sid, self.data["cwd"])
             self.mgr.prefs.initialize(sid, engine)
+            self._inherit_orchestrator(engine)
         return agents[engine]["sid"]
+
+    def _project_settings(self) -> dict | None:
+        projects = getattr(self.mgr, "projects", None)
+        project = projects.get(self.data.get("projectId")) if projects and self.data.get("projectId") else None
+        return project.get("orchestrator") if project else None
+
+    def _set_orchestrator(self, engine: str, settings: dict) -> None:
+        from .codex_app import transport
+
+        if settings["on"] and engine == "codex" and transport() == "exec":
+            return  # режим для Codex работает только через app-server
+        self.mgr.prefs.set(self.data["agents"][engine]["sid"], orchestrator=settings)
+
+    def _inherit_orchestrator(self, engine: str) -> None:
+        """Новый агент берёт режим оркестратора у других агентов чата (и выключенный тоже), иначе из проекта."""
+        others = (self.mgr.prefs.get(a["sid"]).get("orchestrator")
+                  for e, a in self.data["agents"].items() if e != engine)
+        settings = next((s for s in others if s), None) or self._project_settings()
+        if settings:
+            self._set_orchestrator(engine, settings)
+
+    def _project_orchestrator(self) -> None:
+        """Новый чат проекта начинает с режима оркестратора, если он включён в проекте."""
+        if settings := self._project_settings():
+            for engine in self.data["agents"]:
+                self._set_orchestrator(engine, settings)
 
     def set_folder(self, folder: str | None, project_id: str | None = None):
         if self.items or self.busy or not self.queue.empty() or (self.task and not self.task.done()):
@@ -553,6 +580,7 @@ class Conversation:
                     data["cwd"] = cwd
                     self.mgr.api.save(data)
         self.data.update(cwd=cwd, folder=folder, projectId=project_id or None)
+        self._project_orchestrator()
         self.save()
 
     async def move(self, folder: str | None, project_id: str | None = None):
@@ -610,7 +638,7 @@ class Conversation:
         self.mgr.accounts.bind(new, self.data.get("accounts", {}).get("claude"))
         self.mgr.prefs.initialize(new, "claude")
         if prefs:
-            self.mgr.prefs.set(new, **{k: v for k, v in prefs.items() if k in ("model", "mode", "effort") and v is not None})
+            self.mgr.prefs.set(new, **{k: v for k, v in prefs.items() if k in ("model", "mode", "effort", "orchestrator") and v is not None})
 
     def _publish_snapshot(self) -> None:
         self.mgr._publish(self.sid, self.snapshot())

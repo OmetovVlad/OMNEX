@@ -26,7 +26,7 @@ from .browser_desktop import DesktopBrowser
 WIDTH, HEIGHT = 1280, 800
 DEFAULT_LANE = "main"
 LANE_KEY = re.compile(r"[\w-]{1,128}", re.ASCII)
-CAPABILITIES = {"upload_files": True, "ownership_queue": True, "task_result": True, "windows": True}
+CAPABILITIES = {"upload_files": True, "save_image": True, "ownership_queue": True, "task_result": True, "windows": True}
 log = logging.getLogger(__name__)
 
 SNAPSHOT = """(prefix) => {
@@ -47,9 +47,30 @@ SNAPSHOT = """(prefix) => {
        dialog:dialog ? {label:dialog.getAttribute('aria-label') || dialog.getAttribute('aria-labelledby') || dialog.id || '', active:visible(dialog)} : null,
        files:[...e.files].map(f=>({name:f.name,size:f.size}))} : {})};
  });
+ // Pages often stack copies of one picture (blurred backdrop, preview): list each source once.
+ const sources = new Set();
+ const images = [...document.images].filter(e => e.complete && e.naturalWidth >= 256 && e.naturalHeight >= 256 && visible(e)
+   && !sources.has(e.currentSrc) && sources.add(e.currentSrc)).slice(-20).map((e,i) => {
+   const ref = e.getAttribute('data-webapp-ref') || prefix+'r'+(nodes.length+i); e.setAttribute('data-webapp-ref',ref);
+   const b = e.getBoundingClientRect();
+   return {ref,text:e.alt.slice(0,200),width:e.naturalWidth,height:e.naturalHeight,
+     bounds:{x:b.x,y:b.y,width:b.width,height:b.height}};
+ });
  return {title:document.title,url:location.href,text:document.body?.innerText.slice(0,18000),
-   elements:elements.filter(e=>e.type !== 'file'),file_inputs:elements.filter(e=>e.type === 'file')};
+   elements:elements.filter(e=>e.type !== 'file'),file_inputs:elements.filter(e=>e.type === 'file'),images};
 }"""
+IMAGE_INFO = """e => e.matches('img') && e.complete && e.naturalWidth
+ ? {src:e.currentSrc || e.src, width:e.naturalWidth, height:e.naturalHeight} : null"""
+IMAGE_DRAW = """(e, kind) => {
+ const c = document.createElement('canvas'); c.width = e.naturalWidth; c.height = e.naturalHeight;
+ const g = c.getContext('2d');
+ if (kind === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0,0,c.width,c.height); }
+ g.drawImage(e,0,0);
+ return c.toDataURL(kind,0.93).split(',')[1];
+}"""
+IMAGE_TYPES = {".png": ("image/png", b"\x89PNG\r\n\x1a\n"), ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
+               ".jpeg": ("image/jpeg", b"\xff\xd8\xff")}
+MAX_IMAGE_BYTES = 50 * 1024**2
 
 
 class BrowserError(ValueError):
@@ -283,6 +304,8 @@ class Lane:
                 await self.ui(self.page.mouse.click(x, y))
         elif op == "upload_files":
             return await self.upload_files(data)
+        elif op == "save_image" and sid:
+            return await self.save_image(data)
         elif op == "fill":
             await self.element(data.get("ref")).fill(str(data.get("text", ""))[:20000])
         elif op == "text":
@@ -338,6 +361,46 @@ class Lane:
         if not self.snapshot_prefix or not re.fullmatch(re.escape(self.snapshot_prefix) + r"r\d+", ref):
             raise BrowserError("stale_ref", "Устаревший или неверный ref; вызовите свежий snapshot")
         return self.page.locator(f'[data-webapp-ref="{ref}"]')
+
+    async def save_image(self, data):
+        """Save one picture of the page to a new local file; the site session never leaves the browser."""
+        locator = self.element(data.get("ref"))
+        target = await asyncio.to_thread(self.browser._validate_target, data.get("path"))
+        try:
+            element = await locator.element_handle(timeout=2000)
+            info = await element.evaluate(IMAGE_INFO)
+        except Exception:
+            raise BrowserError("stale_ref", "Картинка удалена или пересоздана; вызовите свежий snapshot") from None
+        if not info:
+            raise BrowserError("not_image", "Нужен ref загруженной картинки из snapshot.images")
+        body = await self._image_bytes(element, info["src"], *IMAGE_TYPES[target.suffix.lower()])
+        try:
+            await asyncio.to_thread(self.browser._write_new, target, body)
+        except FileExistsError:
+            raise BrowserError("file_exists", "Файл уже существует; выберите другое имя") from None
+        except OSError as exc:
+            raise BrowserError("write_failed", f"Не удалось записать файл: {exc.strerror}") from None
+        return {"status": "image_saved", "path": str(target), "size": len(body),
+                "width": info["width"], "height": info["height"]}
+
+    async def _image_bytes(self, element, src, kind, magic):
+        # The original file keeps its quality and metadata; other formats and blob: go through a canvas.
+        if urlparse(src).scheme in ("http", "https"):
+            try:
+                response = await self.page.context.request.get(src, timeout=30000)
+                body = await response.body() if response.ok else b""
+                await response.dispose()
+            except Exception:
+                body = b""
+            if body.startswith(magic) and len(body) <= MAX_IMAGE_BYTES:
+                return body
+        try:
+            body = base64.b64decode(await element.evaluate(IMAGE_DRAW, kind))
+        except Exception:
+            raise BrowserError("image_protected", "Сайт не даёт прочитать эту картинку") from None
+        if not body.startswith(magic) or len(body) > MAX_IMAGE_BYTES:
+            raise BrowserError("image_unreadable", "Картинку не удалось сохранить: она слишком большая или повреждена")
+        return body
 
     async def upload_files(self, data):
         context = {"tab": self.tab_id(), "url": self.page.url, "ref": data.get("ref")}
@@ -846,6 +909,31 @@ class Browser:
             await self._ensure_page(lane)
             lane.agent_sid = sid or lane.agent_sid
             return await lane.perform(op, data, sid)
+
+    def _validate_target(self, raw):
+        """A new PNG/JPEG path inside the allowed roots; its folder must already exist."""
+        if not isinstance(raw, str) or not Path(raw).is_absolute():
+            raise BrowserError("invalid_paths", "path: абсолютный путь нового файла")
+        path = Path(raw)
+        if path.suffix.lower() not in IMAGE_TYPES:
+            raise BrowserError("unsupported_type", "Картинка сохраняется в PNG, JPG или JPEG")
+        # Check both the supplied path and its final target using the same allowlist.
+        if not self.cfg.path_allowed(str(path)):
+            raise BrowserError("forbidden_file", "Путь файла не разрешён PROJECT_ROOTS")
+        try:
+            path = path.parent.resolve(strict=True) / path.name
+        except OSError:
+            raise BrowserError("missing_folder", "Папка для файла не найдена") from None
+        if not self.cfg.path_allowed(str(path)):
+            raise BrowserError("forbidden_file", "Итоговый путь файла не разрешён PROJECT_ROOTS")
+        if path.exists() or path.is_symlink():
+            raise BrowserError("file_exists", "Файл уже существует; выберите другое имя")
+        return path
+
+    @staticmethod
+    def _write_new(path, body):
+        with path.open("xb") as stream:
+            stream.write(body)
 
     def _validate_files(self, paths):
         if not isinstance(paths, list) or not paths or any(not isinstance(p, str) for p in paths):

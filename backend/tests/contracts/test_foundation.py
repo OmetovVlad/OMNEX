@@ -43,7 +43,16 @@ def test_versioned_and_original_routes_share_data_and_auth(config, tmp_path):
     assert response.status_code == 200
     project = response.json()
     assert client.get("/api/projects").json() == [project]
-    assert set(project) == {"id", "name", "folders", "hidden", "hiddenAt", "createdAt", "updatedAt"}
+    assert set(project) == {
+        "id",
+        "name",
+        "folders",
+        "hidden",
+        "hiddenAt",
+        "orchestrator",
+        "createdAt",
+        "updatedAt",
+    }
     assert client.patch("/api/v1/projects/missing", json={"name": "new"}).status_code == 400
     assert client.delete("/api/v1/projects/missing").status_code == 404
     assert client.post("/api/v1/projects", json={}).status_code == 400

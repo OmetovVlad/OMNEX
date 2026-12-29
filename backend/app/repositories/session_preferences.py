@@ -1,5 +1,6 @@
 from typing import Any
 
+from app import orchestrator
 from app.core.config import Config
 from app.infrastructure.json_storage import read_json, save_json
 
@@ -41,6 +42,7 @@ class SessionPreferences:
             "model": None if model == "default" else model,
             "mode": p.get("mode") or self.cfg.permission_mode,
             "effort": None if effort in (None, "", "default") else effort,
+            **({"orchestrator": lead} if (lead := orchestrator.clean(p.get("orchestrator"))) else {}),
         }
 
     def set(self, sid: str, **kw: Any) -> None:

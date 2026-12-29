@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app.api.dependencies import BrowserDep, ManagerDep
 from app.browser import BrowserError
 from app.delegation import Call as DelegationCall
+from app.team import Call as TeamCall
 
 router = APIRouter()
 
@@ -78,5 +79,17 @@ async def delegation_agent(mgr: ManagerDep, body: DelegationCall, request: Reque
         raise HTTPException(401, "Нет доступа к делегированию")
     try:
         return await mgr.delegation.call(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.post("/api/team/agent")
+async def team_agent(mgr: ManagerDep, body: TeamCall, request: Request) -> dict:
+    supplied = request.headers.get("authorization", "").encode("utf-8")
+    expected = f"Bearer {mgr.team.token(body.sid)}".encode("ascii")
+    if not hmac.compare_digest(supplied, expected):
+        raise HTTPException(401, "Нет доступа к поручениям")
+    try:
+        return await mgr.team.call(body)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None

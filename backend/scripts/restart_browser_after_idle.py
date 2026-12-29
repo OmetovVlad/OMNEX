@@ -15,7 +15,7 @@ def main():
         state = api.call('GET', '/api/browser', tok=api.token())
         if state.get('mode') != 'desktop':
             raise RuntimeError('backend has not enabled the desktop browser runtime')
-        expected = {'upload_files': True, 'ownership_queue': True, 'task_result': True, 'windows': True}
+        expected = {'upload_files': True, 'save_image': True, 'ownership_queue': True, 'task_result': True, 'windows': True}
         if state.get('capabilities') != expected:
             raise RuntimeError('backend does not advertise new browser capabilities')
         message = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
@@ -24,7 +24,7 @@ def main():
                                 capture_output=True, text=True, timeout=10)
         tool = json.loads(result.stdout)['result']['tools'][0]
         actions = tool['inputSchema']['properties']['action']['enum']
-        if not all(action in actions for action in ('upload_files', 'status', 'release', 'report_result')):
+        if not all(action in actions for action in ('upload_files', 'save_image', 'status', 'release', 'report_result')):
             raise RuntimeError('bridge schema is incomplete')
         log('Browser desktop update verified: live backend mode, capabilities and stdio MCP schema passed')
     except Exception as exc:

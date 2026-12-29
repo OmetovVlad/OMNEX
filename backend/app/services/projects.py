@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from app import orchestrator
 from app.core.config import Config, norm_path
 from app.core.exceptions import InvalidInput
 from app.entities.project import MAX_FOLDERS, MAX_PATH, Project, ProjectFolder, clean_name
@@ -66,7 +67,9 @@ class ProjectService:
 
     def find_by_folder(self, path: str) -> Project | None:
         key = norm_path(path)
-        return next((p for p in self.list_projects() if any(norm_path(f.path) == key for f in p.folders)), None)
+        return next(
+            (p for p in self.list_projects() if any(norm_path(f.path) == key for f in p.folders)), None
+        )
 
     def known_folders(self) -> list[dict]:
         out = []
@@ -193,6 +196,9 @@ class ProjectService:
             }
 
         return self._update(project_id, select)
+
+    def set_orchestrator(self, project_id: str, settings: dict | None) -> Project:
+        return self._update(project_id, lambda *_: {"orchestrator": orchestrator.active(settings)})
 
     def set_hidden(self, project_id: str, hidden: bool, at: int | None = None) -> Project:
         def hide(*_) -> dict:

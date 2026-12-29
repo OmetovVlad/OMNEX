@@ -9,7 +9,7 @@ import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus } from './update'
 import { chatSessions, hiddenFromProjects, jobKey, projectKey, projectOfSession, sessionFolder } from './lib/sessions'
-import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, HiddenProject, Item, Job, KnownFolder, LimitWait, Meta, OfficeAgent, OfficeEvent, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
+import type { AccountIds, AccountInfo, AccountLogin, AccountsState, AgentEngine, Caps, HiddenProject, Item, Job, KnownFolder, LimitWait, Meta, OfficeAgent, OfficeEvent, Orchestrator, Prefs, Project, RunState, SessionInfo, SessionView } from './types'
 import { applyServerPrefs } from './lib/synced'
 import { handleScenariosMessage, loadScenarios, parseScenarioHash, routeHash, setScenarioRoute } from './scenarios/store'
 import type { ScenarioRoute } from './scenarios/types'
@@ -35,6 +35,7 @@ type Store = {
   views: Record<string, SessionView>
   drafts: Record<string, Draft> // новые чаты до их появления в списке сервера
   toast: Toast | null
+  toolDrawer: boolean
   sidebar: boolean
   page: 'chat' | 'jobs' | 'skills' | 'agents' | 'office' | 'scenarios'
   office: { agents: Record<string, OfficeAgent>; feed: OfficeEvent[]; loaded: boolean }
@@ -92,6 +93,7 @@ export const useStore = create<Store>(() => ({
   views: {},
   drafts: loadDrafts(),
   toast: null,
+  toolDrawer: false,
   sidebar: false,
   page: 'chat',
   office: { agents: {}, feed: [], loaded: false },
@@ -997,6 +999,13 @@ export async function setProjectPrimary(id: string, path: string): Promise<Proje
   return project
 }
 
+/** Режим оркестратора для новых чатов проекта; null — новые чаты начинают без него. */
+export async function setProjectOrchestrator(id: string, orchestrator: Orchestrator | null): Promise<Project> {
+  const project = await api<Project>(`/api/projects/${id}/orchestrator`, { method: 'PUT', json: { orchestrator } })
+  replaceProject(project)
+  return project
+}
+
 /** Удалить проект (папки и чаты на диске остаются, чаты становятся обычными с папкой). */
 export async function deleteProject(id: string) {
   await api(`/api/projects/${id}`, { method: 'DELETE' })
@@ -1045,7 +1054,8 @@ export const openGallery = (images: LightboxImage[], index = 0) =>
   set({ lightbox: images.length ? { images, index: Math.min(Math.max(0, index), images.length - 1) } : null })
 export const closeLightbox = () => set({ lightbox: null })
 
-export const toggleSidebar = (v?: boolean) => set({ sidebar: v ?? !get().sidebar })
+export const toggleSidebar = (v?: boolean) => set({ sidebar: v ?? !get().sidebar, toolDrawer: false })
+export const toggleToolDrawer = (open: boolean) => set({ toolDrawer: open, sidebar: false })
 
 // ---------- возможности сессии: скиллы, команды, агенты, MCP, контекст ----------
 const capsCache: Record<string, { at: number; data: Caps }> = {}

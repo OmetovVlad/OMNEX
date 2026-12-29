@@ -54,7 +54,7 @@ class SessionQueryService:
         if cwd is not None and not cfg.path_allowed(cwd):
             raise AccessDenied("Папка не разрешена")
         items = await asyncio.to_thread(sessinfo.list_sessions, cwd, None)
-        items = [s for s in items if _listed_workspace(cfg, s.cwd)]
+        items = [s for s in items if _listed_workspace(cfg, s.cwd) and not mgr.team.is_worker(s.session_id)]
         await asyncio.to_thread(mgr.accounts.scan_desktop)
         running = mgr.running()
         out = [_session_dict(s, running, mgr.account_ids(s.session_id)) for s in items]
@@ -62,6 +62,7 @@ class SessionQueryService:
         for c in codex_sessions:
             if (
                 c["empty"]
+                or mgr.team.is_worker(c["id"])
                 or not _listed_workspace(cfg, c["cwd"])
                 or (
                     cwd is not None
