@@ -8,7 +8,7 @@ import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, sessionFolder } 
 import { LimitsBadge } from './Limits'
 import { CHIP, ModelPicker } from './ModelPicker'
 import { useIsMobile } from './Sheet'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { fileSize, saveSessionFiles, sessionFiles, uploadFile, type Uploaded } from '../lib/files'
 import { prepareImage, type Attachment } from '../lib/images'
 import { agentMention } from '../lib/agent-defs'
@@ -132,6 +132,7 @@ export function Composer({ view }: { view: SessionView }) {
     el.addEventListener('touchstart', stop, { passive: false })
     return () => el.removeEventListener('touchstart', stop)
   }, [mobile])
+  const actionBtn = useRef<HTMLButtonElement>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   useEffect(() => {
     const input = ref.current
@@ -282,6 +283,15 @@ export function Composer({ view }: { view: SessionView }) {
   const hasSkill = draftParts.some((part) => part.skill)
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
+  // То же для кнопки отправки/остановки: касание не должно забирать фокус у поля,
+  // иначе iOS сворачивает клавиатуру и сдвигает поле до click.
+  useEffect(() => {
+    const el = actionBtn.current
+    if (!mobile || !el) return
+    const stop = (e: TouchEvent) => e.preventDefault()
+    el.addEventListener('touchstart', stop, { passive: false })
+    return () => el.removeEventListener('touchstart', stop)
+  }, [mobile, running, hasContent])
 
   // картинки — Claude видит их напрямую; остальные файлы загружаются на ПК, Claude получает путь
   const addFiles = async (list: FileList | File[]) => {
@@ -345,6 +355,16 @@ export function Composer({ view }: { view: SessionView }) {
     if (skillNames.length) sessionStorage.setItem(`draft-skills:${view.sid}`, JSON.stringify(skillNames))
     else sessionStorage.removeItem(`draft-skills:${view.sid}`)
   }, [skillNames, view.sid])
+
+  // Нажатие пальцем срабатывает сразу на касании: click после сворачивания клавиатуры
+  // приходит уже мимо кнопки. Мышь и клавиатура по-прежнему работают через click.
+  const tapAction = (e: ReactPointerEvent<HTMLButtonElement>, action: () => void) => {
+    if (e.pointerType === 'mouse') return
+    if (e.currentTarget.disabled) return
+    e.preventDefault()
+    suppressNextClick()
+    action()
+  }
 
   const submit = () => {
     const t = text.trim()
@@ -691,8 +711,10 @@ export function Composer({ view }: { view: SessionView }) {
               {view.engine !== 'api' && <div className={mobile && !expanded ? 'hidden' : 'contents'}><LimitsBadge engine={view.engine || 'claude'} sid={view.sid} /></div>}
               {running && !hasContent ? (
                 <button
+                  ref={actionBtn}
                   title="Остановить (Esc)"
                   aria-label={queuedBadge ? `Остановить, в очереди: ${view.state.queued}` : 'Остановить'}
+                  onPointerDown={(e) => tapAction(e, () => stop(view.sid))}
                   onClick={() => stop(view.sid)}
                   className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-surface2 text-fg hover:bg-line"
                 >
@@ -701,9 +723,11 @@ export function Composer({ view }: { view: SessionView }) {
                 </button>
               ) : (
                 <button
+                  ref={actionBtn}
                   aria-label={`${running ? 'Поставить в очередь' : 'Отправить'}${queuedBadge ? `, в очереди: ${view.state.queued}` : ''}`}
                   title={running ? 'Поставить в очередь (Enter)' : 'Отправить (Enter) · Shift+Enter — новая строка'}
                   disabled={switching || changingFolder || uploading || !hasContent || conn !== 'online'}
+                  onPointerDown={(e) => tapAction(e, submit)}
                   onClick={submit}
                   className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-accent text-on-accent transition-colors hover:bg-accent-hi disabled:bg-surface2 disabled:text-faint"
                 >

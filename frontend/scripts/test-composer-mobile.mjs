@@ -225,6 +225,25 @@ try {
     assert.ok(!(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))), 'скрытие панели не поднимает клавиатуру')
     await expand.tap()
     await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // Отправка при открытой клавиатуре срабатывает с первого касания, даже если
+    // клавиатура успела свернуться и сдвинуть поле до click.
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+    await field.fill('Проверка отправки')
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const sendButton = composer.getByRole('button', { name: 'Отправить', exact: true })
+    const sendBox = await sendButton.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sendBox.x + sendBox.width / 2, y: sendBox.y + sendBox.height / 2 }] })
+    await page.setViewportSize({ width, height: 844 })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.getByText('Нет связи с ПК', { exact: false }).waitFor({ timeout: 1500 })
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'после отправки поле осталось в фокусе')
+    await page.evaluate(async () => { const { closeToast } = await import('/src/store.ts'); closeToast() })
+    await field.fill('')
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
     async function swipe(x, y, dx, dy) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
       for (let i = 1; i <= 6; i++) {
