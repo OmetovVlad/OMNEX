@@ -457,6 +457,9 @@ html.theme-switching * { transition: background-color 0.2s ease, border-color 0.
   --sab: calc(max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
   --sal: calc(max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px)) + var(--tg-content-safe-area-inset-left, 0px));
   --sar: calc(max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px)) + var(--tg-content-safe-area-inset-right, 0px));
+  /* Насколько панель браузера (адресная строка и кнопки Safari) перекрывает страницу: высокий
+     вьюпорт её включает, динамический — нет. На ПК, в Chrome с верхней строкой и в веб-приложении 0. */
+  --browser-bar: max(0px, calc(100lvh - 100dvh));
 }
 #root { height: 100dvh; padding-left: var(--sal); padding-right: var(--sar); box-sizing: border-box; }
 @utility pt-safe { padding-top: var(--sat); box-sizing: content-box; }
@@ -623,6 +626,25 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   .app-tool-panel { right: 0; padding-right: var(--sar); }
 }
 @container composer (max-width: 600px) { .cq-label { display: none !important; } }
+
+/* ---------- Панель браузера на iPhone ----------
+   Safari (и все браузеры iOS — там WebKit) рисует адресную строку и кнопки плавающим стеклом
+   поверх страницы. Обычный сайт уходит под него, и стекло размывает содержимое страницы.
+   Наша оболочка была ровно в динамический вьюпорт — то есть заканчивалась над панелью, и Safari
+   заливал её место серым. Тянем оболочку до края экрана (высокий вьюпорт), а поле ввода поднимаем
+   на высоту панели: оно остаётся над ней, а за стеклом и вокруг него теперь наш фон. */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    html, body { height: 100lvh; overflow: hidden; overscroll-behavior: none; }
+    #root { height: 100lvh; }
+    .composer-dock { position: relative; padding-bottom: calc(var(--browser-bar) + max(8px, var(--sab))); }
+    /* Полоса под панелью браузера — цвет «между островками» темы, как под плавающими панелями на ПК. */
+    .composer-dock::after { content: ''; position: absolute; inset: auto 0 0; height: var(--browser-bar); background: var(--island-canvas, transparent); pointer-events: none; }
+    /* Клавиатура заменяет панель браузера — отступ под неё не нужен. */
+    html:has(.composer-dock.keyboard-open) #root { height: 100dvh; }
+    html:has(.composer-dock.keyboard-open) .composer-dock::after { display: none; }
+  }
+}
 
 /* Главные кнопки — «таблетки», как у herdr.dev и DeepSeek Harness. Вне слоёв, чтобы перебить rounded-* из утилит. */
 button.bg-accent, a.bg-accent, .explorer-primary, .office-open { border-radius: var(--radius-pill, 9999px); }
