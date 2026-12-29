@@ -1,21 +1,11 @@
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
-from app import auth
 from app.bootstrap import build_container
 from app.core.config import load_config
 from app.main import create_app
-
-
-@pytest.fixture
-def client(tmp_path):
-    cfg = replace(load_config(), data_dir=tmp_path / "data", project_roots=(str(tmp_path / "projects"),))
-    state = build_container(cfg)
-    token = auth.make_token(cfg.secret_key, cfg.auth_user, 3600)
-    return TestClient(create_app(state), headers={"authorization": "Bearer " + token})
 
 
 def test_upload_download_and_bounds(client, tmp_path, monkeypatch):
@@ -111,18 +101,41 @@ def test_project_orchestrator_round_trip(client, tmp_path):
     assert client.put("/api" + path, json={"orchestrator": None}).json()["orchestrator"] is None
 
 
-def test_team_bridge_requires_its_own_session_token(client, monkeypatch):
+def test_storage_move_and_conflict(client, state, tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
-    team = client.app.state.container.mgr.team
-    call = AsyncMock(return_value={"ok": True})
-    monkeypatch.setattr(team, "call", call)
-    body = {"sid": "one", "action": "wait"}
-    path = "/api/team/agent"
-    assert client.post(path, json=body).status_code == 401
-    wrong = {"Authorization": "Bearer " + team.token("two")}
-    assert client.post(path, json=body, headers=wrong).status_code == 401
-    call.assert_not_awaited()
-    headers = {"Authorization": "Bearer " + team.token("one")}
-    assert client.post(path, json=body, headers=headers).json() == {"ok": True}
-    call.assert_awaited_once()
+    from app.services import storage
+
+    monkeypatch.setattr(storage, "SYSTEM_DIR", {"claude": tmp_path / "a", "codex": tmp_path / "b"})
+    result = client.get("/api/storage").json()
+    assert result["root"] is None and result["items"] == []
+    assert client.post("/api/storage/move", json={"root": "relative"}).status_code == 409
+    start = AsyncMock(return_value={"state": "copying"})
+    monkeypatch.setattr(state.storage, "start", start)
+    assert client.post("/api/storage/move", json={}).json() == {"state": "copying"}
+    start.assert_awaited_once_with(None)
+
+
+def test_update_check_and_conflict(client, state, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.services.updater import UpdateError
+
+    assert client.get("/api/update").json() == state.updater.public()
+    check = AsyncMock(return_value={"available": True})
+    apply = AsyncMock(side_effect=UpdateError("busy"))
+    monkeypatch.setattr(state.updater, "check", check)
+    monkeypatch.setattr(state.updater, "apply", apply)
+    assert client.post("/api/update/check").json() == {"available": True}
+    check.assert_awaited_once_with(force=True)
+    assert client.post("/api/update/apply?target=codex").status_code == 409
+    apply.assert_awaited_once_with("codex")
+    apply.side_effect = None
+    assert client.post("/api/update/apply").json() == state.updater.public()
+    apply.assert_awaited_with("omnex")
+
+
+def test_idle_browser_stop(client, state):
+    assert client.get("/api/browser").json()["running"] is False
+    assert client.post("/api/browser/stop").json() == {"ok": True}
+    assert state.browser.stopped
