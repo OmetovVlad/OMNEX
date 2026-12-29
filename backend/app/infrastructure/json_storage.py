@@ -13,11 +13,11 @@ def read_json(path: Path, default=None):
         return default
 
 
-def save_json(path: Path, data) -> None:
+def save_json(path: Path, data, *, indent: int | None = 2) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
+            json.dump(data, stream, ensure_ascii=False, indent=indent)
         os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)

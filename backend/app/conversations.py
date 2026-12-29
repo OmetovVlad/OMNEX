@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from .repositories.conversations import ConversationRepository
 import logging
 import re
 import time
@@ -84,19 +85,18 @@ def handoff(items: list[dict], budget: int = HANDOFF_BYTES) -> str:
 class Conversations:
     def __init__(self, mgr):
         self.mgr = mgr
-        self.root = mgr.cfg.data_dir / "conversations"
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.repository = ConversationRepository(mgr.cfg.data_dir)
+        self.root = self.repository.root
         self.chats: dict[str, Conversation] = {}
         self.owners: dict[str, Conversation] = {}
-        for path in self.root.glob("*.json"):
+        for data in self.repository.load():
             try:
-                data = json.loads(path.read_text("utf-8"))
                 chat = Conversation(self, data)
                 self.chats[chat.sid] = chat
                 for child in data["agents"].values():
                     self.owners[child["sid"]] = chat
             except (OSError, ValueError, KeyError):
-                log.exception("Cannot read conversation %s", path)
+                log.exception("Cannot initialize conversation %s", data["id"])
 
     def workspace(self, sid: str, create: bool = True) -> str:
         """Рабочая папка простого чата (без папки проекта)."""
@@ -618,10 +618,7 @@ class Conversation:
 
     def save(self):
         self.data["running"] = self.busy and not self.stopped
-        path = self.store.root / f"{self.sid}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False), "utf-8")
-        tmp.replace(path)
+        self.store.repository.save(self.data)
 
     def state(self):
         worker = self.mgr.workers.get(self.ensure_agent(self.engine))
