@@ -175,6 +175,21 @@ try {
     await page.evaluate(() => document.documentElement.style.removeProperty('--sab'))
 
     const cdp = await context.newCDPSession(page)
+    // Тап по стрелке при открытой клавиатуре раскрывает панель с первого касания:
+    // клавиатура сворачивается, поле сдвигается, но касание уже сработало.
+    const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
+    await expand.tap()
+    assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+    const field = composer.locator('textarea')
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const arrow = await expand.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: arrow.x + arrow.width / 2, y: arrow.y + arrow.height / 2 }] })
+    await page.setViewportSize({ width, height: 844 })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await field.blur()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
     async function swipe(x, y, dx, dy) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
       for (let i = 1; i <= 6; i++) {

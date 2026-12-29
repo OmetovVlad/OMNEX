@@ -101,6 +101,26 @@ export function Composer({ view }: { view: SessionView }) {
   const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
   const ref = useRef<HTMLTextAreaElement>(null)
   const [expanded, setExpanded] = useState(false)
+  // Гасильщик click после pointerdown по стрелке: layout успевает сдвинуться, и click
+  // пришёл бы уже в другую кнопку под пальцем.
+  const swallowClick = useRef<(() => void) | null>(null)
+  const suppressNextClick = () => {
+    swallowClick.current?.()
+    const swallow = (event: MouseEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      cleanup()
+    }
+    const cleanup = () => {
+      document.removeEventListener('click', swallow, true)
+      window.clearTimeout(timer)
+      if (swallowClick.current === cleanup) swallowClick.current = null
+    }
+    const timer = window.setTimeout(cleanup, 500)
+    document.addEventListener('click', swallow, true)
+    swallowClick.current = cleanup
+  }
+  useEffect(() => () => swallowClick.current?.(), [])
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   useEffect(() => {
     const input = ref.current
@@ -527,7 +547,14 @@ export function Composer({ view }: { view: SessionView }) {
           )}
           {mobile && <button className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
             aria-expanded={expanded} title={expanded ? 'Скрыть действия и настройки' : 'Показать действия и настройки'}
-            onClick={() => setExpanded(!expanded)}><ChevronUp size={20} /></button>}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return
+              // При открытой клавиатуре первый тап сначала сворачивает её и сдвигает поле —
+              // click приходит уже мимо кнопки. Раскрываем панель сразу на касании.
+              suppressNextClick()
+              setExpanded((v) => !v)
+            }}
+            onClick={() => setExpanded((v) => !v)}><ChevronUp size={20} /></button>}
           <div className="composer-input relative">
             {hasSkill && <div ref={mirror} aria-hidden="true"
               className={`${INPUT_STYLE} pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-transparent [scrollbar-gutter:stable]`}>
