@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import ENV_PATH, PERMISSION_MODES, load_config, norm_path
-from . import auth, sessinfo, skills, mcp, filesystem, gitops, services, marketplace, addons, theme_assets, ui_prefs
+from . import auth, sessinfo, skills, mcp, filesystem, gitops, local_services, marketplace, addons, theme_assets, ui_prefs
 from . import argus
 from .accounts import cli_binary, read_json, save_json
 from .cli_updates import CliUpdates
@@ -1545,14 +1545,14 @@ class ServiceStop(BaseModel):
 
 @app.get("/api/services", dependencies=[Depends(require_auth)])
 async def services_list(path: str | None = None) -> dict:
-    return await asyncio.to_thread(services.services, cfg, path or None)
+    return await asyncio.to_thread(local_services.services, cfg, path or None)
 
 @app.post("/api/services/stop", dependencies=[Depends(require_auth)])
 async def services_stop(body: ServiceStop) -> dict:
     if body.container:
-        return await asyncio.to_thread(services.stop_container, cfg, body.path, body.container)
+        return await asyncio.to_thread(local_services.stop_container, cfg, body.path, body.container)
     if body.pid:
-        return await asyncio.to_thread(services.stop_process, cfg, body.path, body.pid)
+        return await asyncio.to_thread(local_services.stop_process, cfg, body.path, body.pid)
     raise HTTPException(400, "Укажите процесс или контейнер")
 
 # --- браузер: отдельное окно на каждый чат, общий профиль ---

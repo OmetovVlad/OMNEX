@@ -23,6 +23,8 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
+from .infrastructure.json_storage import read_json, save_json
+
 log = logging.getLogger(__name__)
 CLI_ENGINES = ("claude", "codex")
 ENGINES = (*CLI_ENGINES, "api")  # api — сторонние API-провайдеры (providers.py)
@@ -43,23 +45,6 @@ FILES = {"claude": {"settings.json": "{}", "CLAUDE.md": ""},
          "codex": {"config.toml": "", "AGENTS.md": ""}}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CLI_SID = re.compile(rb'"cliSessionId"\s*:\s*"([\w-]+)"')
-
-
-def read_json(path: Path, default=None):
-    try:
-        return json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
-        return default
-
-
-def save_json(path: Path, data) -> None:
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
 
 
 def cli_binary(engine: str, configured: str | None = None) -> str:
