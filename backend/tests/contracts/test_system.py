@@ -82,3 +82,12 @@ def test_invalid_account_and_folder(client, tmp_path):
     assert client.get("/api/v1/limits/claude/resets?account=unknown").status_code == 400
     body = {"name": "example", "scope": "project", "cwd": str(tmp_path), "body": "x", "description": "y"}
     assert client.post("/api/v1/skills", json=body).status_code == 400
+
+
+def test_scenario_state_per_application(client, tmp_path):
+    other = build_container(replace(load_config(), data_dir=tmp_path / "second"))
+    second = TestClient(create_app(other), headers=dict(client.headers))
+    other.scenarios.items.append({"id": "second"})
+    assert client.get("/api/v1/scenarios").json()["scenarios"] == []
+    assert second.get("/api/scenarios").json()["scenarios"][0]["id"] == "second"
+    assert client.get("/api/v1/scenarios/runs/missing").status_code == 404

@@ -67,7 +67,7 @@ def test_websocket_auth_handshake_and_ping(config):
         ws.receive_json()
         ws.send_json({"op": "ping"})
         assert ws.receive_json() == {"type": "pong"}
-    assert not state.mgr.conns
+    assert not state.mgr.events.connections
 
 
 def test_lifespan_stops_tasks(config, monkeypatch):

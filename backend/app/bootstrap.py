@@ -20,7 +20,6 @@ from app.projects_migrate import migrate as migrate_projects
 from app.repositories.mcp import McpRepository
 from app.repositories.preferences import PreferenceRepository
 from app.runner import Manager
-from app.scenarios import api as scenarios_api
 from app.scenarios.engine import Scenarios
 from app.services import addons, argus, theme_assets
 from app.services.cli_updates import CliUpdates
@@ -62,7 +61,6 @@ def build_container(cfg: Config) -> Container:
     jobs = {engine: WebAppTasks(cfg, mgr, engine) for engine in ("claude", "codex", "api")}
     # Сценарии: конвейеры агентов (Linear → ветка → review-loop → «ОК» → публикация), см. SCENARIOS.md.
     scenarios = Scenarios(cfg, mgr)
-    scenarios_api.configure(scenarios)
     mgr.limit_waits.skip = lambda sid: (
         any(t.owns(sid) for t in jobs.values()) or scenarios.session_link(sid) is not None
     )

@@ -211,7 +211,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             try:
                 with patch("app.runner.sdk.ClaudeSDKClient", CLI), \
                         patch("app.runner.sessinfo.get_session_info", return_value=None), \
-                        patch("app.runner.cli_binary", return_value="claude"):
+                        patch("app.runtime.claude.cli_binary", return_value="claude"):
                     mgr = background.Manager(self.config(root))
                     chat = mgr.conversations.create("recorded", str(root), "claude")
                     await mgr.send("recorded", "привет", None)

@@ -1,81 +1,39 @@
-from __future__ import annotations
-
-import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
-from app.api.dependencies import JobsDep, ManagerDep
+from app.api.dependencies import JobServiceDep
 from app.api.schemas.jobs import JobIn
-from app.runner import Manager
 
 router = APIRouter()
-
-
-def _check_job_account(mgr: Manager, account: str | None, engine: str) -> None:
-    """Аккаунт задания принадлежит движку; для API-движка нужен хотя бы один провайдер."""
-    if account:
-        mgr.accounts.require(account, engine)
-    elif engine == "api":
-        mgr.accounts.for_engine("api")  # понятная ошибка, если провайдеры не добавлены
+Engine = Literal["claude", "codex", "api"]
 
 
 @router.get("/jobs")
-async def jobs_list(jobs: JobsDep, engine: Literal["claude", "codex", "api"] = "claude") -> dict:
-    return await asyncio.to_thread(jobs[engine].list)
+async def jobs_list(service: JobServiceDep, engine: Engine = "claude") -> dict:
+    return await service.list_jobs(engine)
 
 
 @router.post("/jobs")
-async def jobs_create(
-    mgr: ManagerDep, jobs: JobsDep, body: JobIn, engine: Literal["claude", "codex", "api"] = "claude"
-) -> dict:
-    try:
-        _check_job_account(mgr, body.account, engine)
-        return {"id": jobs[engine].create(body.model_dump())}
-    except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e)) from None
+async def jobs_create(service: JobServiceDep, body: JobIn, engine: Engine = "claude") -> dict:
+    return {"id": service.create(engine, body.model_dump())}
 
 
 @router.patch("/jobs/{job_id}")
-async def jobs_update(
-    mgr: ManagerDep,
-    jobs: JobsDep,
-    job_id: str,
-    body: JobIn,
-    engine: Literal["claude", "codex", "api"] = "claude",
-) -> dict:
-    try:
-        _check_job_account(mgr, body.account, engine)
-        data = body.model_dump()
-        if "account" not in body.model_fields_set:
-            data.pop("account")
-        jobs[engine].update(job_id, data)
-    except KeyError:
-        raise HTTPException(404, "Задание не найдено") from None
-    except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e)) from None
+async def jobs_update(service: JobServiceDep, job_id: str, body: JobIn, engine: Engine = "claude") -> dict:
+    data = body.model_dump()
+    if "account" not in body.model_fields_set:
+        data.pop("account")
+    service.update(engine, job_id, data)
     return {"ok": True}
 
 
 @router.delete("/jobs/{job_id}")
-async def jobs_delete(
-    jobs: JobsDep, job_id: str, engine: Literal["claude", "codex", "api"] = "claude"
-) -> dict:
-    try:
-        jobs[engine].delete(job_id)
-    except KeyError:
-        raise HTTPException(404, "Задание не найдено") from None
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
+async def jobs_delete(service: JobServiceDep, job_id: str, engine: Engine = "claude") -> dict:
+    service.delete(engine, job_id)
     return {"ok": True}
 
 
 @router.post("/jobs/{job_id}/run")
-async def jobs_run(jobs: JobsDep, job_id: str, engine: Literal["claude", "codex", "api"] = "claude") -> dict:
-    """«Запустить сейчас»: тот же запуск, что по расписанию, без сдвига расписания."""
-    try:
-        return {"sid": await jobs[engine].run(job_id)}
-    except KeyError:
-        raise HTTPException(404, "Задание не найдено") from None
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
+async def jobs_run(service: JobServiceDep, job_id: str, engine: Engine = "claude") -> dict:
+    return {"sid": await service.run(engine, job_id)}
