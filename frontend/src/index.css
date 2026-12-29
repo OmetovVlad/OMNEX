@@ -587,18 +587,32 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   .chat-scroll { padding-bottom: var(--chat-bottom-h, 84px); }
   .composer-dock { padding: 4px 12px max(8px, var(--sab)); }
   .composer-dock.keyboard-open { padding-bottom: 4px; }
-  /* Слабая тёмная тонировка и размытие того, что под полем (в светлой теме — светлая). */
+  /* Стандартная тема сохраняет тонировку стекла. Для авторской палитры
+     берём её поверхность и рамку с той же прозрачностью в каждом режиме. */
   .composer {
+    --composer-tint: #101012;
+    --composer-opacity: 46%;
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 2px 4px;
-    border: 1px solid rgb(255 255 255 / .10); border-radius: 26px;
-    background: rgb(16 16 18 / .46);
+    border: 1px solid rgb(255 255 255 / .10);
+    border-radius: min(calc(26px * var(--radius-scale, 1)), var(--radius-pill, 26px));
+    background: color-mix(in srgb, var(--composer-tint) var(--composer-opacity), transparent);
     box-shadow: 0 10px 30px -12px rgb(0 0 0 / .55);
     -webkit-backdrop-filter: blur(20px) saturate(1.35); backdrop-filter: blur(20px) saturate(1.35);
   }
-  html[data-theme='light'] .composer { border-color: var(--color-line); background: rgb(255 255 255 / .62); box-shadow: 0 8px 24px -12px rgb(20 22 28 / .22); }
-  .composer[data-expanded] { background: rgb(18 18 20 / .78); }
-  html[data-theme='light'] .composer[data-expanded] { background: rgb(255 255 255 / .86); }
-  .composer.border-accent { border-color: var(--color-accent); }
+  .composer[data-expanded] { --composer-tint: #121214; --composer-opacity: 78%; }
+  html[data-theme='light'] .composer {
+    --composer-tint: #fff; --composer-opacity: 62%;
+    border-color: var(--color-line); box-shadow: 0 8px 24px -12px rgb(20 22 28 / .22);
+  }
+  html[data-theme='light'] .composer[data-expanded] { --composer-opacity: 86%; }
+  html[data-custom-palette] .composer { --composer-tint: var(--color-surface); border-color: var(--color-line); }
+  html[data-shadows='flat'] .composer { box-shadow: none; }
+  html .composer.border-accent { border-color: var(--color-accent); }
+  /* Высота чипов с областью касания ::after — 44px даже в компактной теме. */
+  .composer-settings button { height: 36px; border-radius: var(--radius-pill, 9999px); }
+  .composer-extra > button, .composer-send button { min-width: 44px; min-height: 44px; }
+  .composer-extra > button, .composer-send > button { border-radius: var(--radius-pill, 9999px); }
+  [data-context-warning] button { min-width: 44px; min-height: 44px; }
   .composer-settings, .composer-extra { display: none; }
   /* Обе строки настроек над полем: чипы (скрепка, режим, агент, модель), затем иконки
      скиллов, аддонов и команды. Раньше вторая строка уезжала под поле ввода. */
@@ -637,13 +651,13 @@ html:has([data-page-scroll]), body:has([data-page-scroll]),
   min-height: 100dvh;
 }
 [data-page-scroll]:has(.keyboard-open) { --chat-gap: 4px; }
-[data-page-scroll] > :is(header, .chat-job-tabs) {
+[data-page-scroll] > .chat-heading {
+  flex-shrink: 0;
   position: sticky;
   top: var(--chat-view-top, 0px);
   z-index: 20;
   background: var(--color-bg);
 }
-[data-page-scroll] > .chat-job-tabs { top: calc(var(--chat-view-top, 0px) + var(--sat) + 3rem); }
 [data-page-scroll] > .chat-scroll {
   overflow: visible;
   flex: 1 0 auto;

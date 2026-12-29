@@ -192,6 +192,7 @@ export function applyTheme(animate = false) {
     setTimeout(() => root.classList.remove('theme-switching'), 250)
   }
   root.dataset.theme = theme
+  root.toggleAttribute('data-custom-palette', !!palette)
   for (const key of PALETTE_KEYS) {
     const color = palette?.[key]
     if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty(`--color-${key}`, color)

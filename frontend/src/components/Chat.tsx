@@ -492,10 +492,16 @@ export function Chat({ view }: { view: SessionView }) {
     })
   }
 
-  return (
-    <div data-page-scroll={pageScroll || undefined} className="relative flex h-full min-w-0 flex-1 flex-col">
+  // В Safari закрепляем шапку и вкладки вместе. Высота шапки зависит от плотности темы.
+  const heading = (
+    <>
       <Header view={view} />
       {job && <JobTabs view={view} job={job} />}
+    </>
+  )
+  return (
+    <div data-page-scroll={pageScroll || undefined} className="relative flex h-full min-w-0 flex-1 flex-col">
+      {pageScroll ? <div className="chat-heading">{heading}</div> : heading}
       <ChatContext value={place}>
       <div ref={feed} onScroll={pageScroll ? undefined : onScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
         {!view.loaded ? (

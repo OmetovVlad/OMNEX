@@ -43,7 +43,8 @@ function measure(page) {
       // Область касания проверяется настоящим попаданием: она включает псевдоэлемент чипа.
       const x = r.left + r.width / 2
       const y = r.top + r.height / 2
-      const touch = [-21.5, 0, 21.5].every((dy) => el.contains(document.elementFromPoint(x, y + dy)))
+      const touch = [-21, 21].every(d => el.contains(document.elementFromPoint(x, y + d)) &&
+        el.contains(document.elementFromPoint(x + d, y)))
       return {
         name: el.getAttribute('aria-label') || el.title || el.textContent.trim(),
         left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height,
@@ -112,6 +113,75 @@ async function checkSafariFeed(page) {
   await atBottom()
 }
 
+// Настоящие примеры из инструкции маркетплейса. Применяем через API фронтенда,
+// чтобы одновременно проверить обновление переменных и сброс стилей при смене темы.
+async function checkMobileThemes(page) {
+  const panel = page.locator('.composer')
+  const expand = page.locator('.composer-expand')
+  const settled = () => page.waitForFunction(() =>
+    !document.documentElement.classList.contains('theme-switching') &&
+    !document.querySelector('.composer').getAnimations().length)
+  await settled()
+  const initial = await panel.evaluate(el => getComputedStyle(el).backgroundColor)
+  await page.evaluate(async () => {
+    const { useStore } = await import('/src/store.ts')
+    const sid = useStore.getState().current
+    useStore.setState({ jobs: [{ id: 'check', engine: 'claude', name: 'Проверка', runs: [{ sid, at: 1 }] }] })
+  })
+  await page.locator('.chat-job-tabs').waitFor()
+  for (const density of ['compact', 'comfortable', 'default']) {
+    await page.evaluate(async density => {
+      const { installPackage } = await import('/src/lib/marketplace.ts')
+      const { setThemeId, themePreference } = await import('/src/lib/theme.ts')
+      const example = density === 'default' ? await import('/src/lib/marketplace-examples/theme.json')
+        : await import('/src/lib/marketplace-examples/theme-v2.json')
+      const manifest = structuredClone(example.default)
+      if (manifest.style) manifest.style.density = density
+      const repo = 'sample/' + density
+      installPackage({ repo, manifest, revision: 'a'.repeat(40), commit: 'a'.repeat(40), assets: { fonts: [], icons: {} } })
+      setThemeId(themePreference(repo))
+    }, density)
+    await settled()
+    for (const expanded of [true, false]) {
+      if (await expand.getAttribute('aria-expanded') !== String(expanded)) await expand.tap()
+      await settled()
+      const info = await panel.evaluate(el => {
+        const style = getComputedStyle(el)
+        const header = document.querySelector('main header').getBoundingClientRect()
+        const tabs = document.querySelector('.chat-job-tabs').getBoundingClientRect()
+        const expected = document.createElement('span')
+        expected.style.background = 'color-mix(in srgb, var(--color-surface) ' +
+          (el.hasAttribute('data-expanded') ? '78%' : '46%') + ', transparent)'
+        el.append(expected)
+        const tint = getComputedStyle(expected).backgroundColor
+        expected.remove()
+        return { radius: style.borderRadius, shadow: style.boxShadow, tint, bg: style.backgroundColor,
+          gap: tabs.top - header.bottom, overflow: document.documentElement.scrollWidth - innerWidth }
+      })
+      assert.equal(info.bg, info.tint, density + ': оттенок из палитры')
+      assert.ok(Math.abs(info.gap) < 1, density + ': вкладки вплотную к шапке')
+      assert.equal(info.overflow, 0)
+      if (density !== 'default') {
+        assert.equal(info.radius, '0px')
+        assert.equal(info.shadow, 'none')
+      }
+      const { buttons, overflow } = await measure(page)
+      assert.deepEqual(overflow, [])
+      for (const b of buttons.filter(b => b.height)) {
+        assert.ok(b.width >= 44 && (b.disabled ? b.height >= 44 : b.touch), density + ': область касания ' + b.name)
+      }
+    }
+  }
+  await page.evaluate(async () => {
+    const { setThemeId } = await import('/src/lib/theme.ts')
+    setThemeId('omnex')
+  })
+  await settled()
+  await expand.tap()
+  await settled()
+  assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor), initial)
+}
+
 const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL ?? 'msedge' })
 try {
   for (const width of [360, 390, 1280]) {
@@ -123,6 +193,7 @@ try {
     page.on('pageerror', (error) => errors.push(error.message))
     await page.route('https://telegram.org/**', route => route.abort())
     await page.route('**/api/**', async (route) => {
+      if (route.request().url().endsWith('/api/ui-prefs')) return route.fulfill({ json: {} })
       const { pathname } = new URL(route.request().url())
       if (pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
       if (pathname === '/api/limits/claude/resets') return route.fulfill({ json: { resets } })
@@ -195,7 +266,7 @@ try {
         const s = getComputedStyle(el)
         return { bg: s.backgroundColor, blur: s.backdropFilter }
       })
-      const alpha = Number(look.bg.match(/rgba?\([^)]*?,\s*([\d.]+)\)$/)?.[1] ?? '1')
+      const alpha = Number(look.bg.match(/[,/]\s*([\d.]+)\)$/)?.[1] ?? '1')
       assert.ok(alpha > 0.2 && alpha < 0.95, `фон поля полупрозрачный: ${look.bg}`)
       assert.match(look.blur, /blur\(/, 'фон поля размывается')
       // Раскрытая панель — по-прежнему «остров»: плавает поверх ленты с размытием,
@@ -313,6 +384,18 @@ try {
     await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'после скрытия панели поле осталось в фокусе')
     assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'клавиатура осталась открытой')
+    // Повторно раскрываем, пока клавиатура открыта. Тап не меняет ни фокус, ни выделение.
+    await field.fill('Черновик')
+    await field.evaluate(input => input.setSelectionRange(2, 5))
+    for (const expanded of ['true', 'false']) {
+      await expand.tap()
+      assert.equal(await expand.getAttribute('aria-expanded'), expanded)
+      assert.deepEqual(await field.evaluate(input => [
+        document.activeElement === input, input.selectionStart, input.selectionEnd,
+        !!input.closest('.keyboard-open'),
+      ]), [true, 2, 5, true])
+    }
+    await field.fill('')
     await page.setViewportSize({ width, height: 844 })
     await field.blur()
     await expand.tap()
@@ -336,6 +419,17 @@ try {
     await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
     const sendButton = composer.getByRole('button', { name: 'Отправить', exact: true })
     const sendBox = await sendButton.boundingBox()
+    // Движение пальца и отменённый жест не должны отправить черновик.
+    const rail = page.getByRole('navigation', { name: 'Инструменты' })
+    await swipe(sendBox.x + 20, sendBox.y + 20, -150, 2)
+    await rail.waitFor()
+    await swipe(width - 160, 320, 140, 0)
+    await rail.waitFor({ state: 'hidden' })
+    await swipe(sendBox.x + 20, sendBox.y + 20, 1, -60)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sendBox.x + 20, y: sendBox.y + 20 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+    assert.equal(await page.getByText('Нет связи с ПК', { exact: false }).count(), 0)
+    assert.equal(await field.inputValue(), 'Проверка отправки')
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sendBox.x + sendBox.width / 2, y: sendBox.y + sendBox.height / 2 }] })
     await page.setViewportSize({ width, height: 844 })
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
@@ -397,7 +491,6 @@ try {
       await swipe(closeX, 320, -150, 2)
       await backdrop.waitFor({ state: 'detached' })
     }
-    const rail = page.getByRole('navigation', { name: 'Инструменты' })
     assert.equal(await rail.isVisible(), false)
     await swipe(width - 54, 320, -150, 2)
     await rail.waitFor()
@@ -432,7 +525,7 @@ try {
         assert.ok(b.inside, `${where}: «${b.name}» вылезает за панель`)
         // Выключенная кнопка отправки попаданий не принимает — у неё проверяется только размер.
         assert.ok(b.disabled ? b.height >= 44 : b.touch, `${where}: «${b.name}» — касание меньше 44px`)
-        assert.ok(b.width >= 36, `${where}: «${b.name}» уже 36px`)
+        assert.ok(b.width >= 44, `${where}: «${b.name}» уже 44px`)
       }
       for (const [i, a] of buttons.entries()) {
         for (const b of buttons.slice(i + 1)) {
@@ -470,8 +563,13 @@ try {
         const stop = composer.getByRole('button', { name: 'Остановить, в очереди: 3' })
         assert.equal((await stop.innerText()).trim(), '3')
         assert.equal(await composer.getByText('в очереди: 3').count(), 0)
+        // Если действие поменялось под пальцем, отпускание не нажимает новую кнопку.
+        const box = await stop.boundingBox()
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 20, y: box.y + 20 }] })
         await page.locator('textarea').fill('Ещё задача')
         await composer.getByRole('button', { name: 'Поставить в очередь, в очереди: 3' }).waitFor()
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        assert.equal(await page.getByText('Нет связи с ПК', { exact: false }).count(), 0)
         await page.locator('textarea').fill('')
       }
     }
@@ -499,6 +597,8 @@ try {
       delete document.documentElement.dataset.islands
       document.documentElement.style.removeProperty('--color-canvas')
     })
+    await show(view({ items: Array.from({ length: 30 }, (_, i) => ({ id: 'r' + i, kind: 'user', text: 'Тема ' + i, images: 0 })) }))
+    await checkMobileThemes(page)
     assert.deepEqual(errors, [])
     await context.close()
   }

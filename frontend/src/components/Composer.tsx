@@ -8,7 +8,7 @@ import { accountLabel, AGENT_ENGINES, ENGINE_NAME, folderLabel, sessionFolder } 
 import { LimitsBadge } from './Limits'
 import { CHIP, ModelPicker } from './ModelPicker'
 import { useIsMobile } from './Sheet'
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { fileSize, saveSessionFiles, sessionFiles, uploadFile, type Uploaded } from '../lib/files'
 import { prepareImage, type Attachment } from '../lib/images'
 import { agentMention } from '../lib/agent-defs'
@@ -43,7 +43,7 @@ function ModeSelect({ value, modes, codex = false, chip = false, onChange }: { v
         aria-label={m?.label || value}
         aria-expanded={open}
         title={`${m ? `${m.label}: ${m.hint}` : value} · Shift+Tab — сменить`}
-        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} min-w-9 shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
+        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} min-w-[44px] shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
       >
         <Icon size={14} className="shrink-0" />
       </button>
@@ -101,43 +101,50 @@ export function Composer({ view }: { view: SessionView }) {
   const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
   const ref = useRef<HTMLTextAreaElement>(null)
   const [expanded, setExpanded] = useState(false)
-  // Гасильщик click после pointerdown по стрелке: layout успевает сдвинуться, и click
-  // пришёл бы уже в другую кнопку под пальцем.
-  const swallowClick = useRef<(() => void) | null>(null)
-  const suppressNextClick = () => {
-    swallowClick.current?.()
-    // Если touchstart отменил синтетический click, не гасим следующее касание
-    // или активацию кнопки с клавиатуры.
-    const swallow = (event: MouseEvent) => {
-      if (event.detail === 0) return
-      event.preventDefault()
-      event.stopPropagation()
-      cleanup()
-    }
-    const cleanup = () => {
-      document.removeEventListener('pointerdown', cleanup, true)
-      document.removeEventListener('click', swallow, true)
-      window.clearTimeout(timer)
-      if (swallowClick.current === cleanup) swallowClick.current = null
-    }
-    const timer = window.setTimeout(cleanup, 500)
-    document.addEventListener('pointerdown', cleanup, true)
-    document.addEventListener('click', swallow, true)
-    swallowClick.current = cleanup
-  }
-  useEffect(() => () => swallowClick.current?.(), [])
-  // Кнопка раскрытия на iOS не должна забирать фокус у поля: иначе вместе с панелью
-  // сворачивается клавиатура. Нативный не-пассивный touchstart гасит фокус до его смены;
-  // React-слушатель touchstart пассивный и preventDefault там не работает.
-  const expandBtn = useRef<HTMLButtonElement>(null)
+  const composer = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const el = expandBtn.current
-    if (!mobile || !el) return
-    const stop = (e: TouchEvent) => e.preventDefault()
-    el.addEventListener('touchstart', stop, { passive: false })
-    return () => el.removeEventListener('touchstart', stop)
+    const panel = composer.current
+    if (!mobile || !panel) return
+    // Не меняем фокус при касании и не вызываем focus() вручную: клавиатура
+    // останется в том же состоянии. Нативный touchstart отменяет и второй click
+    // от браузера. React обрабатывает touchstart пассивно.
+    let tap: { button: HTMLButtonElement; id: number; x: number; y: number } | null = null
+    const cancel = () => { tap = null }
+    const start = (e: TouchEvent) => {
+      cancel()
+      if (e.touches.length !== 1 || !(e.target instanceof Element)) return
+      const button = e.target.closest<HTMLButtonElement>('button[data-keep-focus]')
+      if (!button || button.disabled || !e.cancelable) return
+      e.preventDefault()
+      const touch = e.touches[0]
+      tap = { button, id: touch.identifier, x: touch.clientX, y: touch.clientY }
+    }
+    const move = (e: TouchEvent) => {
+      if (!tap) return
+      const t = e.changedTouches[0]
+      // Сдвиг интерфейса при появлении клавиатуры не является движением пальца.
+      if (e.touches.length > 1 || !t || t.identifier !== tap.id ||
+          Math.hypot(t.clientX - tap.x, t.clientY - tap.y) >= 8) cancel()
+    }
+    const end = (e: TouchEvent) => {
+      move(e)
+      if (!tap) return
+      const { button } = tap
+      cancel()
+      if (e.cancelable) e.preventDefault()
+      if (panel.contains(button)) button.click()
+    }
+    panel.addEventListener('touchstart', start, { passive: false })
+    panel.addEventListener('touchmove', move, { passive: true })
+    panel.addEventListener('touchend', end, { passive: false })
+    panel.addEventListener('touchcancel', cancel)
+    return () => {
+      panel.removeEventListener('touchstart', start)
+      panel.removeEventListener('touchmove', move)
+      panel.removeEventListener('touchend', end)
+      panel.removeEventListener('touchcancel', cancel)
+    }
   }, [mobile])
-  const actionBtn = useRef<HTMLButtonElement>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   useEffect(() => {
     const input = ref.current
@@ -305,25 +312,6 @@ export function Composer({ view }: { view: SessionView }) {
   const hasSkill = draftParts.some((part) => part.skill)
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
-  // То же для кнопки отправки/остановки: касание не должно забирать фокус у поля,
-  // иначе iOS сворачивает клавиатуру и сдвигает поле до click.
-  useEffect(() => {
-    const el = actionBtn.current
-    if (!mobile || !el) return
-    const stop = (e: TouchEvent) => e.preventDefault()
-    el.addEventListener('touchstart', stop, { passive: false })
-    return () => el.removeEventListener('touchstart', stop)
-  }, [mobile, running, hasContent])
-  // Скрепка: при открытой клавиатуре её тап тоже не должен забирать фокус у поля.
-  // Слушатель нативный и не-пассивный — React-обработчик touchstart пассивный.
-  useEffect(() => {
-    const el = attachBtn.current
-    if (!mobile || !el) return
-    const stop = (e: TouchEvent) => e.preventDefault()
-    el.addEventListener('touchstart', stop, { passive: false })
-    return () => el.removeEventListener('touchstart', stop)
-  }, [mobile])
-
   // картинки — Claude видит их напрямую; остальные файлы загружаются на ПК, Claude получает путь
   const addFiles = async (list: FileList | File[]) => {
     for (const f of [...list]) {
@@ -386,16 +374,6 @@ export function Composer({ view }: { view: SessionView }) {
     if (skillNames.length) sessionStorage.setItem(`draft-skills:${view.sid}`, JSON.stringify(skillNames))
     else sessionStorage.removeItem(`draft-skills:${view.sid}`)
   }, [skillNames, view.sid])
-
-  // Нажатие пальцем срабатывает сразу на касании: click после сворачивания клавиатуры
-  // приходит уже мимо кнопки. Мышь и клавиатура по-прежнему работают через click.
-  const tapAction = (e: ReactPointerEvent<HTMLButtonElement>, action: () => void) => {
-    if (e.pointerType === 'mouse') return
-    if (e.currentTarget.disabled) return
-    e.preventDefault()
-    suppressNextClick()
-    action()
-  }
 
   const submit = () => {
     const t = text.trim()
@@ -487,10 +465,10 @@ export function Composer({ view }: { view: SessionView }) {
       ref={attachBtn}
       title="Прикрепить файл · Ctrl+V — вставить картинку"
       aria-label="Прикрепить файл"
-      onPointerDown={(e) => tapAction(e, () => setAttachMenu((v) => !v))}
+      data-keep-focus
       onClick={() => setAttachMenu(!attachMenu)}
       className={mobile
-        ? `flex min-w-9 shrink-0 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${CHIP} ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`
+        ? `flex min-w-[44px] shrink-0 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${CHIP} ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`
         : `flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
     >
       <Paperclip size={16} />
@@ -554,6 +532,7 @@ export function Composer({ view }: { view: SessionView }) {
           </div>
         )}
         <div
+          ref={composer}
           data-expanded={mobile && expanded || undefined}
           className={`composer rounded-t-2xl border-t bg-surface shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
           onDragOver={(e) => {
@@ -608,22 +587,9 @@ export function Composer({ view }: { view: SessionView }) {
               ))}
             </div>
           )}
-          {mobile && <button ref={expandBtn} className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
+          {mobile && <button data-keep-focus className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
             aria-expanded={expanded} title={expanded ? 'Скрыть действия и настройки' : 'Показать действия и настройки'}
-            onPointerDown={(e) => {
-              if (e.pointerType === 'mouse' && e.button !== 0) return
-              // При открытой клавиатуре первый тап сначала сворачивает её и сдвигает поле —
-              // click приходит уже мимо кнопки. Раскрываем панель сразу на касании.
-              suppressNextClick()
-              const input = ref.current
-              // Фокус возвращаем только если поле уже было в фокусе (клавиатура открыта):
-              // иначе тап по стрелке сам поднял бы клавиатуру.
-              const hadFocus = !!input && document.activeElement === input
-              // Кнопка не должна забирать фокус у поля — клавиатура остаётся открытой.
-              e.preventDefault()
-              if (hadFocus && document.activeElement !== input) input.focus({ preventScroll: true })
-              setExpanded((v) => !v)
-            }}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => setExpanded((v) => !v)}><ChevronUp size={20} /></button>}
           <div className="composer-input relative">
             {hasSkill && <div ref={mirror} aria-hidden="true"
@@ -688,7 +654,6 @@ export function Composer({ view }: { view: SessionView }) {
             />
           </div>
           <div className="composer-controls flex items-center gap-1 px-2 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
-            {/* на телефоне кнопки сжимаются до 36px и помещаются без прокрутки */}
             <div className="composer-extra flex min-w-0 flex-1 items-center md:flex-wrap md:gap-0.5 md:[&>*]:shrink-0">
             {!mobile && folderControl}
             <input
@@ -743,10 +708,10 @@ export function Composer({ view }: { view: SessionView }) {
               {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
               {running && !hasContent ? (
                 <button
-                  ref={actionBtn}
+                  key="stop"
+                  data-keep-focus
                   title="Остановить (Esc)"
                   aria-label={queuedBadge ? `Остановить, в очереди: ${view.state.queued}` : 'Остановить'}
-                  onPointerDown={(e) => tapAction(e, () => stop(view.sid))}
                   onClick={() => stop(view.sid)}
                   className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-surface2 text-fg hover:bg-line"
                 >
@@ -755,11 +720,11 @@ export function Composer({ view }: { view: SessionView }) {
                 </button>
               ) : (
                 <button
-                  ref={actionBtn}
+                  key="send"
+                  data-keep-focus
                   aria-label={`${running ? 'Поставить в очередь' : 'Отправить'}${queuedBadge ? `, в очереди: ${view.state.queued}` : ''}`}
                   title={running ? 'Поставить в очередь (Enter)' : 'Отправить (Enter) · Shift+Enter — новая строка'}
                   disabled={switching || changingFolder || uploading || !hasContent || conn !== 'online'}
-                  onPointerDown={(e) => tapAction(e, submit)}
                   onClick={submit}
                   className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 bg-accent text-on-accent transition-colors hover:bg-accent-hi disabled:bg-surface2 disabled:text-faint"
                 >
