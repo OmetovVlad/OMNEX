@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .accounts import NO_WINDOW, kill_process
-from . import addons
+from app.services import addons
 from .codex import CODEX_HOME, CodexWorker, _codex_cmd, webapp_mcp_args
 
 if TYPE_CHECKING:

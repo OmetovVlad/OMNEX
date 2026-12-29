@@ -6,16 +6,19 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from fastapi import HTTPException
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import gitops
+from app.services import git as gitops
+from app.integrations.git import NO_WINDOW
 from app.config import Config
+from app.core.exceptions import AppError
+from app.api.exception_handlers import STATUS_CODES
 
 
 def git(cwd, *args):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True,
-                          creationflags=gitops.NO_WINDOW).stdout.decode('utf-8', 'replace')
+                          creationflags=NO_WINDOW).stdout.decode('utf-8', 'replace')
 
 
 class GitOpsTests(unittest.TestCase):
@@ -45,10 +48,10 @@ class GitOpsTests(unittest.TestCase):
         target.write_text(text, encoding='utf-8', newline='\n')
 
     def assert_status(self, code, callback, *args, **kwargs):
-        with self.assertRaises(HTTPException) as raised:
+        with self.assertRaises(AppError) as raised:
             callback(*args, **kwargs)
-        self.assertEqual(raised.exception.status_code, code, raised.exception.detail)
-        return raised.exception.detail
+        self.assertEqual(STATUS_CODES[type(raised.exception)], code, str(raised.exception))
+        return str(raised.exception)
 
     def test_status_reports_branch_files_and_subfolder_resolves_to_root(self):
         self.write('файл.txt', 'привет\nмир\n')

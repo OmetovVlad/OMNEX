@@ -21,7 +21,8 @@ import uuid
 from .codex_compact import compact_thread
 from .codex_context import read_context, read_rate_limits
 from .limit_waits import codex_limit
-from . import addons, codex_history
+from app.services import addons
+from . import codex_history
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from .accounts import Account, NO_WINDOW, SYSTEM_DIR, cli_binary, kill_process, read_json, save_json

@@ -23,7 +23,8 @@ from typing import Any
 
 import claude_agent_sdk as sdk
 
-from . import addons, agent_defs, sessinfo, skills
+from app.services import addons
+from . import agent_defs, sessinfo, skills
 from .config import PERMISSION_MODES, Config, norm_path
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json
@@ -37,7 +38,7 @@ from .codex_agents import Loader as CodexAgentsLoader
 from . import providers
 from .providers import ApiWorker
 from .codex import CodexWorker, Store as CodexStore, SubscriptionLimits, codex_models, capabilities as codex_capabilities, CODEX_MODES
-from .cli_updates import installed_version
+from .services.cli_updates import installed_version
 from .limit_resets import LimitResets
 from .limit_waits import LimitWaits, claude_limit
 from .codex_app import codex_modes, make_codex_worker

@@ -64,6 +64,10 @@ class ProjectService:
     def get(self, project_id: str) -> Project | None:
         return next((p for p in self.list_projects() if p.id == project_id), None)
 
+    def find_by_folder(self, path: str) -> Project | None:
+        key = norm_path(path)
+        return next((p for p in self.list_projects() if any(norm_path(f.path) == key for f in p.folders)), None)
+
     def known_folders(self) -> list[dict]:
         out = []
         for root in self.cfg.project_roots:

@@ -7,11 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fastapi import HTTPException
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import filesystem as fs
+from app.services import filesystem as fs
 from app.config import Config
+from app.core.exceptions import AppError
+from app.api.exception_handlers import STATUS_CODES
 
 
 class FilesystemTests(unittest.TestCase):
@@ -37,9 +39,9 @@ class FilesystemTests(unittest.TestCase):
         self.assertFalse(self.cfg.path_allowed(str(workspace / '..' / '..' / 'secrets')))
 
     def assert_status(self, status, callback, *args):
-        with self.assertRaises(HTTPException) as raised:
+        with self.assertRaises(AppError) as raised:
             callback(*args)
-        self.assertEqual(raised.exception.status_code, status)
+        self.assertEqual(STATUS_CODES[type(raised.exception)], status)
 
     def test_listing_hides_hidden_and_keeps_folders_first(self):
         (self.allowed / 'project').mkdir()

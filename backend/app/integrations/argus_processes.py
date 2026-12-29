@@ -7,7 +7,8 @@ from contextlib import closing
 from pathlib import Path
 
 import psutil
-from fastapi import HTTPException
+
+from app.core import exceptions as errors
 
 if os.name == "nt":
     from ctypes import wintypes as w
@@ -68,11 +69,11 @@ class Processes:
     def inspect(self, handle, pid: int) -> dict:
         user, session, elevated = _identity(handle)
         if not session or (user, session) != self.owner:
-            raise HTTPException(403, "Процесс принадлежит другому пользователю или сеансу Windows.")
+            raise errors.AccessDenied("Процесс принадлежит другому пользователю или сеансу Windows.")
         proc = psutil.Process(pid)
         exe = Path(proc.exe())
         if not exe.is_absolute():
-            raise HTTPException(403, "Не удалось проверить путь к программе.")
+            raise errors.AccessDenied("Не удалось проверить путь к программе.")
         critical = w.BOOL()
         if not _kernel.IsProcessCritical(int(handle), ctypes.byref(critical)):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -87,7 +88,7 @@ class Processes:
             try:
                 with closing(win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)) as handle:
                     rows.append(self.inspect(handle, pid))
-            except (HTTPException, psutil.Error, pywintypes.error, OSError):
+            except (errors.AppError, psutil.Error, pywintypes.error, OSError):
                 # Чужие, недоступные и уже завершённые процессы не попадают в список.
                 continue
         return sorted(rows, key=lambda row: -row["memoryMiB"])
@@ -96,22 +97,22 @@ class Processes:
         # Один дескриптор от проверки времени запуска до ожидания выхода. Повторное
         # использование PID не должно приводить к завершению нового процесса.
         access = win32con.PROCESS_QUERY_LIMITED_INFORMATION | win32con.PROCESS_TERMINATE | win32con.SYNCHRONIZE
-        stale = HTTPException(409, "Процесс уже завершился или сменился. Обновите список.")
+        stale = errors.Conflict("Процесс уже завершился или сменился. Обновите список.")
         try:
             with closing(win32api.OpenProcess(access, False, pid)) as handle:
                 row = self.inspect(handle, pid)
                 if row["started"] != started or row["name"] != name:
                     raise stale
                 if row["blocked"]:
-                    raise HTTPException(403, f"Завершение запрещено. {row['blocked']}.")
+                    raise errors.AccessDenied(f"Завершение запрещено. {row['blocked']}.")
                 if win32event.WaitForSingleObject(handle, 0) != win32event.WAIT_TIMEOUT:
                     raise stale
                 win32api.TerminateProcess(handle, 1)
                 if win32event.WaitForSingleObject(handle, 3000) != win32event.WAIT_OBJECT_0:
-                    raise HTTPException(504, "Windows ещё не подтвердила завершение. Обновите список.")
+                    raise errors.IntegrationTimeout("Windows ещё не подтвердила завершение. Обновите список.")
         except psutil.NoSuchProcess:
             raise stale from None
         except (psutil.Error, pywintypes.error, OSError) as exc:
             if getattr(exc, "winerror", None) == 87:  # ERROR_INVALID_PARAMETER у исчезнувшего PID
                 raise stale from None
-            raise HTTPException(403, "Windows не разрешила проверить или завершить процесс.") from None
+            raise errors.AccessDenied("Windows не разрешила проверить или завершить процесс.") from None

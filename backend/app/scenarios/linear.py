@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .. import addons
+from app.services import addons
 
 API = "https://api.linear.app/graphql"
 ORIGIN = "https://api.linear.app"

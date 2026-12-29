@@ -1,30 +1,30 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import re
 import uuid
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from app import auth, ui_prefs
+from app import auth
 from app.api.dependencies import (
     BrowserDep,
     ConfigDep,
+    FilesDep,
     ManagerDep,
+    PreferencesDep,
     TerminalDep,
     UpdaterDep,
     authed,
     origin_ok,
 )
-from app.api.router.v1.files import _downloadable
 from app.browser import BrowserError
-from app.core.config import Config
 from app.runner import Conn, Manager
-from app.updater import build_id
+from app.services import attachments
+from app.services.files import FileService
+from app.services.updater import build_id
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -103,7 +103,14 @@ async def terminal_telegram_ws(cfg: ConfigDep, terminal: TerminalDep, websocket:
 
 # --- WebSocket ---
 @router.websocket("/api/ws")
-async def ws(cfg: ConfigDep, mgr: ManagerDep, updater: UpdaterDep, websocket: WebSocket) -> None:
+async def ws(
+    file_service: FilesDep,
+    preferences: PreferencesDep,
+    cfg: ConfigDep,
+    mgr: ManagerDep,
+    updater: UpdaterDep,
+    websocket: WebSocket,
+) -> None:
     if not origin_ok(cfg, websocket.headers.get("origin")):
         await websocket.close(code=4401)
         return
@@ -134,7 +141,7 @@ async def ws(cfg: ConfigDep, mgr: ManagerDep, updater: UpdaterDep, websocket: We
                 "limitWaits": mgr.limit_waits.items,
                 "accountLogins": [job.public() for job in mgr.accounts.jobs.values()],
                 "projects": mgr.projects.public(),
-                "uiPrefs": ui_prefs.public(),
+                "uiPrefs": preferences.public(),
                 "build": build_id(),
                 **mgr.accounts.public(),
             }
@@ -144,7 +151,7 @@ async def ws(cfg: ConfigDep, mgr: ManagerDep, updater: UpdaterDep, websocket: We
         while True:
             data = await websocket.receive_json()
             try:
-                await handle(cfg, mgr, conn, data)
+                await handle(file_service, mgr, conn, data)
             except (ValueError, KeyError, TypeError) as e:
                 conn.queue.put_nowait({"type": "error", "text": str(e), "req": data.get("req")})
     except WebSocketDisconnect:
@@ -156,47 +163,7 @@ async def ws(cfg: ConfigDep, mgr: ManagerDep, updater: UpdaterDep, websocket: We
         mgr.disconnect(conn)
 
 
-MEDIA_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
-
-
-def _images(raw: Any) -> list[dict]:
-    """Проверка вложений: до 10 картинок, до 20 МБ в сумме, только base64 разрешённых типов."""
-    if not raw:
-        return []
-    if not isinstance(raw, list) or len(raw) > 10:
-        raise ValueError("Не больше 10 картинок за раз")
-    out, total = [], 0
-    for im in raw:
-        mt, b64 = im.get("media_type"), im.get("data")
-        if mt not in MEDIA_TYPES or not isinstance(b64, str) or not b64:
-            raise ValueError("Неподдерживаемый формат картинки")
-        total += len(b64)
-        if total > 20_000_000:
-            raise ValueError("Картинки слишком большие")
-        try:
-            base64.b64decode(b64[:4096] + "=" * (-len(b64[:4096]) % 4), validate=True)
-        except ValueError:
-            raise ValueError("Повреждённая картинка") from None
-        out.append({"media_type": mt, "data": b64})
-    return out
-
-
-def _files(cfg: Config, mgr: Manager, raw: Any) -> list[dict]:
-    """Вложения: загруженные с устройства (data/uploads) или выбранные в проводнике файлы на ПК."""
-    if not raw:
-        return []
-    if not isinstance(raw, list) or len(raw) > 20:
-        raise ValueError("Не больше 20 файлов за раз")
-    out = []
-    for f in raw:
-        p = Path(str(f.get("path", "")))
-        if not p.is_file() or not _downloadable(cfg, mgr, p):
-            raise ValueError(f"Файл не найден: {p.name or p}")
-        out.append({"path": str(p), "name": str(f.get("name") or p.name)[:150], "size": p.stat().st_size})
-    return out
-
-
-async def handle(cfg: Config, mgr: Manager, conn: Conn, data: dict[str, Any]) -> None:
+async def handle(file_service: FileService, mgr: Manager, conn: Conn, data: dict[str, Any]) -> None:
     op = data.get("op")
     sid = data.get("sid")
     if op == "ping":
@@ -212,8 +179,9 @@ async def handle(cfg: Config, mgr: Manager, conn: Conn, data: dict[str, Any]) ->
         mgr.unsubscribe(conn, sid)
     elif op == "send":
         text = str(data.get("text", "")).strip()
-        images = _images(data.get("images"))
-        files = _files(cfg, mgr, data.get("files"))
+        images = attachments.images(data.get("images"))
+        raw_files = data.get("files")
+        files = await asyncio.to_thread(attachments.files, file_service, raw_files) if raw_files else []
         if not text and not images and not files:
             raise ValueError("Пустое сообщение")
         engine = data.get("engine")

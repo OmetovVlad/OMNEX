@@ -17,7 +17,8 @@ import shutil
 import time
 from pathlib import Path
 
-from .accounts import SYSTEM_DIR, read_json, save_json
+from app.accounts import SYSTEM_DIR
+from app.infrastructure.json_storage import read_json, save_json
 
 log = logging.getLogger(__name__)
 

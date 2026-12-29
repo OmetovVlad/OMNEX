@@ -19,7 +19,7 @@ def main(*, configured_quick_tunnel: bool = False) -> None:
             return
 
     # До импорта зависимостей: после обновления могут понадобиться новые Python-пакеты.
-    from .updater import finish_pending
+    from .services.updater import finish_pending
 
     finish_pending()
     import uvicorn

@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import asyncio
-import logging
-
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app import auth
 from app.api.dependencies import (
+    AuthDep,
     ConfigDep,
-    LimiterDep,
     TerminalDep,
     TotpDep,
     UpdaterDep,
@@ -18,9 +15,8 @@ from app.api.dependencies import (
     request_token,
 )
 from app.api.schemas.auth import LoginIn, TelegramIn
-from app.updater import build_id
+from app.services.updater import build_id
 
-log = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -40,50 +36,23 @@ async def me(cfg: ConfigDep, totp: TotpDep, request: Request) -> dict:
 
 
 @router.post("/auth/login")
-async def login(
-    cfg: ConfigDep, limiter: LimiterDep, totp: TotpDep, body: LoginIn, request: Request, response: Response
-) -> dict:
-    ip = client_ip(request)
-    if limiter.blocked(ip):
-        raise HTTPException(429, "Слишком много попыток, попробуйте позже")
-    ok_user = body.username.strip() == cfg.auth_user
-    ok_pass = await asyncio.to_thread(auth.verify_password, body.password, cfg.auth_password_hash)
-    ok_code = totp.verify(body.code) if (totp and ok_user and ok_pass) else totp is None
-    if not (ok_user and ok_pass and ok_code):
-        limiter.fail(ip)
-        log.warning("Неудачный вход с %s", ip)
-        await asyncio.sleep(1)
-        raise HTTPException(401, "Неверный логин, пароль или код")
-    limiter.success(ip)
-    ttl = cfg.session_days * 86400
+async def login(service: AuthDep, body: LoginIn, request: Request, response: Response) -> dict:
+    token, ttl = await service.login(client_ip(request), body.username, body.password, body.code)
     response.set_cookie(
         auth.COOKIE_NAME,
-        auth.make_token(cfg.secret_key, cfg.auth_user, ttl, mfa=totp is not None),
-        max_age=int(ttl),
+        token,
+        max_age=ttl,
         httponly=True,
-        secure=cfg.cookie_secure,
+        secure=service.cfg.cookie_secure,
         samesite="strict",
         path="/",
     )
-    log.info("Вход с %s", ip)
     return {"ok": True}
 
 
 @router.post("/auth/telegram")
-async def login_telegram(cfg: ConfigDep, limiter: LimiterDep, body: TelegramIn, request: Request) -> dict:
-    ip = client_ip(request)
-    if not (cfg.tg_bot_token and cfg.tg_allowed_ids):
-        raise HTTPException(404, "Вход через Telegram не настроен")
-    if limiter.blocked(ip):
-        raise HTTPException(429, "Слишком много попыток, попробуйте позже")
-    user = auth.verify_telegram_init_data(body.init_data, cfg.tg_bot_token)
-    if not user or user.get("id") not in cfg.tg_allowed_ids:
-        limiter.fail(ip)
-        log.warning("Отказ во входе через Telegram с %s (id=%s)", ip, (user or {}).get("id"))
-        raise HTTPException(403, "Этот Telegram-аккаунт не допущен")
-    limiter.success(ip)
-    log.info("Вход через Telegram: id=%s", user.get("id"))
-    return {"token": auth.make_token(cfg.secret_key, cfg.auth_user, 86400, telegram_id=user["id"])}
+async def login_telegram(service: AuthDep, body: TelegramIn, request: Request) -> dict:
+    return {"token": service.telegram(client_ip(request), body.init_data)}
 
 
 @router.post("/auth/logout")

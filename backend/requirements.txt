@@ -1,5 +1,6 @@
 claude-agent-sdk>=0.2.182
 fastapi>=0.115
+anyio>=4,<5
 uvicorn[standard]>=0.32
 python-dotenv>=1.2
 qrcode>=8.0

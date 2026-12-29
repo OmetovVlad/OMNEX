@@ -15,15 +15,16 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request as UrlRequest, build_opener
+from urllib.request import Request as UrlRequest
+from urllib.request import build_opener
 
-from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+
+from app.core import exceptions as errors
 
 from . import marketplace
 from .marketplace import SHA, TEMPLATE
 
-router = APIRouter(prefix="/addons")
 PANEL_SIZE = 4 * 1024 * 1024
 ICON_SIZE = 16 * 1024
 STORAGE_SIZE = 64 * 1024
@@ -97,7 +98,7 @@ def _entry(owner: str, name: str) -> dict:
     repo = f"{owner}/{name}"
     entry = _index().get(repo.lower())
     if not entry:
-        raise HTTPException(404, "Аддон не установлен")
+        raise errors.NotFound("Аддон не установлен")
     return entry
 
 
@@ -131,7 +132,6 @@ def _public(entry: dict, values: dict) -> dict:
     }
 
 
-@router.get("")
 def installed() -> list[dict]:
     with _lock:
         index, values = _index(), _values()
@@ -146,31 +146,30 @@ class InstallIn(BaseModel):
 def _icon(raw: bytes) -> str:
     text = raw.decode("utf-8", "strict").lstrip("﻿").strip()
     if not re.match(r"^(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*<svg[\s>]", text, re.S):
-        raise HTTPException(422, "Иконка аддона должна быть SVG.")
+        raise errors.InvalidContent("Иконка аддона должна быть SVG.")
     return "data:image/svg+xml;base64," + base64.b64encode(text.encode("utf-8")).decode()
 
 
-@router.post("")
 def install(body: InstallIn) -> dict:
     repo = body.repo
     if not marketplace._valid_repo(repo):
-        raise HTTPException(400, "Неверное имя репозитория GitHub.")
+        raise errors.InvalidInput("Неверное имя репозитория GitHub.")
     revision, manifest = marketplace.read_manifest(repo, body.commit)
     if manifest.type != "addon" or manifest.schema_version != 2:
-        raise HTTPException(422, "Это не аддон v2: такие пакеты устанавливаются в браузере.")
+        raise errors.InvalidContent("Это не аддон v2: такие пакеты устанавливаются в браузере.")
     icon = ""
     if manifest.panel:
         html = marketplace.github_raw(repo, manifest.panel.entry, body.commit, PANEL_SIZE)
         try:
             html.decode("utf-8")
         except UnicodeDecodeError:
-            raise HTTPException(422, "Панель аддона должна быть HTML в UTF-8.") from None
+            raise errors.InvalidContent("Панель аддона должна быть HTML в UTF-8.") from None
         _write(_dir() / "assets" / _slug(repo) / body.commit / "panel.html", html)
         if manifest.panel.icon:
             try:
                 icon = _icon(marketplace.github_raw(repo, manifest.panel.icon, body.commit, ICON_SIZE))
             except UnicodeDecodeError:
-                raise HTTPException(422, "Иконка аддона должна быть SVG в UTF-8.") from None
+                raise errors.InvalidContent("Иконка аддона должна быть SVG в UTF-8.") from None
     key = repo.lower()
     with _lock:
         index = _index()
@@ -191,7 +190,6 @@ def install(body: InstallIn) -> dict:
     return result
 
 
-@router.delete("/{owner}/{name}")
 def remove(owner: str, name: str) -> dict:
     entry = _entry(owner, name)
     key = entry["repo"].lower()
@@ -218,16 +216,15 @@ class SettingsIn(BaseModel):
     mcp: bool | None = None
 
 
-@router.put("/{owner}/{name}/settings")
 def save_settings(owner: str, name: str, body: SettingsIn) -> dict:
     entry = _entry(owner, name)
     key = entry["repo"].lower()
     known = {s["key"] for s in entry["manifest"].get("settings", [])}
     for field, value in body.values.items():
         if field not in known:
-            raise HTTPException(400, f"Неизвестная настройка: {field}")
+            raise errors.InvalidInput(f"Неизвестная настройка: {field}")
         if value is not None and (len(value) > 4096 or re.search(r"[\r\n\0]", value)):
-            raise HTTPException(400, "Значение настройки слишком длинное или содержит перевод строки")
+            raise errors.InvalidInput("Значение настройки слишком длинное или содержит перевод строки")
     with _lock:
         values = _values()
         current = values.setdefault(key, {})
@@ -246,16 +243,15 @@ def save_settings(owner: str, name: str, body: SettingsIn) -> dict:
     return result
 
 
-@router.get("/{owner}/{name}/panel")
 def panel(owner: str, name: str) -> dict:
     entry = _entry(owner, name)
     if not entry["manifest"].get("panel"):
-        raise HTTPException(404, "У аддона нет панели")
+        raise errors.NotFound("У аддона нет панели")
     path = _dir() / "assets" / _slug(entry["repo"]) / entry["commit"] / "panel.html"
     try:
         html = path.read_text("utf-8")
     except OSError:
-        raise HTTPException(404, "Файлы панели не найдены. Переустановите аддон.") from None
+        raise errors.NotFound("Файлы панели не найдены. Переустановите аддон.") from None
     images = " ".join(entry["manifest"]["panel"].get("images", []))
     csp = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
            f"img-src data: blob: {images}; font-src data:; media-src data: blob:; "
@@ -291,16 +287,15 @@ def _origin(url: str) -> str | None:
     return f"https://{parts.hostname.lower()}{port}"
 
 
-@router.post("/{owner}/{name}/fetch")
 def proxy(owner: str, name: str, body: FetchIn) -> dict:
     entry = _entry(owner, name)
     origin = _origin(body.url)
     rule = next((n for n in entry["manifest"].get("network", []) if n["origin"] == origin), None)
     if rule is None or re.search(r"[\s]", body.url):
-        raise HTTPException(403, f"Аддону не разрешён доступ к {origin or 'этому адресу'}")
+        raise errors.AccessDenied(f"Аддону не разрешён доступ к {origin or 'этому адресу'}")
     injected = _render(rule.get("headers", {}), _values().get(entry["repo"].lower(), {}))
     if injected is None:
-        raise HTTPException(428, "Аддон не настроен: заполните ключи в настройках")
+        raise errors.SetupRequired("Аддон не настроен: заполните ключи в настройках")
     headers = {"User-Agent": "Omnex-Addon"}
     for header, value in body.headers.items():
         if (re.fullmatch(r"[A-Za-z0-9-]{1,64}", header) and header.lower() not in BLOCKED_HEADERS
@@ -315,18 +310,17 @@ def proxy(owner: str, name: str, body: FetchIn) -> dict:
     except HTTPError as exc:
         response = exc
     except (OSError, ValueError) as exc:
-        raise HTTPException(502, f"Сервис {origin} недоступен: {type(exc).__name__}") from exc
+        raise errors.UpstreamFailure(f"Сервис {origin} недоступен: {type(exc).__name__}") from exc
     with response:
         raw = response.read(RESPONSE_SIZE + 1) if body.method != "HEAD" else b""
         status = response.status if hasattr(response, "status") else response.code
         out_headers = {k.lower(): v for k, v in response.headers.items() if k.lower() != "set-cookie"}
     if len(raw) > RESPONSE_SIZE:
-        raise HTTPException(502, "Ответ сервиса слишком большой")
+        raise errors.UpstreamFailure("Ответ сервиса слишком большой")
     text = base64.b64encode(raw).decode() if body.as_ == "base64" else raw.decode("utf-8", "replace")
     return {"status": status, "headers": out_headers, "body": text}
 
 
-@router.get("/{owner}/{name}/storage")
 def get_storage(owner: str, name: str) -> dict:
     entry = _entry(owner, name)
     return _read(f"storage/{_slug(entry['repo'])}.json")
@@ -336,12 +330,11 @@ class StorageIn(BaseModel):
     data: dict
 
 
-@router.put("/{owner}/{name}/storage")
 def put_storage(owner: str, name: str, body: StorageIn) -> dict:
     entry = _entry(owner, name)
     raw = json.dumps(body.data, ensure_ascii=False).encode("utf-8")
     if len(raw) > STORAGE_SIZE:
-        raise HTTPException(413, "Хранилище аддона ограничено 64 КиБ")
+        raise errors.SizeExceeded("Хранилище аддона ограничено 64 КиБ")
     with _lock:
         _write(_dir() / "storage" / f"{_slug(entry['repo'])}.json", raw)
     return {}
