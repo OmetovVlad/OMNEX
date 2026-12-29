@@ -1,12 +1,14 @@
 import { AlarmClock, ChevronDown, Clock, FolderOpen, FolderPlus, GitBranch, ListTodo, Menu, MoreHorizontal, Pencil, Plus, Trash2 } from '../lib/icons'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { inTelegram } from '../lib/telegram'
+import { useIsMobile } from './Sheet'
 import { ChatContext } from '../lib/chat-context'
 import { groupChatItems } from '../lib/chat-items'
 import { selectedText } from '../lib/selection'
-import { ENGINE_NAME, folderLabel, primaryFolder, projectKey, removedChecker, sessionFolder, visibleSessions } from '../lib/sessions'
+import { folderLabel, primaryFolder, sessionFolder } from '../lib/sessions'
 import { when } from '../lib/format'
-import { deleteSession, newSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useAwaitingChats, useChatSessions, useJobOf, useStore } from '../store'
-import type { Item, Job, Project, SessionInfo, SessionView } from '../types'
+import { deleteSession, openJobs, openProjectDialog, renameSession, select, setSessionFolder, toast, toggleSidebar, useJobOf, useStore } from '../store'
+import type { Item, Job, Project, SessionView } from '../types'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
 import { Composer } from './Composer'
 import { ProjectAvatar } from './ProjectAvatar'
@@ -18,7 +20,6 @@ import { SelectionBar } from './SelectionBar'
 import { Todos } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { AgentsStrip } from './Subagents'
-import { AwaitingBadge } from './AwaitingBadge'
 import { UnreadBadge } from './UnreadBadge'
 
 const PAGE = 60
@@ -40,11 +41,6 @@ function innerScrollsUp(root: HTMLElement, target: EventTarget | null) {
 }
 
 const VERBS = ['Думаю', 'Работаю', 'Разбираюсь', 'Колдую', 'Соображаю', 'Вникаю']
-
-/** Ключ вкладки чата: проект целиком или папка чата вне проекта. */
-function tabKey(session: Pick<SessionInfo, 'projectId' | 'folder' | 'cwd'>) {
-  return session.projectId ? `project:${session.projectId}` : projectKey(sessionFolder(session))
-}
 
 function Working({ started, compacting }: { started: number | null; compacting?: boolean }) {
   const [now, setNow] = useState(Date.now())
@@ -115,10 +111,10 @@ function Header({ view }: { view: SessionView }) {
       </button>
       <span className="hidden md:block">{job ? <span className="flex h-[26px] w-[26px] items-center justify-center rounded-[calc(7px*var(--radius-scale,1))] bg-surface2 text-accent"><AlarmClock size={15} /></span> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={26} />}</span>
       <div className="min-w-0 flex-1">
-        {/* на мобиле сверху — только проект, чаты переключаются вкладками ниже */}
+        {/* на мобиле сверху — название чата или задания, чаты переключаются из меню */}
         <div className="flex min-w-0 items-center gap-1.5 md:hidden">
           {job ? <AlarmClock size={15} className="shrink-0 text-accent" /> : <ProjectAvatar name={cwd ? folderLabel(cwd) : null} size={20} />}
-          <span className="truncate text-[15px] font-medium" title={cwd || undefined}>{job ? job.name : folderLabel(cwd)}</span>
+          <span className="truncate text-[15px] font-medium" title={cwd || undefined}>{session?.title || (job ? job.name : folderLabel(cwd))}</span>
           {session?.branch && session.branch !== 'HEAD' && (
             <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint">
               <GitBranch size={11} />
@@ -179,60 +175,6 @@ function Header({ view }: { view: SessionView }) {
   )
 }
 
-/** Мобильные вкладки: все чаты текущего проекта + «＋» для нового чата в нём. */
-function ProjectTabs({ view, cwd }: { view: SessionView; cwd: string | null }) {
-  const sessions = useChatSessions(view.sid)
-  const hiddenProjects = useStore((s) => s.hiddenProjects)
-  const running = useStore((s) => s.running)
-  const awaiting = useAwaitingChats()
-  const unread = useStore((s) => s.unread)
-  const chatFilter = useStore((s) => s.chatFilter)
-  const engine = view.engine || 'claude'
-  const account = useStore((s) => s.defaultAccount[engine])
-  const bar = useRef<HTMLDivElement>(null)
-  const key = view.projectId ? `project:${view.projectId}` : projectKey(cwd)
-  const tabs = useMemo(() => {
-    const removed = removedChecker(hiddenProjects) // чаты проекта, убранного из списка, — кроме открытого
-    return visibleSessions(sessions, chatFilter, engine, account, view.sid)
-      .filter((x) => tabKey(x) === key && (x.id === view.sid || !removed(x)))
-  }, [sessions, hiddenProjects, key, engine, view.sid, chatFilter, account])
-
-  // При вводе текста или отправке вкладка может переместиться без изменения их количества.
-  const activeIndex = tabs.findIndex((tab) => tab.id === view.sid)
-  useEffect(() => {
-    bar.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-  }, [view.sid, tabs.length, activeIndex])
-
-  const create = () => newSession(cwd, view.engine, [], view.projectId ?? null).catch((e) => toast(e.message))
-  return (
-    <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
-      <button onClick={create} title={cwd ? 'Новый чат в этом проекте' : 'Новый чат без папки'} className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
-        <Plus size={17} />
-      </button>
-      <div ref={bar} className="flex min-w-0 flex-1 gap-1 overflow-x-auto pr-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {tabs.map((t) => {
-          const active = t.id === view.sid
-          return (
-            <button
-              key={t.id}
-              data-active={active}
-              onClick={() => select(t.id)}
-              className={`tab-pill max-w-[11rem] ${active ? 'is-active' : ''}`}
-            >
-              {t.unsent && <Pencil size={12} aria-label="Не отправлено" className="shrink-0 text-faint" />}
-              <span className={`truncate ${unread.has(t.id) ? 'font-semibold text-fg' : ''}`}>{t.title}</span>
-              <span className="tab-count shrink-0">{ENGINE_NAME[t.engine || 'claude']}</span>
-              {running.has(t.id) && <span className="busy-dot shrink-0 text-xs" />}
-              {awaiting.has(t.id) && <AwaitingBadge />}
-              {!running.has(t.id) && unread.has(t.id) && <UnreadBadge />}
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
 /** Мобильные вкладки чата запуска: другие запуски того же задания + переход к заданиям. */
 function JobTabs({ view, job }: { view: SessionView; job: Job }) {
   const running = useStore((s) => s.running)
@@ -246,7 +188,7 @@ function JobTabs({ view, job }: { view: SessionView; job: Job }) {
   }, [view.sid, tabs.length])
 
   return (
-    <div className="flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
+    <div className="chat-job-tabs flex shrink-0 items-center gap-1 border-b border-line/60 py-1.5 pl-2 md:hidden">
       <button onClick={openJobs} title="Все задания" className="shrink-0 rounded-md p-1.5 text-accent hover:bg-surface2">
         <AlarmClock size={17} />
       </button>
@@ -349,7 +291,14 @@ function Empty({ view, cwd }: { view: SessionView; cwd: string | null }) {
 }
 
 export function Chat({ view }: { view: SessionView }) {
-  const scroller = useRef<HTMLDivElement>(null)
+  // Под плавающей панелью iOS Safari показывает продолжение страницы.
+  // Вложенная прокрутка, ограниченная высотой окна, заканчивается перед панелью.
+  const mobile = useIsMobile()
+  const pageScroll = mobile && !inTelegram && CSS.supports('-webkit-touch-callout', 'none')
+    && !window.matchMedia('(display-mode: standalone)').matches
+  const feed = useRef<HTMLDivElement>(null)
+  const scrollElement = useCallback(() => pageScroll ? document.documentElement : feed.current, [pageScroll])
+  const bottom = useRef<HTMLDivElement>(null)
   // true — держим ленту у низа, пока агент пишет. Любой жест вверх снимает это,
   // и лента стоит там, где её оставили, пока сами не вернутся к низу
   const stick = useRef(true)
@@ -394,13 +343,13 @@ export function Chat({ view }: { view: SessionView }) {
   // (растёт поле ввода, открывается клавиатура), а не крутим на каждой перерисовке
   const content = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const el = scroller.current
+    const el = scrollElement()
     const box = content.current
     if (!el || !box) return
     const onResize = () => {
       scrollEnd.current = Math.max(0, el.scrollHeight - el.clientHeight)
       // пока в ленте выделяют текст, не уводим его из-под пальца; снимут выделение — догоним низ
-      const selecting = !!selectedText(el)
+      const selecting = !!selectedText(feed.current)
       if (stick.current && !selecting) {
         if (el.scrollTop < scrollEnd.current - 2) el.scrollTop = scrollEnd.current
         lastTop.current = el.scrollTop
@@ -409,7 +358,7 @@ export function Chat({ view }: { view: SessionView }) {
     }
     let wasSelecting = false
     const onSelection = () => {
-      const selecting = !!selectedText(el)
+      const selecting = !!selectedText(feed.current)
       if (wasSelecting && !selecting) onResize()
       wasSelecting = selecting
     }
@@ -417,23 +366,25 @@ export function Chat({ view }: { view: SessionView }) {
     onResize()
     const ro = new ResizeObserver(onResize)
     ro.observe(box)
-    ro.observe(el)
+    ro.observe(el, { box: pageScroll ? 'border-box' : 'content-box' })
+    if (pageScroll) window.addEventListener('resize', onResize)
     return () => {
       ro.disconnect()
+      if (pageScroll) window.removeEventListener('resize', onResize)
       document.removeEventListener('selectionchange', onSelection)
     }
-  }, [view.sid, view.loaded, visible.length === 0])
+  }, [view.sid, view.loaded, visible.length === 0, scrollElement, pageScroll])
 
   // Жест вверх отпускает низ сразу, ещё до события scroll. Иначе новый текст агента
   // успевает вернуть ленту вниз посреди прокрутки — она дёргается или не уходит вверх
   const upAt = useRef(-Infinity)
   const held = useRef(false)
   useEffect(() => {
-    const el = scroller.current
+    const el = feed.current
     if (!el) return
     const release = (target: EventTarget | null) => {
       upAt.current = performance.now()
-      if (el.scrollTop > 0 && !innerScrollsUp(el, target)) stick.current = false
+      if ((scrollElement()?.scrollTop ?? 0) > 0 && !innerScrollsUp(el, target)) stick.current = false
     }
     let touchY = 0
     const onWheel = (e: WheelEvent) => {
@@ -470,14 +421,14 @@ export function Chat({ view }: { view: SessionView }) {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
-  }, [])
+  }, [scrollElement])
 
   // Дошли до самого низа — снова следим за ответом. Лента поехала вверх во время
   // жеста пользователя (ползунок, жест, который не поймали выше) — отпускаем низ.
   // Без жеста сдвиг вверх — это браузер подстроил позицию (scroll anchoring) под
   // изменившиеся элементы выше экрана; низ из-за этого не отпускаем
-  const onScroll = () => {
-    const el = scroller.current
+  const onScroll = useCallback(() => {
+    const el = scrollElement()
     if (!el) return
     const top = el.scrollTop
     const gap = scrollEnd.current - top
@@ -486,24 +437,53 @@ export function Chat({ view }: { view: SessionView }) {
     else if (byUser && top < lastTop.current - 1) stick.current = false
     lastTop.current = top
     setShowDown(!stick.current && gap > DOWN_GAP)
-  }
+  }, [scrollElement])
+  useLayoutEffect(() => {
+    if (!pageScroll) return
+    window.addEventListener('scroll', onScroll)
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [pageScroll, onScroll])
 
   // своё отправленное сообщение возвращает к низу, даже если до этого читали выше
   const last = view.items[view.items.length - 1]
   const sentId = last?.kind === 'user' && last.pending ? last.id : null
   useLayoutEffect(() => {
-    const el = scroller.current
+    const el = scrollElement()
     if (!sentId || !el) return
-    if (selectedText(el)) document.getSelection()?.removeAllRanges()
+    if (selectedText(feed.current)) document.getSelection()?.removeAllRanges()
     stick.current = true
     el.scrollTop = el.scrollHeight
     lastTop.current = el.scrollTop
     setShowDown(false)
-  }, [sentId])
+  }, [sentId, scrollElement])
+
+  // На телефоне поле ввода и нижние панели плавают поверх ленты — отдаём ленте их высоту,
+  // чтобы последний ответ не прятался под ними. На ПК это правило не действует.
+  // Раскрытая панель настроек тоже плавает (остаётся «островом»), поэтому в высоту входит
+  // и она: лента получает отступ под всю панель и может прокрутить ответы выше неё.
+  useLayoutEffect(() => {
+    const el = bottom.current
+    const root = el?.parentElement
+    if (!el || !root) return
+    let applied = 0
+    const apply = () => {
+      const height = el.offsetHeight
+      if (height === applied) return
+      applied = height
+      root.style.setProperty('--chat-bottom-h', `${height}px`)
+    }
+    apply()
+    const observer = new ResizeObserver(apply)
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      root.style.removeProperty('--chat-bottom-h')
+    }
+  }, [])
 
   // подгрузка ранних элементов без прыжка позиции
   const showEarlier = () => {
-    const el = scroller.current
+    const el = scrollElement()
     const before = el ? el.scrollHeight - el.scrollTop : 0
     stick.current = false
     setFrom(Math.max(0, hidden - PAGE * 2))
@@ -512,12 +492,18 @@ export function Chat({ view }: { view: SessionView }) {
     })
   }
 
-  return (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
+  // В Safari закрепляем шапку и вкладки вместе. Высота шапки зависит от плотности темы.
+  const heading = (
+    <>
       <Header view={view} />
-      {job ? <JobTabs view={view} job={job} /> : <ProjectTabs view={view} cwd={folder} />}
+      {job && <JobTabs view={view} job={job} />}
+    </>
+  )
+  return (
+    <div data-page-scroll={pageScroll || undefined} className="relative flex h-full min-w-0 flex-1 flex-col">
+      {pageScroll ? <div className="chat-heading">{heading}</div> : heading}
       <ChatContext value={place}>
-      <div ref={scroller} onScroll={onScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
+      <div ref={feed} onScroll={pageScroll ? undefined : onScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
         {!view.loaded ? (
           <div className="flex h-full items-center justify-center text-sm text-faint">Загрузка…</div>
         ) : view.items.length === 0 ? (
@@ -557,32 +543,35 @@ export function Chat({ view }: { view: SessionView }) {
         )}
       </div>
       </ChatContext>
-      <div className="pointer-events-none relative z-10">
-        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2">
-          {showDown && (
-            <button
-              type="button"
-              className="pointer-events-auto rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg pointer-coarse:p-2.5"
-              aria-label="К последнему сообщению"
-              title="К последнему сообщению"
-              onClick={() => {
-                stick.current = true
-                const el = scroller.current
-                if (selectedText(el)) document.getSelection()?.removeAllRanges()
-                if (el) el.scrollTop = el.scrollHeight
-              }}
-            >
-              <ChevronDown size={16} />
-            </button>
-          )}
-          <SelectionBar key={view.sid} feed={scroller} sid={view.sid} />
+      {/* На телефоне вся нижняя группа плавает поверх ленты (см. .chat-bottom в index.css). */}
+      <div ref={bottom} className="chat-bottom">
+        <div className="chat-jump pointer-events-none relative z-10">
+          <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2">
+            {showDown && (
+              <button
+                type="button"
+                className="pointer-events-auto rounded-full border border-line bg-surface p-2 text-muted shadow-lg hover:text-fg pointer-coarse:p-2.5"
+                aria-label="К последнему сообщению"
+                title="К последнему сообщению"
+                onClick={() => {
+                  stick.current = true
+                  const el = scrollElement()
+                  if (selectedText(feed.current)) document.getSelection()?.removeAllRanges()
+                  if (el) el.scrollTop = el.scrollHeight
+                }}
+              >
+                <ChevronDown size={16} />
+              </button>
+            )}
+            <SelectionBar key={view.sid} feed={feed} sid={view.sid} />
+          </div>
         </div>
+        <AgentsStrip sid={view.sid} />
+        <TodoPanel items={view.items} />
+        <LimitWaitBar view={view} />
+        <ContextWarning view={view} cwd={cwd} />
+        <Composer key={view.sid} view={view} />
       </div>
-      <AgentsStrip sid={view.sid} />
-      <TodoPanel items={view.items} />
-      <LimitWaitBar view={view} />
-      <ContextWarning view={view} cwd={cwd} />
-      <Composer key={view.sid} view={view} />
     </div>
   )
 }

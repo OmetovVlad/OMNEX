@@ -466,7 +466,8 @@ html.theme-switching * { transition: background-color 0.2s ease, border-color 0.
 /* ---------- жесты на iOS ----------
    Шторки и боковая панель: прокрутка внутри не перетекает на страницу,
    жесты по затемнению не прокручивают чат, а пока слой открыт — фон заблокирован. */
-.sheet-body, .drawer-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+/* .chat-scroll: горизонтальный свайп по ленте — наш (панели), а не прокрутка браузера. */
+.sheet-body, .drawer-scroll, .chat-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 .sheet-backdrop, .drawer-backdrop { touch-action: none; }
 html.scroll-locked .chat-scroll { overflow: hidden !important; touch-action: none; }
 html.scroll-locked, html.scroll-locked body { overflow: hidden; overscroll-behavior: none; }
@@ -577,10 +578,101 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   --composer-r: min(calc(22px * var(--radius-scale, 1)), 24px, var(--island-radius, 24px));
   --composer-pad: max(8px, calc(var(--composer-r) - 16px));
 }
-/* На телефоне скруглён только верх поля — тоже не больше 20 px. */
+/* Нижняя группа чата: на ПК — обычный столбец, на телефоне плавает поверх ленты (см. ниже). */
+.chat-bottom { display: flex; flex-direction: column; }
 @media (max-width: 767px) {
-  .composer { border-top-left-radius: min(calc(16px * var(--radius-scale, 1)), 20px); border-top-right-radius: min(calc(16px * var(--radius-scale, 1)), 20px); }
+  /* Поле ввода и нижние панели плавают поверх ленты, как в ChatGPT: лента идёт до самого низа. */
+  .chat-bottom { position: absolute; inset: auto 0 0; z-index: 30; pointer-events: none; }
+  .chat-bottom > :not(.chat-jump) { pointer-events: auto; }
+  .chat-scroll { padding-bottom: var(--chat-bottom-h, 84px); }
+  .composer-dock { padding: 4px 12px max(8px, var(--sab)); }
+  .composer-dock.keyboard-open { padding-bottom: 4px; }
+  /* Стандартная тема сохраняет тонировку стекла. Для авторской палитры
+     берём её поверхность и рамку с той же прозрачностью в каждом режиме. */
+  .composer {
+    --composer-tint: #101012;
+    --composer-opacity: 46%;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 2px 4px;
+    border: 1px solid rgb(255 255 255 / .10);
+    border-radius: min(calc(26px * var(--radius-scale, 1)), var(--radius-pill, 26px));
+    background: color-mix(in srgb, var(--composer-tint) var(--composer-opacity), transparent);
+    box-shadow: 0 10px 30px -12px rgb(0 0 0 / .55);
+    -webkit-backdrop-filter: blur(20px) saturate(1.35); backdrop-filter: blur(20px) saturate(1.35);
+  }
+  .composer[data-expanded] { --composer-tint: #121214; --composer-opacity: 78%; }
+  html[data-theme='light'] .composer {
+    --composer-tint: #fff; --composer-opacity: 62%;
+    border-color: var(--color-line); box-shadow: 0 8px 24px -12px rgb(20 22 28 / .22);
+  }
+  html[data-theme='light'] .composer[data-expanded] { --composer-opacity: 86%; }
+  html[data-custom-palette] .composer { --composer-tint: var(--color-surface); border-color: var(--color-line); }
+  html[data-shadows='flat'] .composer { box-shadow: none; }
+  html .composer.border-accent { border-color: var(--color-accent); }
+  /* Высота чипов с областью касания ::after — 44px даже в компактной теме. */
+  .composer-settings button { height: 36px; border-radius: var(--radius-pill, 9999px); }
+  .composer-extra > button, .composer-send button { min-width: 44px; min-height: 44px; }
+  .composer-extra > button, .composer-send > button { border-radius: var(--radius-pill, 9999px); }
+  [data-context-warning] button { min-width: 44px; min-height: 44px; }
+  .composer-settings, .composer-extra { display: none; }
+  /* Обе строки настроек над полем: чипы (скрепка, режим, агент, модель), затем иконки
+     скиллов, аддонов и команды. Раньше вторая строка уезжала под поле ввода. */
+  .composer-settings, .composer-extra { order: -1; }
+  .composer[data-expanded] .composer-settings, .composer[data-expanded] .composer-extra { display: flex; grid-column: 1 / -1; }
+  .composer-settings { margin-bottom: 5px; }
+  .composer-extra { padding: 0 8px 2px; }
+  .composer-attachments { grid-column: 1 / -1; }
+  .composer-expand { display: grid; place-items: center; width: 44px; height: 44px; color: var(--color-muted); align-self: end; }
+  .composer-expand svg { transition: transform .15s; }
+  .composer[data-expanded] .composer-expand svg { transform: rotate(180deg); }
+  .composer-controls { display: contents; }
+  .composer-input textarea::placeholder { white-space: nowrap; text-overflow: ellipsis; }
+  .composer-input :is(textarea, [aria-hidden=true]) { padding: 8px 0; }
+  /* При большом тексте кнопки остаются у нижнего края поля, а не посередине. */
+  .composer-send { grid-column: 3; align-self: end; }
+  .app-tool-rail { position: fixed; inset: 0 0 0 auto; z-index: 40; width: min(245px, 80vw); align-items: stretch; padding: max(8px, var(--sat)) max(8px, var(--sar)) max(8px, var(--sab)) 8px; overflow-y: auto; overscroll-behavior: contain; translate: 100% 0; visibility: hidden; transition: translate .2s, visibility 0s .2s; }
+  .app-tool-rail[data-open] { visibility: visible; translate: 0 0; transition-delay: 0s; }
+  .app-tool-rail .workspace-tool { width: 100%; min-height: 44px; flex-shrink: 0; justify-content: flex-start; gap: 12px; padding: 0 10px; }
+  .app-tool-rail .workspace-tool-label { position: static; opacity: 1; background: transparent; padding: 0; border: 0; box-shadow: none; }
+  .app-tool-panel { right: 0; padding-right: var(--sar); }
 }
+
+/* Safari на iPhone. Скролл принадлежит документу, поэтому сообщения могут
+   проходить под системными кнопками. У нижнего края нет закреплённой подложки. */
+html:has([data-page-scroll]), body:has([data-page-scroll]),
+#root:has([data-page-scroll]), .app-shell:has([data-page-scroll]) {
+  height: auto;
+}
+.app-shell:has([data-page-scroll]) { overflow: visible; }
+.app-main:has(> [data-page-scroll]) { container-type: normal; }
+[data-page-scroll] {
+  --chat-gap: max(8px, var(--sab));
+  --chat-lift: max(0px, 100dvh - var(--chat-view-bottom, 100dvh));
+  height: auto;
+  min-height: 100dvh;
+}
+[data-page-scroll]:has(.keyboard-open) { --chat-gap: 4px; }
+[data-page-scroll] > .chat-heading {
+  flex-shrink: 0;
+  position: sticky;
+  top: var(--chat-view-top, 0px);
+  z-index: 20;
+  background: var(--color-bg);
+}
+[data-page-scroll] > .chat-scroll {
+  overflow: visible;
+  flex: 1 0 auto;
+  padding-bottom: calc(var(--chat-bottom-h, 84px) + var(--chat-gap) + var(--chat-lift));
+}
+[data-page-scroll] > .chat-bottom {
+  position: fixed;
+  /* Отсчёт от верхней границы layout viewport остаётся точным и при
+     смещении visual viewport за пределы 100dvh во время показа клавиатуры. */
+  inset: auto var(--sar) calc(100% - var(--chat-view-bottom, 100%) + var(--chat-gap)) var(--sal);
+}
+[data-page-scroll] .composer-dock { padding-bottom: 0; }
+[data-page-scroll] .chat-scroll:has(> .h-full) { display: flex; flex-direction: column; }
+[data-page-scroll] .chat-scroll > .h-full { flex: 1 0 auto; height: auto; }
+
 @container composer (max-width: 600px) { .cq-label { display: none !important; } }
 
 /* Главные кнопки — «таблетки», как у herdr.dev и DeepSeek Harness. Вне слоёв, чтобы перебить rounded-* из утилит. */

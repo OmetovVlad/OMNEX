@@ -43,7 +43,8 @@ function measure(page) {
       // Область касания проверяется настоящим попаданием: она включает псевдоэлемент чипа.
       const x = r.left + r.width / 2
       const y = r.top + r.height / 2
-      const touch = [-21.5, 0, 21.5].every((dy) => el.contains(document.elementFromPoint(x, y + dy)))
+      const touch = [-21, 21].every(d => el.contains(document.elementFromPoint(x, y + d)) &&
+        el.contains(document.elementFromPoint(x + d, y)))
       return {
         name: el.getAttribute('aria-label') || el.title || el.textContent.trim(),
         left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height,
@@ -55,7 +56,133 @@ function measure(page) {
   })
 }
 
-const browser = await chromium.launch({ channel: 'msedge' })
+// На iPhone браузер двигает видимую область, оставляя высоту документа прежней.
+// Проверяем именно прокрутку страницы, без замены CSS или размеров оболочки.
+async function checkSafariFeed(page) {
+  const field = page.locator('.composer textarea')
+  const atBottom = () => page.waitForFunction(() => {
+    const doc = document.scrollingElement
+    const last = document.querySelector('.chat-scroll .space-y-4 > div:last-child')
+    return scrollY > 0 && doc.scrollHeight - scrollY - doc.clientHeight < 2 &&
+      last.getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top
+  })
+  await atBottom()
+  for (const theme of ['dark', 'light']) {
+    const result = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme
+      document.documentElement.dataset.islands = ''
+      const feed = document.querySelector('.chat-scroll')
+      const last = feed.querySelector('.space-y-4 > div:last-child')
+      scrollBy(0, last.getBoundingClientRect().bottom - innerHeight + 3)
+      return {
+        scroll: getComputedStyle(feed).overflowY,
+        header: document.querySelector('header').getBoundingClientRect().top,
+        message: last.contains(document.elementFromPoint(innerWidth / 2, innerHeight - 5)),
+      }
+    }, theme)
+    assert.deepEqual(result, { scroll: 'visible', header: 0, message: true }, 'низ страницы, ' + theme)
+  }
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.islands
+    scrollTo(0, document.scrollingElement.scrollHeight)
+  })
+  await atBottom()
+  await field.focus()
+  for (const offset of [0, 140, 320, 440]) {
+    await page.evaluate(offset => {
+      Object.defineProperties(visualViewport, {
+        height: { configurable: true, value: 430 },
+        offsetTop: { configurable: true, value: offset },
+      })
+      visualViewport.dispatchEvent(new Event(offset ? 'scroll' : 'resize'))
+    }, offset)
+    await page.locator('.composer-dock.keyboard-open').waitFor()
+    await atBottom()
+    const boxes = await page.evaluate(() => [
+      document.querySelector('header').getBoundingClientRect().top,
+      document.querySelector('.composer').getBoundingClientRect().bottom,
+    ])
+    assert.deepEqual(boxes, [offset, offset + 430 - 4], 'сдвиг видимой области при клавиатуре')
+  }
+  await page.evaluate(() => {
+    delete visualViewport.height
+    delete visualViewport.offsetTop
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await field.blur()
+  await atBottom()
+}
+
+// Настоящие примеры из инструкции маркетплейса. Применяем через API фронтенда,
+// чтобы одновременно проверить обновление переменных и сброс стилей при смене темы.
+async function checkMobileThemes(page) {
+  const panel = page.locator('.composer')
+  const expand = page.locator('.composer-expand')
+  const settled = () => page.waitForFunction(() =>
+    !document.documentElement.classList.contains('theme-switching') &&
+    !document.querySelector('.composer').getAnimations().length)
+  await settled()
+  const initial = await panel.evaluate(el => getComputedStyle(el).backgroundColor)
+  await page.evaluate(async () => {
+    const { useStore } = await import('/src/store.ts')
+    const sid = useStore.getState().current
+    useStore.setState({ jobs: [{ id: 'check', engine: 'claude', name: 'Проверка', runs: [{ sid, at: 1 }] }] })
+  })
+  await page.locator('.chat-job-tabs').waitFor()
+  for (const density of ['compact', 'comfortable', 'default']) {
+    await page.evaluate(async density => {
+      const { installPackage } = await import('/src/lib/marketplace.ts')
+      const { setThemeId, themePreference } = await import('/src/lib/theme.ts')
+      const example = density === 'default' ? await import('/src/lib/marketplace-examples/theme.json')
+        : await import('/src/lib/marketplace-examples/theme-v2.json')
+      const manifest = structuredClone(example.default)
+      if (manifest.style) manifest.style.density = density
+      const repo = 'sample/' + density
+      installPackage({ repo, manifest, revision: 'a'.repeat(40), commit: 'a'.repeat(40), assets: { fonts: [], icons: {} } })
+      setThemeId(themePreference(repo))
+    }, density)
+    await settled()
+    for (const expanded of [true, false]) {
+      if (await expand.getAttribute('aria-expanded') !== String(expanded)) await expand.tap()
+      await settled()
+      const info = await panel.evaluate(el => {
+        const style = getComputedStyle(el)
+        const header = document.querySelector('main header').getBoundingClientRect()
+        const tabs = document.querySelector('.chat-job-tabs').getBoundingClientRect()
+        const expected = document.createElement('span')
+        expected.style.background = 'color-mix(in srgb, var(--color-surface) ' +
+          (el.hasAttribute('data-expanded') ? '78%' : '46%') + ', transparent)'
+        el.append(expected)
+        const tint = getComputedStyle(expected).backgroundColor
+        expected.remove()
+        return { radius: style.borderRadius, shadow: style.boxShadow, tint, bg: style.backgroundColor,
+          gap: tabs.top - header.bottom, overflow: document.documentElement.scrollWidth - innerWidth }
+      })
+      assert.equal(info.bg, info.tint, density + ': оттенок из палитры')
+      assert.ok(Math.abs(info.gap) < 1, density + ': вкладки вплотную к шапке')
+      assert.equal(info.overflow, 0)
+      if (density !== 'default') {
+        assert.equal(info.radius, '0px')
+        assert.equal(info.shadow, 'none')
+      }
+      const { buttons, overflow } = await measure(page)
+      assert.deepEqual(overflow, [])
+      for (const b of buttons.filter(b => b.height)) {
+        assert.ok(b.width >= 44 && (b.disabled ? b.height >= 44 : b.touch), density + ': область касания ' + b.name)
+      }
+    }
+  }
+  await page.evaluate(async () => {
+    const { setThemeId } = await import('/src/lib/theme.ts')
+    setThemeId('omnex')
+  })
+  await settled()
+  await expand.tap()
+  await settled()
+  assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor), initial)
+}
+
+const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL ?? 'msedge' })
 try {
   for (const width of [360, 390, 1280]) {
     const mobile = width < 768
@@ -64,13 +191,20 @@ try {
     page.setDefaultTimeout(10_000)
     const errors = []
     page.on('pageerror', (error) => errors.push(error.message))
+    await page.route('https://telegram.org/**', route => route.abort())
     await page.route('**/api/**', async (route) => {
+      if (route.request().url().endsWith('/api/ui-prefs')) return route.fulfill({ json: {} })
       const { pathname } = new URL(route.request().url())
       if (pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
       if (pathname === '/api/limits/claude/resets') return route.fulfill({ json: { resets } })
       if (pathname === '/api/limits/codex') return route.fulfill({ json: { limits } })
       if (pathname === '/api/delegation/team') return route.fulfill({ json: { workers: [{}, {}] } })
       return route.fulfill({ status: 404, json: { detail: 'Not found' } })
+    })
+    // 360 px — обычная мобильная раскладка, 390 px — путь iOS WebKit.
+    if (width === 390) await page.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS)
+      CSS.supports = (...args) => args[0] === '-webkit-touch-callout' || supports(...args)
     })
     await page.goto(base)
     await page.getByRole('button', { name: 'Войти', exact: true }).waitFor()
@@ -88,19 +222,111 @@ try {
     const model = composer.locator('button:has(> [title^="Размышление"])')
     const send = composer.getByRole('button', { name: /^(Отправить|Поставить в очередь)/ })
     await show(view())
+    if (mobile) {
+      const box = await composer.boundingBox()
+      assert.ok(box.x >= 8 && box.height <= 56, 'Свернутое поле занимает одну строку')
+      // Лимиты — в самом окне ввода, слева от кнопки отправки, в том числе в свёрнутом виде.
+      const limits = composer.locator('button[title^="Лимиты"]')
+      await limits.waitFor()
+      const limitsBox = await limits.boundingBox()
+      const sendBox0 = await send.boundingBox()
+      assert.ok(limitsBox && sendBox0 && limitsBox.x + limitsBox.width <= sendBox0.x, 'лимиты слева от кнопки отправки')
+      assert.ok(limitsBox.y >= box.y && limitsBox.y + limitsBox.height <= box.y + box.height && limitsBox.x >= box.x, 'лимиты внутри окна ввода')
+      // Раскрытие настроек — стрелка вверх, «плюса» нет.
+      const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
+      assert.equal(await expand.locator('svg.lucide-chevron-up').count(), 1, 'Раскрытие — стрелка вверх')
+      assert.equal(await expand.locator('svg.lucide-plus').count(), 0, 'Плюса у раскрытия нет')
+      assert.equal(await expand.locator('svg').evaluate((el) => getComputedStyle(el).transform), 'none', 'В свёрнутом виде стрелка не повёрнута')
+      await expand.tap()
+      // При раскрытии стрелка поворачивается вниз.
+      await page.waitForFunction(() => {
+        const svg = document.querySelector('.composer-expand svg')
+        const transform = svg && getComputedStyle(svg).transform
+        if (!transform || transform === 'none') return false
+        const m = new DOMMatrixReadOnly(transform)
+        return m.a < -0.99 && m.d < -0.99
+      })
+      assert.equal(await expand.getAttribute('aria-expanded'), 'true')
+      // Скрепка — чип в верхней строке, слева от переключателя режима.
+      const attach = composer.getByRole('button', { name: 'Прикрепить файл', exact: true })
+      const attachBox = await attach.boundingBox()
+      const modeBox = await mode.boundingBox()
+      const fieldTop = (await composer.locator('textarea').boundingBox()).y
+      assert.ok(attachBox && attachBox.height === 36, 'скрепка — чип 36px')
+      assert.ok(attachBox.y + attachBox.height <= fieldTop, 'скрепка над полем ввода')
+      assert.ok(attachBox.x + attachBox.width <= modeBox.x, 'скрепка слева от переключателя режима')
+      assert.ok(Math.abs(attachBox.y + attachBox.height / 2 - (modeBox.y + modeBox.height / 2)) < 1, 'скрепка в одной строке с режимом')
+      // Иконки скиллов, аддонов и команды — тоже над полем ввода, а не под ним.
+      const team = composer.getByRole('button', { name: 'Исполнители проекта' })
+      await team.waitFor()
+      const teamBox = await team.boundingBox()
+      assert.ok(teamBox.y + teamBox.height <= fieldTop, 'иконки над полем ввода')
+      // Свёрнутое поле — плавающая полупрозрачная «пилюля» с размытием фона, как в ChatGPT.
+      const look = await composer.evaluate((el) => {
+        const s = getComputedStyle(el)
+        return { bg: s.backgroundColor, blur: s.backdropFilter }
+      })
+      const alpha = Number(look.bg.match(/[,/]\s*([\d.]+)\)$/)?.[1] ?? '1')
+      assert.ok(alpha > 0.2 && alpha < 0.95, `фон поля полупрозрачный: ${look.bg}`)
+      assert.match(look.blur, /blur\(/, 'фон поля размывается')
+      // Раскрытая панель — по-прежнему «остров»: плавает поверх ленты с размытием,
+      // а лента получает отступ под всю её высоту, чтобы ответы не прятались под ней.
+      const flow = await page.evaluate(() => {
+        const chat = document.querySelector('.chat-scroll')
+        const box = document.querySelector('.composer').getBoundingClientRect()
+        return { pad: parseFloat(getComputedStyle(chat).paddingBottom), chatBottom: chat.getBoundingClientRect().bottom, composerTop: box.top, composerHeight: box.height }
+      })
+      assert.ok(flow.pad >= flow.composerHeight - 1, `у раскрытой панели лента без отступа под неё: ${flow.pad} < ${flow.composerHeight}`)
+      assert.ok(flow.composerTop < flow.chatBottom, 'раскрытая панель плавает поверх ленты')
+      await expand.tap()
+      await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+      const float = await page.evaluate(() => {
+        const chat = document.querySelector('.chat-scroll')
+        const box = document.querySelector('.composer').getBoundingClientRect()
+        return { pad: parseFloat(getComputedStyle(chat).paddingBottom), chatBottom: chat.getBoundingClientRect().bottom, composerTop: box.top }
+      })
+      assert.ok(float.pad >= 60, 'у свёрнутой ленты есть нижний отступ под полем')
+      assert.ok(float.composerTop < float.chatBottom, 'свёрнутое поле плавает поверх ленты')
+      await expand.tap()
+      await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+      // Большой текст: кнопки отправки и раскрытия остаются у нижнего края поля.
+      await composer.locator('textarea').fill(Array.from({ length: 12 }, (_, i) => `Строка ${i + 1}`).join('\n'))
+      await page.waitForFunction(() => document.querySelector('.composer textarea').getBoundingClientRect().height > 120)
+      const tall = await page.evaluate(() => {
+        const c = document.querySelector('.composer').getBoundingClientRect()
+        const sb = document.querySelector('.composer-send button[aria-label^="Отправить"]')?.getBoundingClientRect()
+        const ex = document.querySelector('.composer-expand')?.getBoundingClientRect()
+        return { bottom: c.bottom, send: sb?.bottom, expand: ex?.bottom }
+      })
+      assert.ok(tall.send && tall.bottom - tall.send <= 5, `отправка не у нижнего края: ${tall.bottom - tall.send}`)
+      assert.ok(tall.expand && tall.bottom - tall.expand <= 5, `стрелка не у нижнего края: ${tall.bottom - tall.expand}`)
+      await composer.locator('textarea').fill('')
+      // Длинная лента: раскрытая панель плавает поверх, но последнее сообщение остаётся над ней.
+      await show(view({ items: Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, kind: 'user', text: `Сообщение ${i}`, images: 0 })) }))
+      await page.waitForFunction(() => document.querySelector('.composer')?.hasAttribute('data-expanded'))
+      await page.waitForFunction(() => {
+        const items = [...document.querySelectorAll('.chat-scroll .space-y-4 > div')]
+        const last = items[items.length - 1]?.getBoundingClientRect()
+        const box = document.querySelector('.composer').getBoundingClientRect()
+        return last && last.bottom <= box.top + 1
+      })
+      if (width === 390) await checkSafariFeed(page)
+    }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
+    assert.equal(await composer.getByRole('button', { name: /Голосовой ввод|Остановить диктовку/ }).count(), 0, 'Кнопки голосового ввода нет')
 
     if (!mobile) {
       // На ПК чипы под полем ввода, в нижней строке (она может переноситься), без отдельной строки сверху.
       const textBox = await page.locator('textarea').boundingBox()
       for (const chip of [mode, agent, model]) {
         assert.ok((await chip.boundingBox()).y >= textBox.y + textBox.height, 'на ПК чип не под полем ввода')
-        assert.equal(await chip.locator('svg.lucide-chevron-down').count(), 1)
+        assert.equal(await chip.locator('svg.lucide-chevron-down').count(), chip === mode ? 0 : 1)
       }
       // Переход через границу переносит чипы, но не пересоздаёт поле ввода.
       await page.locator('textarea').evaluate((el) => { el.dataset.mark = 'same' })
       await page.setViewportSize({ width: 390, height: 844 })
+      await composer.getByRole('button', { name: 'Действия и настройки сообщения' }).click()
       await page.waitForFunction(() => {
         const text = document.querySelector('.composer textarea')
         const chip = document.querySelector('.composer button[title*="Shift+Tab"]')
@@ -113,6 +339,174 @@ try {
       await context.close()
       continue
     }
+
+    await page.evaluate(() => document.documentElement.style.setProperty('--sab', '34px'))
+    const waitForGap = (gap) => page.waitForFunction((gap) => {
+      const composer = document.querySelector('.composer')
+      return Math.abs(innerHeight - composer.getBoundingClientRect().bottom - gap) < 1
+    }, gap)
+    await waitForGap(34)
+    await composer.locator('textarea').focus()
+    await page.setViewportSize({ width, height: 505 })
+    await waitForGap(4)
+    await page.setViewportSize({ width, height: 844 })
+    await waitForGap(34)
+    await composer.locator('textarea').blur()
+    await page.evaluate(() => document.documentElement.style.removeProperty('--sab'))
+
+    const cdp = await context.newCDPSession(page)
+    // Тап по стрелке при открытой клавиатуре раскрывает панель с первого касания:
+    // клавиатура сворачивается, поле сдвигается, но касание уже сработало.
+    const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
+    await expand.tap()
+    assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+    // Следующее нажатие с клавиатуры не должно считаться дублем касания.
+    await expand.press('Enter')
+    assert.equal(await expand.getAttribute('aria-expanded'), 'true')
+    await expand.tap()
+    const field = composer.locator('textarea')
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const arrow = await expand.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: arrow.x + arrow.width / 2, y: arrow.y + arrow.height / 2 }] })
+    await page.setViewportSize({ width, height: 844 })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await field.blur()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // Обратный тап: скрытие панели при открытой клавиатуре не должно сворачивать клавиатуру.
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const arrow2 = await expand.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: arrow2.x + arrow2.width / 2, y: arrow2.y + arrow2.height / 2 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'после скрытия панели поле осталось в фокусе')
+    assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'клавиатура осталась открытой')
+    // Повторно раскрываем, пока клавиатура открыта. Тап не меняет ни фокус, ни выделение.
+    await field.fill('Черновик')
+    await field.evaluate(input => input.setSelectionRange(2, 5))
+    for (const expanded of ['true', 'false']) {
+      await expand.tap()
+      assert.equal(await expand.getAttribute('aria-expanded'), expanded)
+      assert.deepEqual(await field.evaluate(input => [
+        document.activeElement === input, input.selectionStart, input.selectionEnd,
+        !!input.closest('.keyboard-open'),
+      ]), [true, 2, 5, true])
+    }
+    await field.fill('')
+    await page.setViewportSize({ width, height: 844 })
+    await field.blur()
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // При скрытой клавиатуре стрелка не должна фокусировать поле и поднимать клавиатуру.
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'тап по стрелке не фокусирует поле')
+    assert.ok(!(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))), 'клавиатура осталась скрытой')
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'скрытие панели не фокусирует поле')
+    assert.ok(!(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))), 'скрытие панели не поднимает клавиатуру')
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // Отправка при открытой клавиатуре срабатывает с первого касания, даже если
+    // клавиатура успела свернуться и сдвинуть поле до click.
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
+    await field.fill('Проверка отправки')
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const sendButton = composer.getByRole('button', { name: 'Отправить', exact: true })
+    const sendBox = await sendButton.boundingBox()
+    // Движение пальца и отменённый жест не должны отправить черновик.
+    const rail = page.getByRole('navigation', { name: 'Инструменты' })
+    await swipe(sendBox.x + 20, sendBox.y + 20, -150, 2)
+    await rail.waitFor()
+    await swipe(width - 160, 320, 140, 0)
+    await rail.waitFor({ state: 'hidden' })
+    await swipe(sendBox.x + 20, sendBox.y + 20, 1, -60)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sendBox.x + 20, y: sendBox.y + 20 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+    assert.equal(await page.getByText('Нет связи с ПК', { exact: false }).count(), 0)
+    assert.equal(await field.inputValue(), 'Проверка отправки')
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sendBox.x + sendBox.width / 2, y: sendBox.y + sendBox.height / 2 }] })
+    await page.setViewportSize({ width, height: 844 })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.getByText('Нет связи с ПК', { exact: false }).waitFor({ timeout: 1500 })
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'после отправки поле осталось в фокусе')
+    await page.evaluate(async () => { const { closeToast } = await import('/src/store.ts'); closeToast() })
+    await field.fill('')
+    await expand.tap()
+    await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'true')
+    // Скрепка при открытой клавиатуре не должна забирать фокус у поля и сворачивать клавиатуру.
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    const attach = composer.getByRole('button', { name: 'Прикрепить файл', exact: true })
+    const attachTapBox = await attach.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: attachTapBox.x + attachTapBox.width / 2, y: attachTapBox.y + attachTapBox.height / 2 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.locator('.sheet-body').waitFor()
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'скрепка не забирает фокус у поля')
+    assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'клавиатура осталась открытой')
+    await page.keyboard.press('Escape')
+    await page.locator('.sheet-body').waitFor({ state: 'detached' })
+    await page.setViewportSize({ width, height: 844 })
+    await field.blur()
+    async function swipe(x, y, dx, dy) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      for (let i = 1; i <= 6; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 6, y: y + dy * i / 6 }] })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    const backdrop = page.locator('.drawer-backdrop')
+    for (const [dx, dy] of [[15, 0], [1, -90]]) {
+      await swipe(8, 320, dx, dy)
+      assert.equal(await backdrop.count(), 0)
+    }
+    const message = 'Проверяем горизонтальный свайп прямо по строке ответа в центре экрана.'
+    await show(view({ items: [{ id: 'reply', kind: 'text', text: message }] }))
+    const textLine = await page.locator('.chat-scroll').getByText(message, { exact: true }).evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const x = window.innerWidth / 2
+      const line = [...range.getClientRects()].find(rect => rect.left < x && rect.right > x)
+      if (!line) throw new Error('Текст должен пересекать середину экрана')
+      return { x, y: line.top + line.height / 2 }
+    })
+    await swipe(textLine.x, textLine.y, 110, 2)
+    await backdrop.waitFor()
+    await backdrop.tap({ position: { x: width - 8, y: 320 } })
+    await backdrop.waitFor({ state: 'detached' })
+
+    const leftBoundary = Math.floor(width * 0.6)
+    await swipe(leftBoundary + 1, 320, 110, 2)
+    assert.equal(await backdrop.count(), 0)
+    for (const closeX of [200, width - 15]) {
+      await swipe(leftBoundary, 320, 110, 2)
+      await backdrop.waitFor()
+      await page.waitForFunction(() => Math.abs(document.querySelector('.app-sidebar').getBoundingClientRect().left) < 1)
+      await swipe(closeX, 320, -150, 2)
+      await backdrop.waitFor({ state: 'detached' })
+    }
+    assert.equal(await rail.isVisible(), false)
+    await swipe(width - 54, 320, -150, 2)
+    await rail.waitFor()
+    await swipe(width - 160, 320, 140, 0)
+    await rail.waitFor({ state: 'hidden' })
+    await swipe(width - 54, 320, -150, 2)
+    await rail.locator('[data-tool="files"]').tap()
+    await rail.waitFor({ state: 'hidden' })
+    const panel = page.locator('.app-files-panel')
+    assert.equal(Math.round((await panel.boundingBox()).width), width)
+    await panel.getByRole('button', { name: 'Закрыть проводник' }).click()
+    await mode.tap()
+    await page.locator('.sheet-body').waitFor()
+    await swipe(54, 320, 160, 2)
+    assert.equal(await backdrop.count(), 0)
+    await page.keyboard.press('Escape')
 
     const states = {
       'чат': view(),
@@ -132,7 +526,7 @@ try {
         assert.ok(b.inside, `${where}: «${b.name}» вылезает за панель`)
         // Выключенная кнопка отправки попаданий не принимает — у неё проверяется только размер.
         assert.ok(b.disabled ? b.height >= 44 : b.touch, `${where}: «${b.name}» — касание меньше 44px`)
-        assert.ok(b.width >= 36, `${where}: «${b.name}» уже 36px`)
+        assert.ok(b.width >= 44, `${where}: «${b.name}» уже 44px`)
       }
       for (const [i, a] of buttons.entries()) {
         for (const b of buttons.slice(i + 1)) {
@@ -146,8 +540,8 @@ try {
         assert.equal(r.height, 36)
         assert.ok(r.y + r.height <= textTop, `${where}: чип не над полем`)
       }
-      // Режим подписан целиком, столбики размышления не обрезаны.
-      assert.ok((await mode.innerText()).trim().length > 0, `${where}: у режима нет подписи`)
+      // У кнопки режима есть доступное имя, столбики размышления не обрезаны.
+      assert.ok((await mode.getAttribute('aria-label'))?.trim().length > 0, `${where}: у режима нет подписи`)
       assert.ok((await agent.boundingBox()).width >= 72 && (await model.boundingBox()).width >= 72)
       const bars = await model.locator('svg').last().boundingBox()
       const chipBox = await model.boundingBox()
@@ -170,8 +564,13 @@ try {
         const stop = composer.getByRole('button', { name: 'Остановить, в очереди: 3' })
         assert.equal((await stop.innerText()).trim(), '3')
         assert.equal(await composer.getByText('в очереди: 3').count(), 0)
+        // Если действие поменялось под пальцем, отпускание не нажимает новую кнопку.
+        const box = await stop.boundingBox()
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 20, y: box.y + 20 }] })
         await page.locator('textarea').fill('Ещё задача')
         await composer.getByRole('button', { name: 'Поставить в очередь, в очереди: 3' }).waitFor()
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        assert.equal(await page.getByText('Нет связи с ПК', { exact: false }).count(), 0)
         await page.locator('textarea').fill('')
       }
     }
@@ -183,6 +582,24 @@ try {
       await page.keyboard.press('Escape')
       await page.locator('.sheet-body').waitFor({ state: 'detached' })
     }
+    // Цвет интерфейса браузера (theme-color) — видимый фон: на телефоне это фон чата даже
+    // у темы с островками; при повороте в широкое окно — фон между островками, и обратно.
+    const themeColor = () => page.evaluate(() => document.querySelector('meta[name="theme-color"]')?.content)
+    await page.evaluate(() => {
+      document.documentElement.dataset.islands = ''
+      document.documentElement.style.setProperty('--color-canvas', '#123456')
+    })
+    assert.equal(await themeColor(), '#fafafa', 'на телефоне адресная строка цвета фона чата')
+    await page.setViewportSize({ width: 900, height: 844 })
+    await page.waitForFunction(() => document.querySelector('meta[name="theme-color"]')?.content === '#123456')
+    await page.setViewportSize({ width, height: 844 })
+    await page.waitForFunction(() => document.querySelector('meta[name="theme-color"]')?.content === '#fafafa')
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.islands
+      document.documentElement.style.removeProperty('--color-canvas')
+    })
+    await show(view({ items: Array.from({ length: 30 }, (_, i) => ({ id: 'r' + i, kind: 'user', text: 'Тема ' + i, images: 0 })) }))
+    await checkMobileThemes(page)
     assert.deepEqual(errors, [])
     await context.close()
   }
