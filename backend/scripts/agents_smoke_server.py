@@ -29,6 +29,8 @@ os.environ.update(DATA_DIR=str(Path(TEMP.name) / "data"), AUTH_USER="smoke", AUT
                   PERMISSION_MODE="bypassPermissions")
 
 from app import auth, main  # noqa: E402
+from app.bootstrap import initialize
+state = initialize(main.app)
 from app.accounts import Account, system_account  # noqa: E402
 
 # Системный ~/.claude может быть не залогинен: берём папку управляемого аккаунта рабочего сервера
@@ -36,23 +38,24 @@ from app.accounts import Account, system_account  # noqa: E402
 CLAUDE_DIR = os.getenv("SMOKE_CLAUDE_ACCOUNT_DIR")
 if CLAUDE_DIR:
     _claude = Account("c_smoke", "claude", "Smoke", "managed", dir=CLAUDE_DIR)
-    main.mgr.account_for = lambda sid, engine: _claude if engine == "claude" else system_account(engine)
-    _prepare = main.mgr.accounts.prepare
-    main.mgr.accounts.prepare = lambda account: None if account.id == "c_smoke" else _prepare(account)
+    state.mgr.account_for = lambda sid, engine: _claude if engine == "claude" else system_account(engine)
+    _prepare = state.mgr.accounts.prepare
+    state.mgr.accounts.prepare = lambda account: None if account.id == "c_smoke" else _prepare(account)
 
 app = FastAPI(lifespan=main.app.router.lifespan_context)
+app.state.container = state
 
 
 @app.get("/test-login")
 def login():
     response = RedirectResponse("/")
-    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 3600), httponly=True)
     return response
 
 
 @app.get("/test-token")
 def token():
-    return {"token": auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), "project": str(PROJECT)}
+    return {"token": auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 3600), "project": str(PROJECT)}
 
 
 app.mount("/", main.app)

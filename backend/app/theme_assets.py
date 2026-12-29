@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 
 from . import marketplace
 
-router = APIRouter(prefix="/api/theme-assets")
+router = APIRouter(prefix="/theme-assets")
 FONT_SIZE = 2 * 1024 * 1024
 ICONS_SIZE = 256 * 1024
 MAX_ICONS = 300

@@ -43,7 +43,15 @@ class KillTreeTests(unittest.TestCase):
     def test_kills_parent_and_grandchild(self):
         proc = subprocess.Popen([sys.executable, "-c", TREE], stdout=subprocess.PIPE, text=True)
         grandchild = int(proc.stdout.readline())
-        self.addCleanup(lambda: psutil.pid_exists(grandchild) and psutil.Process(grandchild).kill())
+        child = psutil.Process(grandchild)
+
+        def cleanup():
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass  # The OS may have reaped the process since wait_gone().
+
+        self.addCleanup(cleanup)
         kill_process(proc.pid)
         proc.wait(5)
         proc.stdout.close()

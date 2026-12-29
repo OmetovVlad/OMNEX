@@ -14,7 +14,7 @@ import psutil
 from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import services
+from app import local_services as services
 from app.config import Config
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)

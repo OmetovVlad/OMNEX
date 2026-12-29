@@ -162,7 +162,7 @@ class ProcessApiTests(Base):
     def setUp(self):
         super().setUp()
         app = FastAPI()
-        app.include_router(argus.router)
+        app.include_router(argus.router, prefix="/api")
         self.client = TestClient(app)
         self.body = {"pid": 8532, "name": "sample.exe", "started": "134423466081894538", "confirmed": True}
 

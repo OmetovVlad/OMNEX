@@ -32,11 +32,13 @@ os.environ.update(DATA_DIR=str(ROOT / "data"), AUTH_USER="smoke", AUTH_PASSWORD_
 from test_scenarios import make_repo  # noqa: E402
 
 from app import auth, main  # noqa: E402
+from app.bootstrap import initialize
+state = initialize(main.app)
 
 REPO, REMOTE = make_repo(ROOT)
 MODEL = os.environ.get("SMOKE_MODEL", "haiku")
 
-scenario = main.scenarios.create(data={
+scenario = state.scenarios.create(data={
     "name": "Smoke: файл → ревью → ОК → test",
     "description": "Живая проверка: агент создаёт файл, ревьюер смотрит, после ОК — push и merge в test.",
     "project": {"cwd": str(REPO), "base_branch": "prod", "remote": "origin", "protected_branches": ["prod"],
@@ -65,7 +67,7 @@ scenario = main.scenarios.create(data={
         {"id": "merge", "type": "git", "title": "Merge в test", "config": {"action": "merge", "target": "test"}},
         {"id": "note", "type": "notify", "title": "Готово", "config": {"text": "Готово: {{branch}} в test"}},
     ]})
-main.scenarios.create(template="soundlink-linear")
+state.scenarios.create(template="soundlink-linear")
 
 
 @asynccontextmanager
@@ -81,7 +83,7 @@ app = FastAPI(lifespan=lifespan)
 @app.get("/test-login")
 def login():
     response = RedirectResponse("/#/scenarios")
-    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 3600), httponly=True)
     return response
 
 

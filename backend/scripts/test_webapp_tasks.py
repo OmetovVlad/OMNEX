@@ -167,9 +167,8 @@ class TasksTests(unittest.IsolatedAsyncioTestCase):
         worker = SimpleNamespace(data=data, busy=False, queue=asyncio.Queue(), items=data['items'],
                                  _save=lambda: self.mgr.codex.save(data))
         self.mgr.workers[sid] = worker
-        from app import main
-        with patch.object(main, 'jobs', {'codex': self.jobs}):
-            main.report_job_result(sid, {'outcome': 'blocked', 'summary': 'Required login unavailable'})
+        from app.services.job_results import report_job_result
+        report_job_result({'codex': self.jobs}, sid, {'outcome': 'blocked', 'summary': 'Required login unavailable'})
         self.mgr.workers.clear()
         run = WebAppTasks(self.cfg, self.mgr, 'codex').list()['tasks'][0]['runs'][0]
         self.assertEqual(run['process_status'], 'ok')
@@ -318,9 +317,8 @@ class ClaudeTasksTests(unittest.IsolatedAsyncioTestCase):
                                                 items=[{'kind': 'result', 'is_error': is_error}])
 
     def report(self, sid, **command):
-        from app import main
-        with patch.object(main, 'jobs', {'claude': self.jobs}):
-            return main.report_job_result(sid, {'outcome': 'blocked', 'summary': 'Browser busy', **command})
+        from app.services.job_results import report_job_result
+        return report_job_result({'claude': self.jobs}, sid, {'outcome': 'blocked', 'summary': 'Browser busy', **command})
 
     async def test_due_run_starts_claude_session_with_contract(self):
         tid = self.create(mode='default', model='opus')

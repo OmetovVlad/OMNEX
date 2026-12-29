@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from . import marketplace
 from .marketplace import SHA, TEMPLATE
 
-router = APIRouter(prefix="/api/addons")
+router = APIRouter(prefix="/addons")
 PANEL_SIZE = 4 * 1024 * 1024
 ICON_SIZE = 16 * 1024
 STORAGE_SIZE = 64 * 1024

@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request
+from starlette.requests import HTTPConnection
+
+from app import auth
+from app.browser import Browser
+from app.container import Container
+from app.core.config import Config
+from app.repositories.project_links import ProjectLinks
+from app.runner import Manager
+from app.scenarios.engine import Scenarios
+from app.services.project_sessions import ProjectSessionService
+from app.services.projects import ProjectService
+from app.storage import Storage
+from app.terminal import TerminalAccess
+from app.updater import Updater
+from app.webapp_tasks import WebAppTasks
+
+
+async def get_container(connection: HTTPConnection) -> Container:
+    return connection.app.state.container
+
+
+ContainerDep = Annotated[Container, Depends(get_container)]
+
+
+async def get_cfg(state: ContainerDep) -> Config:
+    return state.cfg
+
+
+ConfigDep = Annotated[Config, Depends(get_cfg)]
+
+
+async def get_mgr(state: ContainerDep) -> Manager:
+    return state.mgr
+
+
+ManagerDep = Annotated[Manager, Depends(get_mgr)]
+
+
+async def get_browser(state: ContainerDep) -> Browser:
+    return state.browser
+
+
+BrowserDep = Annotated[Browser, Depends(get_browser)]
+
+
+async def get_jobs(state: ContainerDep) -> dict[str, WebAppTasks]:
+    return state.jobs
+
+
+JobsDep = Annotated[dict[str, WebAppTasks], Depends(get_jobs)]
+
+
+async def get_scenarios(state: ContainerDep) -> Scenarios:
+    return state.scenarios
+
+
+ScenariosDep = Annotated[Scenarios, Depends(get_scenarios)]
+
+
+async def get_limiter(state: ContainerDep) -> auth.LoginLimiter:
+    return state.limiter
+
+
+LimiterDep = Annotated[auth.LoginLimiter, Depends(get_limiter)]
+
+
+async def get_totp(state: ContainerDep) -> auth.TotpVerifier | None:
+    return state.totp
+
+
+TotpDep = Annotated[auth.TotpVerifier | None, Depends(get_totp)]
+
+
+async def get_terminal(state: ContainerDep) -> TerminalAccess:
+    return state.terminal
+
+
+TerminalDep = Annotated[TerminalAccess, Depends(get_terminal)]
+
+
+async def get_updater(state: ContainerDep) -> Updater:
+    return state.updater
+
+
+UpdaterDep = Annotated[Updater, Depends(get_updater)]
+
+
+async def get_storage(state: ContainerDep) -> Storage:
+    return state.storage
+
+
+StorageDep = Annotated[Storage, Depends(get_storage)]
+
+
+async def get_project_service(mgr: ManagerDep) -> ProjectService:
+    return mgr.projects.service
+
+
+ProjectsDep = Annotated[ProjectService, Depends(get_project_service)]
+
+
+async def get_project_sessions(mgr: ManagerDep, projects: ProjectsDep) -> ProjectSessionService:
+    return ProjectSessionService(projects, mgr.conversations, ProjectLinks(mgr.cfg.data_dir, mgr.codex.list))
+
+
+ProjectSessionsDep = Annotated[ProjectSessionService, Depends(get_project_sessions)]
+
+
+def origin_ok(cfg: Config, origin: str | None) -> bool:
+    # Браузер всегда шлёт Origin для WebSocket и POST; без него — не браузер (curl и т.п.), cookie всё равно нужна.
+    return origin is None or origin.rstrip("/") in cfg.allowed_origins
+
+
+def client_ip(request: Request) -> str:
+    return request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
+
+
+def authed(cfg: Config, token: str | None) -> bool:
+    return auth.check_token(cfg.secret_key, token, cfg.auth_user)
+
+
+def bearer_token(request: Request) -> str | None:
+    h = request.headers.get("authorization", "")
+    return h[7:] if h.lower().startswith("bearer ") else None
+
+
+def request_token(request: Request) -> str | None:
+    """Cookie в обычном браузере, заголовок Authorization — в Telegram Mini App (там cookie ненадёжны)."""
+    token = bearer_token(request)
+    return token if token is not None else request.cookies.get(auth.COOKIE_NAME)
+
+
+def require_auth(cfg: ConfigDep, request: Request) -> None:
+    if not authed(cfg, request_token(request)):
+        raise HTTPException(401, "Нужен вход")

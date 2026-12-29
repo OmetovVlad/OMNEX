@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .accounts import SYSTEM_DIR
 
 CODEX_HOME = SYSTEM_DIR["codex"]
-router = APIRouter(prefix="/api/codex/mcp")
+router = APIRouter(prefix="/codex/mcp")
 _lock = threading.Lock()
 RESERVED = ("webapp_browser", "webapp_chat")  # встроенные серверы WebApp
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"

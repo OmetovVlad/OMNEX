@@ -14,7 +14,8 @@ import httpx2
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="chat-titles-test-data-"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import chat_titles, main
+from app import chat_titles
+from app.api.router.v1.sessions import rename, Rename
 from app.config import Config
 from app.conversations import Conversations
 from app.providers import ApiError, complete_text
@@ -261,8 +262,7 @@ class ConversationTitleTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.chat_titles.suggest", side_effect=slow):
             await self.mgr.send("shared", "Исходный текст", None, engine="claude")
             await asyncio.wait_for(started.wait(), 2)
-            with patch.object(main, "mgr", self.mgr), patch.object(main, "cfg", self.cfg):
-                await main.rename("shared", main.Rename(title="Исходный текст"))
+            await rename(self.cfg, self.mgr, "shared", Rename(title="Исходный текст"))
             release.set()
             await asyncio.wait_for(self.chat.task, 2)
             with self.assertRaises(asyncio.CancelledError):
