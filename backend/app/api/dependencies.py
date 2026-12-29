@@ -14,6 +14,7 @@ from app.runner import Manager
 from app.scenarios.engine import Scenarios
 from app.services.authentication import AuthService
 from app.services.files import FileService
+from app.services.mcp import McpService
 from app.services.preferences import PreferenceService
 from app.services.project_sessions import ProjectSessionService
 from app.services.projects import ProjectService
@@ -162,3 +163,10 @@ async def get_files(cfg: ConfigDep, mgr: ManagerDep) -> FileService:
 
 
 FilesDep = Annotated[FileService, Depends(get_files)]
+
+
+async def get_mcp(state: ContainerDep) -> McpService:
+    return state.mcp
+
+
+McpDep = Annotated[McpService, Depends(get_mcp)]

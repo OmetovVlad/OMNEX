@@ -10,13 +10,14 @@ from fastapi import FastAPI
 from app import (
     agent_defs,
     auth,
-    mcp,
 )
+from app.accounts import SYSTEM_DIR
 from app.browser import Browser
 from app.config import ENV_PATH, Config, load_config
 from app.container import Container
 from app.projects_migrate import log_summary, needs_migration
 from app.projects_migrate import migrate as migrate_projects
+from app.repositories.mcp import McpRepository
 from app.repositories.preferences import PreferenceRepository
 from app.runner import Manager
 from app.scenarios import api as scenarios_api
@@ -24,6 +25,7 @@ from app.scenarios.engine import Scenarios
 from app.services import addons, argus, theme_assets
 from app.services.cli_updates import CliUpdates
 from app.services.job_results import report_job_result
+from app.services.mcp import McpService
 from app.services.model_catalog import refresh_models
 from app.services.preferences import PreferenceService
 from app.services.storage import Storage
@@ -47,7 +49,7 @@ def build_container(cfg: Config) -> Container:
     addons.configure(cfg.data_dir)
     argus.configure(cfg.data_dir)
     theme_assets.configure(cfg.data_dir)
-    mcp.sync_config = lambda: mgr.accounts.sync_files("codex")
+    mcp = McpService(McpRepository(SYSTEM_DIR["codex"], partial(mgr.accounts.sync_files, "codex")))
     browser = Browser(cfg)
     mgr.browser = browser
     browser.agent_busy = lambda sid: bool(
@@ -83,7 +85,7 @@ def build_container(cfg: Config) -> Container:
     browser.report_result = partial(report_job_result, jobs)
     (cfg.data_dir / "uploads").mkdir(parents=True, exist_ok=True)
     return Container(
-        cfg, mgr, browser, jobs, scenarios, limiter, totp, terminal, updater, storage, preferences
+        cfg, mgr, browser, jobs, scenarios, limiter, totp, terminal, updater, storage, preferences, mcp
     )
 
 
