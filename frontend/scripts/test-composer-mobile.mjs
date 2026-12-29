@@ -135,14 +135,15 @@ try {
       const alpha = Number(look.bg.match(/rgba?\([^)]*?,\s*([\d.]+)\)$/)?.[1] ?? '1')
       assert.ok(alpha > 0.2 && alpha < 0.95, `фон поля полупрозрачный: ${look.bg}`)
       assert.match(look.blur, /blur\(/, 'фон поля размывается')
-      // Раскрытая панель — часть окна ввода: лента уступает ей место, ничего не перекрывается.
+      // Раскрытая панель — по-прежнему «остров»: плавает поверх ленты с размытием,
+      // а лента получает отступ под всю её высоту, чтобы ответы не прятались под ней.
       const flow = await page.evaluate(() => {
         const chat = document.querySelector('.chat-scroll')
         const box = document.querySelector('.composer').getBoundingClientRect()
-        return { pad: parseFloat(getComputedStyle(chat).paddingBottom), chatBottom: chat.getBoundingClientRect().bottom, composerTop: box.top }
+        return { pad: parseFloat(getComputedStyle(chat).paddingBottom), chatBottom: chat.getBoundingClientRect().bottom, composerTop: box.top, composerHeight: box.height }
       })
-      assert.ok(flow.pad < 5, 'у раскрытой панели лента без нижнего отступа')
-      assert.ok(flow.composerTop >= flow.chatBottom - 1, 'раскрытая панель не перекрывает ленту')
+      assert.ok(flow.pad >= flow.composerHeight - 1, `у раскрытой панели лента без отступа под неё: ${flow.pad} < ${flow.composerHeight}`)
+      assert.ok(flow.composerTop < flow.chatBottom, 'раскрытая панель плавает поверх ленты')
       await expand.tap()
       await page.waitForFunction(() => document.querySelector('.composer-expand')?.getAttribute('aria-expanded') === 'false')
       const float = await page.evaluate(() => {
@@ -166,6 +167,15 @@ try {
       assert.ok(tall.send && tall.bottom - tall.send <= 5, `отправка не у нижнего края: ${tall.bottom - tall.send}`)
       assert.ok(tall.expand && tall.bottom - tall.expand <= 5, `стрелка не у нижнего края: ${tall.bottom - tall.expand}`)
       await composer.locator('textarea').fill('')
+      // Длинная лента: раскрытая панель плавает поверх, но последнее сообщение остаётся над ней.
+      await show(view({ items: Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, kind: 'user', text: `Сообщение ${i}`, images: 0 })) }))
+      await page.waitForFunction(() => document.querySelector('.composer')?.hasAttribute('data-expanded'))
+      await page.waitForFunction(() => {
+        const items = [...document.querySelectorAll('.chat-scroll .space-y-4 > div')]
+        const last = items[items.length - 1]?.getBoundingClientRect()
+        const box = document.querySelector('.composer').getBoundingClientRect()
+        return last && last.bottom <= box.top + 1
+      })
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()

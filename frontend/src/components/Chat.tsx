@@ -444,19 +444,22 @@ export function Chat({ view }: { view: SessionView }) {
 
   // На телефоне поле ввода и нижние панели плавают поверх ленты — отдаём ленте их высоту,
   // чтобы последний ответ не прятался под ними. На ПК это правило не действует.
-  // Раскрытую панель настроек не учитываем: иначе лента перекладывалась бы на каждом
-  // раскрытии/сворачивании, а она и так просто лежит поверх ленты.
+  // Раскрытая панель настроек тоже плавает (остаётся «островом»), поэтому в высоту входит
+  // и она: лента получает отступ под всю панель и может прокрутить ответы выше неё.
   useLayoutEffect(() => {
     const el = bottom.current
     const root = el?.parentElement
     if (!el || !root) return
     let applied = 0
     const apply = () => {
-      if (el.querySelector('.composer[data-expanded]')) return
       const height = el.offsetHeight
       if (height === applied) return
       applied = height
       root.style.setProperty('--chat-bottom-h', `${height}px`)
+      // Панель выросла поверх ленты — если читали с конца, поднимаем ленту,
+      // чтобы последнее сообщение осталось над панелью.
+      const list = scroller.current
+      if (list && stick.current) list.scrollTop = list.scrollHeight
     }
     apply()
     const observer = new ResizeObserver(apply)

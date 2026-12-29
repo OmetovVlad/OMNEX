@@ -586,10 +586,6 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   .chat-bottom { position: absolute; inset: auto 0 0; z-index: 30; pointer-events: none; }
   .chat-bottom > :not(.chat-jump) { pointer-events: auto; }
   .chat-scroll { padding-bottom: var(--chat-bottom-h, 84px); }
-  /* Раскрытая панель настроек — часть окна ввода: встаёт в поток, лента уступает ей место
-     и не уходит под панель, так её можно оставить открытой и работать. */
-  .chat-bottom:has(.composer[data-expanded]) { position: relative; inset: auto; z-index: auto; }
-  .chat-scroll:has(+ .chat-bottom .composer[data-expanded]) { padding-bottom: 0; }
   .composer-dock { padding: 4px 12px max(8px, var(--sab)); }
   .composer-dock.keyboard-open { padding-bottom: 4px; }
   /* Слабая тёмная тонировка и размытие того, что под полем (в светлой теме — светлая). */
