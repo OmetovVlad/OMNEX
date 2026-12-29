@@ -1,5 +1,6 @@
 """Operations spanning both stored sessions and live conversations."""
 
+from collections.abc import Callable
 from typing import Protocol
 
 from app.core.exceptions import Conflict, InvalidInput, NotFound
@@ -14,10 +15,24 @@ class ConversationLinks(Protocol):
 
 
 class ProjectSessionService:
-    def __init__(self, projects: ProjectService, chats: ConversationLinks, sessions: ProjectLinks):
+    def __init__(
+        self,
+        projects: ProjectService,
+        chats: ConversationLinks,
+        sessions: ProjectLinks,
+        check_lead: Callable[[dict], dict],
+    ):
         self.projects = projects
         self.chats = chats
         self.sessions = sessions
+        self.check_lead = check_lead
+
+    def set_orchestrator(self, project_id: str, value: dict | None) -> Project:
+        try:
+            settings = self.check_lead(value) if value else None
+        except ValueError as exc:
+            raise InvalidInput(str(exc)) from None
+        return self.projects.set_orchestrator(project_id, settings)
 
     def delete(self, project_id: str) -> None:
         if self.projects.get(project_id) is None:

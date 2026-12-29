@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.dependencies import ManagerDep, ProjectsDep, ProjectSessionsDep
+from app.api.dependencies import ProjectsDep, ProjectSessionsDep
 from app.api.schemas.projects import (
     KnownFolder,
     ProjectCreateRequest,
@@ -9,7 +9,6 @@ from app.api.schemas.projects import (
     ProjectOrchestrator,
     ProjectRenameRequest,
 )
-from app.core.exceptions import InvalidInput
 from app.entities.project import Project
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
@@ -63,10 +62,6 @@ async def project_hide(project_id: str, body: ProjectHiddenRequest, service: Pro
 
 @router.put("/{project_id}/orchestrator")
 async def project_orchestrator(
-    project_id: str, body: ProjectOrchestrator, service: ProjectsDep, mgr: ManagerDep
+    project_id: str, body: ProjectOrchestrator, service: ProjectSessionsDep
 ) -> Project:
-    try:
-        settings = mgr.check_lead(body.orchestrator) if body.orchestrator else None
-    except ValueError as exc:
-        raise InvalidInput(str(exc)) from None
-    return service.set_orchestrator(project_id, settings)
+    return service.set_orchestrator(project_id, body.orchestrator)

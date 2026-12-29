@@ -91,3 +91,38 @@ def test_scenario_state_per_application(client, tmp_path):
     assert client.get("/api/v1/scenarios").json()["scenarios"] == []
     assert second.get("/api/scenarios").json()["scenarios"][0]["id"] == "second"
     assert client.get("/api/v1/scenarios/runs/missing").status_code == 404
+
+
+def test_project_orchestrator_round_trip(client, tmp_path):
+    from app.repositories.projects import ProjectRepository
+
+    root = tmp_path / "projects"
+    root.mkdir()
+    project = client.post("/api/projects", json={"folders": [str(root)]}).json()
+    path = "/projects/" + project["id"] + "/orchestrator"
+    assert project["orchestrator"] is None
+    assert client.put("/api" + path, json={"orchestrator": {"on": "yes"}}).status_code == 400
+    lead = {"on": True, "engine": "claude", "model": "sonnet", "account": None, "effort": "medium"}
+    response = client.put("/api/v1" + path, json={"orchestrator": lead})
+    assert response.json()["orchestrator"] == lead
+    repository = ProjectRepository(tmp_path / "data" / "projects.json")
+    assert repository.list_projects()[0].public() == response.json()
+    assert client.get("/api/projects").json() == [response.json()]
+    assert client.put("/api" + path, json={"orchestrator": None}).json()["orchestrator"] is None
+
+
+def test_team_bridge_requires_its_own_session_token(client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    team = client.app.state.container.mgr.team
+    call = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(team, "call", call)
+    body = {"sid": "one", "action": "wait"}
+    path = "/api/team/agent"
+    assert client.post(path, json=body).status_code == 401
+    wrong = {"Authorization": "Bearer " + team.token("two")}
+    assert client.post(path, json=body, headers=wrong).status_code == 401
+    call.assert_not_awaited()
+    headers = {"Authorization": "Bearer " + team.token("one")}
+    assert client.post(path, json=body, headers=headers).json() == {"ok": True}
+    call.assert_awaited_once()

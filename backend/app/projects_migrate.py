@@ -14,7 +14,8 @@ import os
 import shutil
 from pathlib import Path
 
-from .accounts import SYSTEM_DIR, read_json, save_json
+from .accounts import SYSTEM_DIR
+from .infrastructure.json_storage import read_json, save_json
 from .config import norm_path
 from .projects import Projects, suggest_name
 
