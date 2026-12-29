@@ -19,3 +19,23 @@ class Conflict(AppError):
 
 class StorageFailure(AppError, OSError):
     pass
+
+
+class AccessDenied(AppError):
+    pass
+
+
+class IntegrationFailure(AppError):
+    pass
+
+
+class IntegrationTimeout(AppError):
+    pass
+
+
+class Unauthorized(AppError):
+    pass
+
+
+class RateLimited(AppError):
+    pass

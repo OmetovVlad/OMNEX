@@ -1,4 +1,4 @@
-"""Bounded, read-only filesystem browsing for the authenticated WebApp."""
+"""Bounded filesystem access for the authenticated WebApp."""
 from __future__ import annotations
 
 import codecs
@@ -10,9 +10,9 @@ import sys
 from pathlib import Path
 
 import psutil
-from fastapi import HTTPException
 
-from .config import norm_path
+from app.core import exceptions as errors
+from app.core.config import norm_path
 
 PREVIEW_LIMIT = 256 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
@@ -42,17 +42,17 @@ def checked_path(cfg, value: str, *, ancestors: bool = False) -> Path:
     try:
         path = Path(os.path.expandvars(value)).expanduser().resolve()
         if not cfg.path_allowed(str(path)) and not (ancestors and _is_root_ancestor(cfg, path)):
-            raise HTTPException(403, 'Путь недоступен')
+            raise errors.AccessDenied('Путь недоступен')
         info = path.stat()
         if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-            raise HTTPException(400, 'Этот тип файла не поддерживается')
+            raise errors.InvalidInput('Этот тип файла не поддерживается')
         return path
     except (FileNotFoundError, NotADirectoryError):
-        raise HTTPException(404, 'Файл или папка не найдены') from None
+        raise errors.NotFound('Файл или папка не найдены') from None
     except PermissionError:
-        raise HTTPException(403, 'Нет доступа к файлу или папке') from None
+        raise errors.AccessDenied('Нет доступа к файлу или папке') from None
     except (OSError, ValueError, RuntimeError):
-        raise HTTPException(400, 'Не удалось открыть указанный путь') from None
+        raise errors.InvalidInput('Не удалось открыть указанный путь') from None
 
 
 def _drive_paths() -> list[Path]:
@@ -124,7 +124,7 @@ def roots(cfg) -> dict:
 def listing(cfg, value: str, hidden: bool = False) -> dict:
     path = checked_path(cfg, value, ancestors=True)
     if not path.is_dir():
-        raise HTTPException(400, 'Указанный путь — файл. Выберите его родительскую папку.')
+        raise errors.InvalidInput('Указанный путь — файл. Выберите его родительскую папку.')
     entries, skipped = [], 0
     try:
         with os.scandir(path) as iterator:
@@ -146,9 +146,9 @@ def listing(cfg, value: str, hidden: bool = False) -> dict:
                 except (OSError, ValueError):
                     continue
     except PermissionError:
-        raise HTTPException(403, 'Нет доступа к папке') from None
+        raise errors.AccessDenied('Нет доступа к папке') from None
     except OSError:
-        raise HTTPException(400, 'Не удалось прочитать папку') from None
+        raise errors.InvalidInput('Не удалось прочитать папку') from None
     entries.sort(key=lambda item: (not item['dir'], item['name'].lower()))
     parent = str(path.parent) if path.parent != path and _browsable(cfg, path.parent) else None
     return {'path': str(path), 'parent': parent, 'allowed': cfg.path_allowed(str(path)),
@@ -159,14 +159,14 @@ def listing(cfg, value: str, hidden: bool = False) -> dict:
 def resolve(cfg, value: str) -> dict:
     path = checked_path(cfg, value, ancestors=True)
     if path.is_file() and not cfg.path_allowed(str(path.parent)):
-        raise HTTPException(403, 'Родительская папка недоступна')
+        raise errors.AccessDenied('Родительская папка недоступна')
     return {'path': str(path), 'dir': path.is_dir(), 'parent': str(path.parent)}
 
 
 def preview(cfg, value: str) -> dict:
     path = checked_path(cfg, value)
     if not path.is_file():
-        raise HTTPException(400, 'Выберите файл для предпросмотра')
+        raise errors.InvalidInput('Выберите файл для предпросмотра')
     size = path.stat().st_size
     if path.suffix.lower() in IMAGE_EXTENSIONS:
         if size > IMAGE_LIMIT:
@@ -176,9 +176,9 @@ def preview(cfg, value: str) -> dict:
         with path.open('rb') as stream:
             raw = stream.read(PREVIEW_LIMIT + 1)
     except PermissionError:
-        raise HTTPException(403, 'Нет доступа к файлу') from None
+        raise errors.AccessDenied('Нет доступа к файлу') from None
     except OSError:
-        raise HTTPException(400, 'Не удалось прочитать файл') from None
+        raise errors.InvalidInput('Не удалось прочитать файл') from None
     truncated, raw = len(raw) > PREVIEW_LIMIT, raw[:PREVIEW_LIMIT]
     encoding = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
     if encoding != 'utf-16' and b'\x00' in raw:
@@ -194,3 +194,34 @@ def preview(cfg, value: str) -> dict:
         return {'kind': 'unsupported'}
     return {'kind': 'text', 'size': size, 'content': content, 'truncated': truncated,
             'encoding': 'UTF-8' if encoding == 'utf-8-sig' else encoding.upper()}
+
+
+def mkdir(cfg, path: str, name: str) -> dict[str, str]:
+    name = name.strip()
+    if (
+        not name
+        or any(ch in name for ch in '<>:"/\\|?*')
+        or any(ord(ch) < 32 for ch in name)
+        or name.endswith((".", " "))
+        or name.split(".")[0].upper()
+        in {
+            "CON",
+            "PRN",
+            "AUX",
+            "NUL",
+            *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10)),
+        }
+    ):
+        raise errors.InvalidInput("Недопустимое имя папки")
+    parent = checked_path(cfg, path)
+    target = parent / name
+    if not cfg.path_allowed(str(target)):
+        raise errors.AccessDenied("Папка недоступна")
+    try:
+        target.mkdir(parents=False, exist_ok=False)
+    except FileExistsError:
+        raise errors.Conflict("Такая папка уже есть") from None
+    except OSError as e:
+        raise errors.InvalidInput(f"Не удалось создать папку: {e.strerror or e}") from None
+    return {"path": str(target)}

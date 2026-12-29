@@ -11,11 +11,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import psutil
-from fastapi import HTTPException
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import local_services as services
+from app.services import local_services as services
 from app.config import Config
+from app.core.exceptions import AppError
+from app.api.exception_handlers import STATUS_CODES
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -112,9 +114,9 @@ class ServicesTests(unittest.TestCase):
 
     def test_stop_refuses_foreign_and_missing_processes(self):
         proc, _ = self.serve(self.outside)
-        with self.assertRaises(HTTPException) as raised:
+        with self.assertRaises(AppError) as raised:
             services.stop_process(self.cfg, str(self.project), proc.pid)
-        self.assertEqual(raised.exception.status_code, 404)
+        self.assertEqual(STATUS_CODES[type(raised.exception)], 404)
         self.assertIsNone(proc.poll())
 
     def test_webapp_itself_and_its_browser_are_system(self):
@@ -148,15 +150,15 @@ class ServicesTests(unittest.TestCase):
 
     def test_container_id_is_validated(self):
         for bad in ('--all', 'abc', 'g' * 12):
-            with self.subTest(bad=bad), self.assertRaises(HTTPException):
+            with self.subTest(bad=bad), self.assertRaises(AppError):
                 services.stop_container(self.cfg, str(self.project), bad)
 
     def test_project_path_must_be_allowed(self):
         cfg = SimpleNamespace(project_roots=(str(self.allowed),), data_dir=self.cfg.data_dir)
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
-        with self.assertRaises(HTTPException) as raised:
+        with self.assertRaises(AppError) as raised:
             services.services(cfg, str(self.outside))
-        self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(STATUS_CODES[type(raised.exception)], 403)
 
 
 if __name__ == '__main__':

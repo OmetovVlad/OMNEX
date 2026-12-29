@@ -311,7 +311,7 @@ class GitReposEndpointTests(ProjectFoldersBase):
         cfg = SimpleNamespace(**vars(self.cfg))
         app = main.create_app(SimpleNamespace(cfg=cfg, mgr=mgr))
         app.dependency_overrides[require_auth] = lambda: None
-        with patch("app.gitops.repos", return_value=[]) as repos:
+        with patch("app.services.git.repos", return_value=[]) as repos:
             client = TestClient(app)
             response = client.post("/api/git/repos", json={"paths": [str(self.beta)]})
         self.assertEqual(response.status_code, 200)

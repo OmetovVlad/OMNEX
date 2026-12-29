@@ -4,9 +4,9 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException
 
-from app import local_services
 from app.api.dependencies import ConfigDep
 from app.api.schemas.local_services import ServiceStop
+from app.services import local_services
 
 router = APIRouter()
 

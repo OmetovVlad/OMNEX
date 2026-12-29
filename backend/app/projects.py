@@ -77,11 +77,8 @@ class Projects:
         """Проект, которому принадлежит папка (для миграции и группировки)."""
         if not folder:
             return None
-        key = norm_path(folder)
-        for item in self.public():
-            if any(norm_path(f["path"]) == key for f in item["folders"]):
-                return item
-        return None
+        project = self.service.find_by_folder(folder)
+        return project.public() if project else None
 
     def create(self, name, folders, **options) -> dict:
         return self.service.create(name, folders, **options).public()

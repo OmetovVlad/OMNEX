@@ -20,10 +20,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
-from fastapi import HTTPException
+
+from app.core import exceptions as errors
+from app.core.config import norm_path
 
 from . import filesystem
-from .config import norm_path
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # Порты, где HTTP-запрос бесполезен или раздражает службу (СУБД, брокеры, системные).
@@ -338,9 +339,9 @@ def stop_process(cfg, value: str | None, pid: int) -> dict:
     roots, _, single = _roots(cfg, value)
     item = next((i for i in _processes(cfg, roots, single, probe=False) if i['pid'] == pid), None)
     if not item:
-        raise HTTPException(404, 'Служба уже остановлена или не относится к этому проекту')
+        raise errors.NotFound('Служба уже остановлена или не относится к этому проекту')
     if item['system']:
-        raise HTTPException(403, f'{item["role"]} останавливать нельзя')
+        raise errors.AccessDenied(f'{item["role"]} останавливать нельзя')
     protected, _ = _protected(cfg)
     try:
         proc = psutil.Process(pid)
@@ -358,16 +359,16 @@ def stop_process(cfg, value: str | None, pid: int) -> dict:
     except psutil.NoSuchProcess:
         return {'stopped': []}
     except psutil.Error as exc:
-        raise HTTPException(403, f'Нет доступа к процессу: {exc}') from None
+        raise errors.AccessDenied(f'Нет доступа к процессу: {exc}') from None
     if any(p.pid in protected for p in tree):
-        raise HTTPException(403, 'В дереве процессов есть сам WebApp — остановка отменена')
+        raise errors.AccessDenied('В дереве процессов есть сам WebApp — остановка отменена')
     for p in tree:
         try:
             p.terminate()
         except psutil.NoSuchProcess:
             pass
         except psutil.AccessDenied:
-            raise HTTPException(403, f'Нет прав остановить процесс {p.pid}. Возможно, он запущен от администратора.') from None
+            raise errors.AccessDenied(f'Нет прав остановить процесс {p.pid}. Возможно, он запущен от администратора.') from None
     _, alive = psutil.wait_procs(tree, timeout=5)
     for p in alive:
         try:
@@ -379,21 +380,21 @@ def stop_process(cfg, value: str | None, pid: int) -> dict:
 
 def stop_container(cfg, value: str | None, container: str) -> dict:
     if not re.fullmatch(r'[0-9a-f]{12,64}', container or ''):
-        raise HTTPException(400, 'Неверный идентификатор контейнера')
+        raise errors.InvalidInput('Неверный идентификатор контейнера')
     roots, _, single = _roots(cfg, value)
     with _docker_lock:
         _docker_cache['data'] = None  # свежий список
     items, _ = _containers(roots, single, probe=False)
     if not any(i['id'] == container or i['id'].startswith(container) for i in items):
-        raise HTTPException(404, 'Контейнер уже остановлен или не относится к этому проекту')
+        raise errors.NotFound('Контейнер уже остановлен или не относится к этому проекту')
     docker = shutil.which('docker')
     try:
         proc = subprocess.run([docker, 'stop', container], capture_output=True, timeout=60,
                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
-        raise HTTPException(504, 'Docker не ответил вовремя') from None
+        raise errors.IntegrationTimeout('Docker не ответил вовремя') from None
     if proc.returncode:
-        raise HTTPException(409, proc.stderr.decode('utf-8', 'replace').strip()[-1000:] or 'Docker не смог остановить контейнер')
+        raise errors.Conflict(proc.stderr.decode('utf-8', 'replace').strip()[-1000:] or 'Docker не смог остановить контейнер')
     with _docker_lock:
         _docker_cache['data'] = None
     return {'stopped': [container]}

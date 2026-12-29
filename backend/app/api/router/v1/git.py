@@ -4,8 +4,7 @@ import asyncio
 
 from fastapi import APIRouter
 
-from app import gitops
-from app.api.dependencies import ConfigDep, ManagerDep
+from app.api.dependencies import ConfigDep, ProjectsDep
 from app.api.schemas.git import (
     GitAction,
     GitBranchDelete,
@@ -16,19 +15,14 @@ from app.api.schemas.git import (
     GitStash,
     GitSync,
 )
+from app.services import git as gitops
 
 router = APIRouter()
 
 
 @router.post("/git/repos")
-async def git_repos(cfg: ConfigDep, mgr: ManagerDep, body: GitRepos) -> list[dict]:
-    # Репозиторий проекта может быть в любой из его папок, а не только в папке чата.
-    paths = list(body.paths)
-    for path in body.paths:
-        project = mgr.projects.find_by_folder(path)
-        if project:
-            paths += [folder["path"] for folder in project["folders"]]
-    return await asyncio.to_thread(gitops.repos, cfg, paths)
+async def git_repos(cfg: ConfigDep, projects: ProjectsDep, body: GitRepos) -> list[dict]:
+    return await asyncio.to_thread(gitops.project_repos, cfg, projects, body.paths)
 
 
 @router.get("/git/status")
