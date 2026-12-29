@@ -1,0 +1,54 @@
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth
+from app.bootstrap import build_container
+from app.core.config import load_config
+from app.main import create_app
+
+
+@pytest.fixture
+def client(tmp_path):
+    cfg = replace(load_config(), data_dir=tmp_path / "data", project_roots=(str(tmp_path / "projects"),))
+    state = build_container(cfg)
+    token = auth.make_token(cfg.secret_key, cfg.auth_user, 3600)
+    return TestClient(create_app(state), headers={"authorization": "Bearer " + token})
+
+
+def test_upload_download_and_bounds(client, tmp_path, monkeypatch):
+    file = client.post("/api/v1/upload", params={"name": "a.txt"}, content=b"one").json()
+    path = Path(file["path"])
+    assert path.is_relative_to(tmp_path / "data" / "uploads")
+    link = client.get("/api/download/link", params={"path": str(path)}).json()
+    result = TestClient(client.app).get(link["url"])
+    assert result.content == b"one"
+    assert result.headers["content-security-policy"] == "default-src 'none'"
+    outside = tmp_path / "data" / "uploads-old" / "private.txt"
+    outside.parent.mkdir()
+    outside.write_bytes(b"other")
+    assert client.get("/api/download/link", params={"path": str(outside)}).status_code == 404
+    assert client.post("/api/upload?name=x", content=b"").status_code == 400
+    monkeypatch.setattr("app.services.files.MAX_UPLOAD", 1)
+    assert client.post("/api/upload?name=x", content=b"too much").status_code == 413
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_preferences_per_app(client, tmp_path):
+    assert client.patch("/api/ui-prefs", json={"values": {"theme": "dark"}}).json() == {"changed": ["theme"]}
+    other = build_container(replace(load_config(), data_dir=tmp_path / "second"))
+    second = TestClient(create_app(other), headers=dict(client.headers))
+    assert second.get("/api/v1/ui-prefs").json() == {}
+    assert client.get("/api/ui-prefs").json() == {"theme": "dark"}
+
+
+def test_mkdir_and_git_errors(client, tmp_path):
+    root = tmp_path / "projects"
+    root.mkdir()
+    body = {"path": str(root), "name": "new"}
+    assert client.post("/api/fs/mkdir", json=body).status_code == 200
+    assert client.post("/api/v1/fs/mkdir", json=body).status_code == 409
+    assert client.get("/api/git/status", params={"path": str(root)}).status_code == 404
+    assert client.get("/api/fs/list", params={"path": str(tmp_path / "data")}).status_code == 403

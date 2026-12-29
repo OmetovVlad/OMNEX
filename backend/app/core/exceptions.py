@@ -39,3 +39,11 @@ class Unauthorized(AppError):
 
 class RateLimited(AppError):
     pass
+
+
+class Expired(AppError):
+    pass
+
+
+class SizeExceeded(AppError):
+    pass

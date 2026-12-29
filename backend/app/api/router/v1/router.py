@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from app import addons, argus, marketplace, mcp, theme_assets, ui_prefs
+from app import addons, argus, marketplace, mcp, theme_assets
 from app.api.dependencies import require_auth
 from app.scenarios import api as scenarios_api
 
@@ -15,6 +15,7 @@ from . import (
     jobs,
     limits,
     local_services,
+    preferences,
     projects,
     sessions,
     skills,
@@ -32,7 +33,7 @@ for module in (
     marketplace,
     addons,
     argus,
-    ui_prefs,
+    preferences,
     scenarios_api,
     system,
     sessions,

@@ -7,6 +7,7 @@ from .browser import Browser
 from .config import Config
 from .runner import Manager
 from .scenarios.engine import Scenarios
+from .services.preferences import PreferenceService
 from .storage import Storage
 from .terminal import TerminalAccess
 from .updater import Updater
@@ -25,3 +26,4 @@ class Container:
     terminal: TerminalAccess
     updater: Updater
     storage: Storage
+    preferences: PreferenceService

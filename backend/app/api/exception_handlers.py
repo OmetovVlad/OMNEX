@@ -9,6 +9,8 @@ STATUS_CODES = {
     errors.AccessDenied: 403,
     errors.NotFound: 404,
     errors.Conflict: 409,
+    errors.Expired: 410,
+    errors.SizeExceeded: 413,
     errors.RateLimited: 429,
     errors.StorageFailure: 500,
     errors.IntegrationFailure: 500,

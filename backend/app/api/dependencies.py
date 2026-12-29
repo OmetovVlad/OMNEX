@@ -12,6 +12,9 @@ from app.core.config import Config
 from app.repositories.project_links import ProjectLinks
 from app.runner import Manager
 from app.scenarios.engine import Scenarios
+from app.services.authentication import AuthService
+from app.services.files import FileService
+from app.services.preferences import PreferenceService
 from app.services.project_sessions import ProjectSessionService
 from app.services.projects import ProjectService
 from app.storage import Storage
@@ -138,3 +141,24 @@ def request_token(request: Request) -> str | None:
 def require_auth(cfg: ConfigDep, request: Request) -> None:
     if not authed(cfg, request_token(request)):
         raise HTTPException(401, "Нужен вход")
+
+
+async def get_auth_service(cfg: ConfigDep, limiter: LimiterDep, totp: TotpDep) -> AuthService:
+    return AuthService(cfg, limiter, totp)
+
+
+AuthDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+async def get_preferences(state: ContainerDep) -> PreferenceService:
+    return state.preferences
+
+
+PreferencesDep = Annotated[PreferenceService, Depends(get_preferences)]
+
+
+async def get_files(cfg: ConfigDep, mgr: ManagerDep) -> FileService:
+    return FileService(cfg, mgr.delegation.is_artifact, mgr.chat_files.contains)
+
+
+FilesDep = Annotated[FileService, Depends(get_files)]
