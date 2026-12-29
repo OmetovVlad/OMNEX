@@ -31,7 +31,9 @@ export type RunState = {
 }
 /** Чат остановлен лимитом подписки и продолжится сам, until — в секундах. */
 export type LimitWait = { until: number; engine: Engine; account: string }
-export type Prefs = { model: string | null; mode: string; effort: string | null }
+/** Режим оркестратора: всё, кроме on, — про исполнителей; ведёт работу модель чата. account: null — аккаунт чата или движка по умолчанию. */
+export type Orchestrator = { on: boolean; engine: AgentEngine; account: string | null; model: string; effort: string | null }
+export type Prefs = { model: string | null; mode: string; effort: string | null; orchestrator?: Orchestrator }
 
 export type SessionInfo = {
   unsent?: boolean // черновик с набранным сообщением или вложениями в этой вкладке
@@ -97,6 +99,8 @@ export type ProjectFolder = { path: string; primary: boolean }
 export type Project = {
   id: string; name: string; folders: ProjectFolder[]
   hidden: boolean; hiddenAt: number | null; createdAt: number; updatedAt: number
+  /** С какими настройками режима оркестратора начинаются новые чаты проекта. */
+  orchestrator?: Orchestrator | null
 }
 /** Папка из PROJECT_ROOTS и её подпапки — подсказки в выборе папки (старый плоский скан). */
 export type KnownFolder = { path: string; name: string; root: boolean }
@@ -156,12 +160,12 @@ export type OfficeEvent = {
 /** Исполнитель сессии (backend/app/agents.py): субагент, фоновая команда или пробуждение. */
 export type AgentNodeStatus = 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'stopped' | 'scheduled'
 export type AgentNode = {
-  id: string; sid: string; engine: Engine; kind: 'agent' | 'shell' | 'cron'
+  id: string; sid: string; engine: AgentEngine; kind: 'agent' | 'shell' | 'cron'
   parent: string | null; tool_use_id: string | null; task_id: string | null; agent_id: string | null
   name: string; role: string | null; description: string; prompt: string | null; model: string | null
   status: AgentNodeStatus; background: boolean; started: number | null; ended: number | null
   usage: { total_tokens?: number | null; tool_uses?: number | null; duration_ms?: number | null } | null
   action: string; zone: OfficeZone; detail: string; summary: string | null
   can_stop: boolean; due: number | null; depth: number; items: number
-  source?: 'delegation' | null; account_name?: string | null; patch_path?: string | null
+  source?: 'delegation' | 'team' | null; account_name?: string | null; patch_path?: string | null
 }

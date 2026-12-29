@@ -22,6 +22,8 @@ python_version = "3.12"
 files = [
     "app/entities", "app/repositories", "app/services/projects.py",
     "app/services/accounts.py", "app/services/authentication.py", "app/services/files.py",
+    "app/services/usage.py", "app/services/jobs.py", "app/services/scenarios.py",
+    "app/runtime/events.py", "app/services/project_sessions.py",
     "app/services/sessions.py", "app/services/session_queries.py",
     "app/services/skills.py", "app/services/limits.py", "app/services/mcp.py",
 ]

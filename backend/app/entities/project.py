@@ -21,11 +21,20 @@ class ProjectFolder(BaseModel, frozen=True):
     primary: bool = False
 
 
+class ProjectOrchestratorSettings(BaseModel, frozen=True):
+    on: bool
+    engine: str
+    account: str | None
+    model: str
+    effort: str | None
+
+
 class Project(BaseModel, frozen=True):
     model_config = ConfigDict(populate_by_name=True)
     id: str
     name: str
     folders: tuple[ProjectFolder, ...] = Field(min_length=1)
+    orchestrator: ProjectOrchestratorSettings | None = None
     hidden: bool = False
     hidden_at: int | None = Field(default=None, alias="hiddenAt")
     created_at: int = Field(alias="createdAt")

@@ -115,7 +115,12 @@ ProjectsDep = Annotated[ProjectService, Depends(get_project_service)]
 
 
 async def get_project_sessions(mgr: ManagerDep, projects: ProjectsDep) -> ProjectSessionService:
-    return ProjectSessionService(projects, mgr.conversations, ProjectLinks(mgr.cfg.data_dir, mgr.codex.list))
+    return ProjectSessionService(
+        projects,
+        mgr.conversations,
+        ProjectLinks(mgr.cfg.data_dir, mgr.codex.list, mgr.team.is_worker),
+        mgr.check_lead,
+    )
 
 
 ProjectSessionsDep = Annotated[ProjectSessionService, Depends(get_project_sessions)]

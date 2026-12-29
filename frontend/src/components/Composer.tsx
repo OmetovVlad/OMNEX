@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Mic, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
+import { ArrowUp, ChevronDown, ChevronUp, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Mic, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
 import { useTeamSize } from './DelegationTeam'
 import { ComposerAddons } from './ComposerAddons'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
@@ -44,7 +44,7 @@ function ModeSelect({ value, modes, codex = false, chip = false, onChange }: { v
         aria-label={m?.label || value}
         aria-expanded={open}
         title={`${m ? `${m.label}: ${m.hint}` : value} · Shift+Tab — сменить`}
-        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
+        className={`flex items-center justify-center gap-1 rounded-full text-xs hover:bg-surface2 ${chip ? `${CHIP} min-w-[44px] shrink-0 whitespace-nowrap` : 'h-7 w-7'} ${open ? 'bg-surface2' : ''} ${m?.cls || ''}`}
       >
         <Icon size={14} className="shrink-0" />
       </button>
@@ -101,6 +101,94 @@ export function Composer({ view }: { view: SessionView }) {
   const mobile = useIsMobile()
   const [text, setText] = useState(() => sessionStorage.getItem(`draft:${view.sid}`) || '')
   const ref = useRef<HTMLTextAreaElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const composer = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const panel = composer.current
+    if (!mobile || !panel) return
+    // Не меняем фокус при касании и не вызываем focus() вручную: клавиатура
+    // останется в том же состоянии. Нативный touchstart отменяет и второй click
+    // от браузера. React обрабатывает touchstart пассивно.
+    let tap: { button: HTMLButtonElement; id: number; x: number; y: number } | null = null
+    const cancel = () => { tap = null }
+    const start = (e: TouchEvent) => {
+      cancel()
+      if (e.touches.length !== 1 || !(e.target instanceof Element)) return
+      const button = e.target.closest<HTMLButtonElement>('button[data-keep-focus]')
+      if (!button || button.disabled || !e.cancelable) return
+      e.preventDefault()
+      const touch = e.touches[0]
+      tap = { button, id: touch.identifier, x: touch.clientX, y: touch.clientY }
+    }
+    const move = (e: TouchEvent) => {
+      if (!tap) return
+      const t = e.changedTouches[0]
+      // Сдвиг интерфейса при появлении клавиатуры не является движением пальца.
+      if (e.touches.length > 1 || !t || t.identifier !== tap.id ||
+          Math.hypot(t.clientX - tap.x, t.clientY - tap.y) >= 8) cancel()
+    }
+    const end = (e: TouchEvent) => {
+      move(e)
+      if (!tap) return
+      const { button } = tap
+      cancel()
+      if (e.cancelable) e.preventDefault()
+      if (panel.contains(button)) button.click()
+    }
+    panel.addEventListener('touchstart', start, { passive: false })
+    panel.addEventListener('touchmove', move, { passive: true })
+    panel.addEventListener('touchend', end, { passive: false })
+    panel.addEventListener('touchcancel', cancel)
+    return () => {
+      panel.removeEventListener('touchstart', start)
+      panel.removeEventListener('touchmove', move)
+      panel.removeEventListener('touchend', end)
+      panel.removeEventListener('touchcancel', cancel)
+    }
+  }, [mobile])
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+  useEffect(() => {
+    const input = ref.current
+    if (!mobile || !input) { setKeyboardOpen(false); return }
+    const viewport = window.visualViewport
+    const chat = input.closest<HTMLElement>('[data-page-scroll]')
+    const height = () => viewport?.height ?? window.innerHeight
+    let restingHeight = height()
+    const update = () => {
+      if (viewport && viewport.scale !== 1) return
+      const focused = document.activeElement === input
+      if (!focused) restingHeight = height()
+      // Chromium can resize both viewports. On iOS only the visual viewport may shrink.
+      const open = focused && Math.max(restingHeight, window.innerHeight) - height() > 120
+      setKeyboardOpen(open)
+      // Safari при фокусе ещё и сдвигает видимую область. Отсчёт от её нижней
+      // границы не даёт второй раз компенсировать уже выполненный сдвиг.
+      if (chat && viewport) {
+        if (open) {
+          chat.style.setProperty('--chat-view-top', `${viewport.offsetTop}px`)
+          chat.style.setProperty('--chat-view-bottom', `${viewport.offsetTop + viewport.height}px`)
+        } else {
+          chat.style.removeProperty('--chat-view-top')
+          chat.style.removeProperty('--chat-view-bottom')
+        }
+      }
+    }
+    input.addEventListener('focus', update)
+    input.addEventListener('blur', update)
+    window.addEventListener('resize', update)
+    viewport?.addEventListener('resize', update)
+    if (chat) viewport?.addEventListener('scroll', update)
+    update()
+    return () => {
+      input.removeEventListener('focus', update)
+      input.removeEventListener('blur', update)
+      window.removeEventListener('resize', update)
+      viewport?.removeEventListener('resize', update)
+      viewport?.removeEventListener('scroll', update)
+      chat?.style.removeProperty('--chat-view-top')
+      chat?.style.removeProperty('--chat-view-bottom')
+    }
+  }, [mobile])
   const mirror = useRef<HTMLDivElement>(null)
   const [caret, setCaret] = useState<number | null>(null)
   const [dismissed, setDismissed] = useState<{ text: string; caret: number | null } | null>(null)
@@ -229,7 +317,6 @@ export function Composer({ view }: { view: SessionView }) {
   const hasSkill = draftParts.some((part) => part.skill)
   const uploading = docs.some((d) => !d.uploaded)
   const hasContent = !!text.trim() || files.length > 0 || docs.length > 0
-
   // картинки — Claude видит их напрямую; остальные файлы загружаются на ПК, Claude получает путь
   const addFiles = async (list: FileList | File[]) => {
     for (const f of [...list]) {
@@ -378,9 +465,51 @@ export function Composer({ view }: { view: SessionView }) {
       <ModelPicker key={view.engine} view={view} chip={mobile} />
     </>
   )
+  // Скрепка: на телефоне — в верхней строке слева от переключателя режима, на ПК — у поля ввода.
+  const attachButton = (
+    <button
+      ref={attachBtn}
+      title="Прикрепить файл · Ctrl+V — вставить картинку"
+      aria-label="Прикрепить файл"
+      data-keep-focus
+      onClick={() => setAttachMenu(!attachMenu)}
+      className={mobile
+        ? `flex min-w-[44px] shrink-0 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${CHIP} ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`
+        : `flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface2 hover:text-fg ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
+    >
+      <Paperclip size={16} />
+    </button>
+  )
+  const attachControl = (
+    <>
+      {mobile ? attachButton : <div className="relative">{attachButton}</div>}
+      {attachMenu && (
+        <Dropdown anchor={attachBtn} onClose={() => setAttachMenu(false)} side="top" width={240} title="Прикрепить">
+          <MenuItem
+            icon={<Smartphone size={16} className="text-muted" />}
+            label="С этого устройства"
+            hint="загрузить файл или фото"
+            onClick={() => {
+              setAttachMenu(false)
+              fileRef.current?.click()
+            }}
+          />
+          <MenuItem
+            icon={<Monitor size={16} className="text-accent" />}
+            label={pc}
+            hint="выбрать в проводнике"
+            onClick={() => {
+              setAttachMenu(false)
+              setBrowser(true)
+            }}
+          />
+        </Dropdown>
+      )}
+    </>
+  )
 
   return (
-    <div className="shrink-0 md:safe-bottom md:px-6 md:pt-2">
+    <div className={`composer-dock shrink-0 md:safe-bottom md:px-6 md:pt-2 ${keyboardOpen ? 'keyboard-open' : ''}`}>
       <div className="relative mx-auto layout-content">
         {slashQuery !== null && (
           <div className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-[45vh] overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-2xl">
@@ -409,7 +538,9 @@ export function Composer({ view }: { view: SessionView }) {
           </div>
         )}
         <div
-          className={`composer rounded-t-2xl border-t bg-surface pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
+          ref={composer}
+          data-expanded={mobile && expanded || undefined}
+          className={`composer rounded-t-2xl border-t bg-surface shadow-[0_-4px_20px_rgba(0,0,0,0.08)] md:rounded-[var(--composer-r)] md:border md:pb-0 md:shadow-[0_10px_40px_-12px_rgba(0,0,0,0.35)] md:focus-within:border-faint/70 ${drag ? 'border-accent' : 'border-line'}`}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
@@ -425,13 +556,13 @@ export function Composer({ view }: { view: SessionView }) {
         >
           {mobile && (
             // z-[2]: иначе поле ввода перекрывает нижние 4px области касания чипов
-            <div className="relative z-[2] flex flex-col gap-2.5 px-2 pt-2">
+            <div className="composer-settings relative z-[2] flex flex-col gap-2.5 px-2 pt-2">
               {folderControl && <div className="flex min-w-0">{folderControl}</div>}
-              <div className="flex min-w-0 items-center gap-1.5">{settingsControls}</div>
+              <div className="flex min-w-0 items-center gap-1.5">{attachControl}{settingsControls}</div>
             </div>
           )}
           {(files.length > 0 || docs.length > 0) && (
-            <div className="flex gap-2 overflow-x-auto px-3 pt-3 md:px-[var(--composer-pad)] md:pt-[var(--composer-pad)]">
+            <div className="composer-attachments flex gap-2 overflow-x-auto px-3 pt-3 md:px-[var(--composer-pad)] md:pt-[var(--composer-pad)]">
               {docs.map((d) => (
                 <div key={d.id} className="relative flex h-16 w-44 shrink-0 items-center gap-2 rounded-lg border border-line bg-bg px-2.5">
                   {d.uploaded ? <FileText size={20} className="shrink-0 text-accent" /> : <Loader2 size={20} className="shrink-0 animate-spin text-faint" />}
@@ -462,7 +593,11 @@ export function Composer({ view }: { view: SessionView }) {
               ))}
             </div>
           )}
-          <div className="relative">
+          {mobile && <button data-keep-focus className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
+            aria-expanded={expanded} title={expanded ? 'Скрыть действия и настройки' : 'Показать действия и настройки'}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setExpanded((v) => !v)}><ChevronUp size={20} /></button>}
+          <div className="composer-input relative">
             {hasSkill && <div ref={mirror} aria-hidden="true"
               className={`${INPUT_STYLE} pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-transparent [scrollbar-gutter:stable]`}>
               {draftParts.map((part, i) => part.skill ? <span key={i} className="rounded bg-accent/20 ring-1 ring-accent/25">{part.text}</span> : part.text)}{'\u200b'}
@@ -526,9 +661,8 @@ export function Composer({ view }: { view: SessionView }) {
               className={`${INPUT_STYLE} relative block max-h-[40vh] resize-none bg-transparent outline-none placeholder:text-faint ${hasSkill ? '[scrollbar-gutter:stable]' : ''}`}
             />
           </div>
-          <div className="flex items-center gap-1 px-2 pb-1.5 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
-            {/* на телефоне кнопки сжимаются до 36px и помещаются без прокрутки */}
-            <div className="flex min-w-0 flex-1 items-center md:flex-wrap md:gap-0.5 md:[&>*]:shrink-0">
+          <div className="composer-controls flex items-center gap-1 px-2 md:flex-wrap md:px-[var(--composer-pad)] md:pb-[var(--composer-pad)]">
+            <div className="composer-extra flex min-w-0 flex-1 items-center md:flex-wrap md:gap-0.5 md:[&>*]:shrink-0">
             {!mobile && folderControl}
             <input
               ref={fileRef}
@@ -540,39 +674,7 @@ export function Composer({ view }: { view: SessionView }) {
                 e.target.value = ''
               }}
             />
-            <div className="relative max-md:min-w-9 max-md:flex-[0_1_44px]">
-              <button
-                ref={attachBtn}
-                title="Прикрепить файл · Ctrl+V — вставить картинку"
-                aria-label="Прикрепить файл"
-                onClick={() => setAttachMenu(!attachMenu)}
-                className={`flex h-11 w-full items-center justify-center rounded-full md:h-7 md:w-7 hover:bg-surface2 hover:text-fg ${attachMenu ? 'bg-surface2 text-fg' : 'text-muted'}`}
-              >
-                <Paperclip size={16} />
-              </button>
-              {attachMenu && (
-                <Dropdown anchor={attachBtn} onClose={() => setAttachMenu(false)} side="top" width={240} title="Прикрепить">
-                  <MenuItem
-                    icon={<Smartphone size={16} className="text-muted" />}
-                    label="С этого устройства"
-                    hint="загрузить файл или фото"
-                    onClick={() => {
-                      setAttachMenu(false)
-                      fileRef.current?.click()
-                    }}
-                  />
-                  <MenuItem
-                    icon={<Monitor size={16} className="text-accent" />}
-                    label={pc}
-                    hint="выбрать в проводнике"
-                    onClick={() => {
-                      setAttachMenu(false)
-                      setBrowser(true)
-                    }}
-                  />
-                </Dropdown>
-              )}
-            </div>
+            {!mobile && attachControl}
             {!isApi && <button
               title="Скиллы, агенты, MCP, контекст"
               onClick={() => openWindow('caps')}
@@ -609,12 +711,13 @@ export function Composer({ view }: { view: SessionView }) {
             {!mobile && <span aria-hidden="true" className="mx-1 h-4 w-px bg-line" />}
             {!mobile && settingsControls}
             </div>
-            <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1 md:gap-2">
+            <div className="composer-send ml-auto flex shrink-0 items-center gap-0.5 pl-1 md:gap-2">
               {!mobile && view.state.queued > 0 && <span className="text-xs text-faint">в очереди: {view.state.queued}</span>}
               {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
               {speechSupported && (
                 <button
                   type="button"
+                  data-keep-focus
                   title={dictation.listening ? 'Остановить диктовку' : 'Голосовой ввод'}
                   aria-label={dictation.listening ? 'Остановить диктовку' : 'Голосовой ввод'}
                   aria-pressed={dictation.listening}
@@ -622,13 +725,15 @@ export function Composer({ view }: { view: SessionView }) {
                     dictation.toggle()
                     if (!coarse) ref.current?.focus()
                   }}
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full md:h-8 md:w-8 transition-colors ${dictation.listening ? 'animate-pulse bg-bad text-white' : 'text-muted hover:bg-surface2 hover:text-fg'}`}
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors md:h-8 md:w-8 ${dictation.listening ? 'animate-pulse bg-bad text-white' : 'text-muted hover:bg-surface2 hover:text-fg'}`}
                 >
                   <Mic size={17} />
                 </button>
               )}
               {running && !hasContent ? (
                 <button
+                  key="stop"
+                  data-keep-focus
                   title="Остановить (Esc)"
                   aria-label={queuedBadge ? `Остановить, в очереди: ${view.state.queued}` : 'Остановить'}
                   onClick={() => stop(view.sid)}
@@ -639,6 +744,8 @@ export function Composer({ view }: { view: SessionView }) {
                 </button>
               ) : (
                 <button
+                  key="send"
+                  data-keep-focus
                   aria-label={`${running ? 'Поставить в очередь' : 'Отправить'}${queuedBadge ? `, в очереди: ${view.state.queued}` : ''}`}
                   title={running ? 'Поставить в очередь (Enter)' : 'Отправить (Enter) · Shift+Enter — новая строка'}
                   disabled={switching || changingFolder || uploading || !hasContent || conn !== 'online'}

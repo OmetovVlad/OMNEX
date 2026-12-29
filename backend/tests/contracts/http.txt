@@ -133,6 +133,7 @@ POST /api/sessions/{sid}/compact
 POST /api/sessions/{sid}/limit-wait/resume
 POST /api/skills
 POST /api/storage/move
+POST /api/team/agent
 POST /api/terminal/unlock
 POST /api/update/apply
 POST /api/update/check
@@ -143,4 +144,5 @@ PUT /api/addons/{owner}/{name}/settings
 PUT /api/addons/{owner}/{name}/storage
 PUT /api/argus
 PUT /api/delegation/team
+PUT /api/projects/{project_id}/orchestrator
 PUT /api/scenarios/{scenario_id}

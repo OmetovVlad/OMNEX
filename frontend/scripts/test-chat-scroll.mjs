@@ -19,8 +19,9 @@ history.push({ kind: 'text', id: 'live', text: 'Начинаю отвечать.
 const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL || 'msedge' })
 const failures = []
 try {
-  for (const mobile of [false, true]) {
-    const label = mobile ? 'телефон' : 'компьютер'
+  for (const label of ['компьютер', 'телефон', 'iOS']) {
+    const mobile = label !== 'компьютер'
+    const pageScroll = label === 'iOS'
     const context = await browser.newContext(mobile
       ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 }
       : { viewport: { width: 1280, height: 900 } })
@@ -33,6 +34,11 @@ try {
       if (url.pathname === '/api/auth/me') return route.fulfill({ json: { authenticated: false, totp: false } })
       if (url.pathname === '/api/jobs') return route.fulfill({ json: { tasks: [], status: { state: 'idle' }, found: true } })
       return route.abort()
+    })
+    await page.route('https://telegram.org/**', route => route.abort())
+    if (pageScroll) await page.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS)
+      CSS.supports = (...args) => args[0] === '-webkit-touch-callout' || supports(...args)
     })
     await page.goto(base)
     await page.getByRole('button', { name: 'Войти', exact: true }).waitFor()
@@ -62,7 +68,8 @@ try {
     try {
     const chat = page.locator('.chat-scroll')
     await chat.locator('.space-y-4 > div').nth(5).waitFor()
-    const pos = () => chat.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }))
+    const scroller = pageScroll ? page.locator('html') : chat
+    const pos = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }))
     // поток: каждые 40 мс новая строка, поверх — то, что делает пользователь
     const stream = (ms) => page.evaluate((ms) => new Promise((done) => {
       let n = 0
@@ -80,7 +87,7 @@ try {
       }
     }
     const box = await chat.boundingBox()
-    const cx = box.x + box.width / 2, cy = box.y + box.height / 2
+    const cx = box.x + box.width / 2, cy = pageScroll ? page.viewportSize().height / 2 : box.y + box.height / 2
     const cdp = mobile ? await context.newCDPSession(page) : null
     const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
     // жест «вверх» на dy пикселей: колесо или палец вниз; поток идёт одновременно с жестом
@@ -140,7 +147,7 @@ try {
       for (let i = 1; i <= 10; i++) { await touch('touchMove', [{ x: cx, y: cy + 200 - 400 * i / 10 }]); await page.waitForTimeout(16) }
       await touch('touchEnd', [])
       await page.waitForTimeout(1200)
-      await chat.evaluate((el) => { el.scrollTop = el.scrollHeight }) // докатываем остаток, если инерция короче
+      await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight }) // докатываем остаток, если инерция короче
     } else {
       await page.mouse.move(cx, cy)
       for (let i = 0; i < 10; i++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(30) }

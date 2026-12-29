@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import claude_agent_sdk as sdk
 
+from app import orchestrator
 from app.accounts import (
     SYSTEM_DIR,
     cli_binary,
@@ -30,6 +31,7 @@ from app.history import result_text
 from app.limit_waits import claude_limit
 from app.projects import extra_folders
 from app.services import addons
+from app.team import SERVER as TEAM_SERVER
 
 if TYPE_CHECKING:
     from app.runner import Manager
@@ -176,6 +178,7 @@ class Worker:
         self.stderr: deque[str] = deque(maxlen=STDERR_LINES)
         self.exit: dict | None = None  # CLI завершился сам, без нашей команды: что он оставил
         self.recoveries: list[float] = []
+        self.reconnect = False  # настройки сменились, но переподключение ждёт фоновых субагентов
         self.task = asyncio.create_task(self._main(), name=f"worker:{sid}")
 
     # --- события ---
@@ -294,20 +297,27 @@ class Worker:
 
     async def _connection(self) -> bool:
         self.exit = None
+        self.reconnect = False
         self.stderr.clear()
         cfg, prefs = self.mgr.cfg, self.mgr.prefs.get(self.sid)
         self.account = self.mgr.account_for(self.sid, "claude")
         await asyncio.to_thread(self.mgr.accounts.prepare, self.account)
         if not self.new:
             await asyncio.to_thread(repair_transcript, self.sid)
+        team = getattr(self.mgr, "team", None)
+        is_worker = bool(team and team.is_worker(self.sid))  # исполнитель не делегирует и не читает чужие чаты
+        lead = orchestrator.active(prefs.get("orchestrator"))
+        native = orchestrator.native(lead, "claude", self.account.id) if lead else True
         mcp_servers = {}
-        if delegation := getattr(self.mgr, "delegation", None):
+        if not native and team:
+            mcp_servers[TEAM_SERVER] = team.mcp_config(self.sid)
+        elif not is_worker and (delegation := getattr(self.mgr, "delegation", None)):
             mcp_servers[DELEGATION_SERVER] = delegation.mcp_config(self.sid)
         if browser := getattr(self.mgr, "browser", None):
             mcp_servers["webapp_browser"] = browser.mcp_config(self.sid)
-        if chat_files := getattr(self.mgr, "chat_files", None):
+        if not is_worker and (chat_files := getattr(self.mgr, "chat_files", None)):
             mcp_servers[CHAT_SERVER] = chat_files.mcp_config(self.sid)
-        if chat_history := getattr(self.mgr, "chat_history", None):
+        if not is_worker and (chat_history := getattr(self.mgr, "chat_history", None)):
             mcp_servers[HISTORY_SERVER] = chat_history.mcp_config(self.sid)
         # MCP-серверы установленных аддонов (например, Linear) — встроенные имена важнее.
         mcp_servers = {**addons.claude_mcp(), **mcp_servers}
@@ -339,6 +349,8 @@ class Worker:
             # без этого флага CLI отказывается переключаться в «Без вопросов» посреди сессии,
             # если она была запущена в другом режиме. Сам режим флаг не включает — только разрешает.
             extra_args={"allow-dangerously-skip-permissions": None},
+            **orchestrator.options(prefs.get("orchestrator"), self.account.home, native=native),
+            **({"disallowed_tools": ["Agent", "Task", "AskUserQuestion"]} if is_worker else {}),
             **({"session_id": self.sid} if self.new else {"resume": self.sid}),
         )
         async with sdk.ClaudeSDKClient(options=options) as client:
@@ -373,11 +385,15 @@ class Worker:
                             self._emit({"op": "state", **self.state()})
                             continue
                     if job is None:  # смена уровня размышления: переподключиться с новыми настройками
+                        if self._agents_working() and not self.closing:
+                            self.reconnect = True  # субагенты живут внутри CLI и умерли бы вместе с ним
+                            continue
                         return not self.closing
                     if stops != self.stops:  # «Стоп», пока сообщение ждало конца хода CLI
                         self._emit({"op": "state", **self.state()})
                         continue
-                    if self.mgr.account_for(self.sid, "claude").id != self.account.id:
+                    if (self.mgr.account_for(self.sid, "claude").id != self.account.id
+                            or (self.reconnect and not self._agents_working())):
                         self.pending_job = job
                         return True
                     text, images, item_id = job_parts(job)
@@ -454,6 +470,9 @@ class Worker:
             return False  # CLI давно молчит: фоновая работа, скорее всего, зависла
         return bool(self.subagents.pending())
 
+    def _agents_working(self) -> bool:
+        return any(node.get("kind") == "agent" for node in self.subagents.pending())
+
     async def _wait_idle(self, reader: asyncio.Task) -> bool:
         """Ждёт конца текущего хода. False — процесс CLI завершился раньше."""
         while self.busy and not reader.done():
@@ -513,7 +532,8 @@ class Worker:
             self.subagents.task(msg)
         elif isinstance(msg, sdk.RateLimitEvent):
             self.mgr.update_limits(self.account.id, msg.rate_limit_info.raw or {})
-            self.mgr.activity.quota_sample(self.sid, (self.mgr.limits_by.get(self.account.id) or {}).get("windows"))
+            if not ((team := getattr(self.mgr, "team", None)) and team.is_worker(self.sid)):  # скрытая сессия
+                self.mgr.activity.quota_sample(self.sid, (self.mgr.limits_by.get(self.account.id) or {}).get("windows"))
         elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "status" and msg.data.get("permissionMode"):
             self.cli_mode = msg.data["permissionMode"]
         elif isinstance(msg, sdk.SystemMessage) and msg.subtype == "compact_boundary":
@@ -685,8 +705,9 @@ class Worker:
                 and self.cli_mode in (None, "bypassPermissions"))
 
     async def _can_use_tool(self, tool_name: str, tool_input: dict, ctx: sdk.ToolPermissionContext):
-        # делегирование и отправка файлов пользователю в чат не требуют подтверждения
+        # делегирование, поручения исполнителям и отправка файлов пользователю в чат не требуют подтверждения
         if tool_name in (f"mcp__{DELEGATION_SERVER}__list_workers", f"mcp__{DELEGATION_SERVER}__delegate",
+                         f"mcp__{TEAM_SERVER}__assign", f"mcp__{TEAM_SERVER}__wait",
                          f"mcp__{CHAT_SERVER}__{CHAT_TOOL}", f"mcp__{HISTORY_SERVER}__{HISTORY_TOOL}"):
             return sdk.PermissionResultAllow()
         if self._removal_allowed(tool_name, ctx.decision_reason):

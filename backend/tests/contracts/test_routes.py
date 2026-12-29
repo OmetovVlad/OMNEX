@@ -27,6 +27,7 @@ def test_v1_matches_client_http_contract():
         "/api/chats/agent",
         "/api/browser/agent",
         "/api/delegation/agent",
+        "/api/team/agent",
     }
     original = {p: methods for p, methods in app.openapi()["paths"].items() if p not in internal}
     actual = {p.replace("/api/v1/", "/api/"): methods for p, methods in schema.openapi()["paths"].items()}

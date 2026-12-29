@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from app import orchestrator
 from app.core.config import norm_path
 from app.core.exceptions import StorageFailure
 from app.entities.project import MAX_PATH, Project
@@ -43,6 +44,7 @@ def _restore(record: object) -> Project | None:
                 "name": record.get("name"),
                 "folders": [{"path": p, "primary": p == primary} for p in paths.values()],
                 "hidden": hidden,
+                "orchestrator": orchestrator.active(orchestrator.clean(record.get("orchestrator"))),
                 "hiddenAt": at if hidden and isinstance(at, int) else None,
                 **{
                     k: record[k] if isinstance(record.get(k), int) else now

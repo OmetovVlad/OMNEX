@@ -101,5 +101,8 @@ class Projects:
     def set_primary(self, project_id: str, path: str) -> dict:
         return self.service.set_primary(project_id, path).public()
 
+    def set_orchestrator(self, project_id: str, settings: dict | None) -> dict:
+        return self.service.set_orchestrator(project_id, settings).public()
+
     def set_hidden(self, project_id: str, hidden: bool, at: int | None = None) -> dict:
         return self.service.set_hidden(project_id, hidden, at).public()

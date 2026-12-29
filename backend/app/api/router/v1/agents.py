@@ -5,6 +5,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 
+from app import providers
 from app.api.dependencies import ConfigDep, ManagerDep
 from app.codex import codex_models
 from app.delegation import Team as DelegationTeam
@@ -44,7 +45,7 @@ async def delegation_models(cfg: ConfigDep, mgr: ManagerDep, account: str) -> li
         return models + [
             row for row in FALLBACK_MODELS if not any(m["value"] == row["value"] for m in models)
         ]
-    raise HTTPException(400, "Выберите аккаунт Claude или Codex")
+    return providers.model_list(selected)
 
 
 def _agent_child(mgr: Manager, sid: str, agent_id: str) -> str:

@@ -18,17 +18,16 @@ from urllib.parse import urlsplit
 from urllib.request import Request as UrlRequest
 from urllib.request import build_opener
 
-from pydantic import BaseModel, Field
-
 from app.core import exceptions as errors
+from app.entities.addons import FetchIn, InstallIn, SettingsIn, StorageIn
+from app.entities.marketplace import TEMPLATE
+from app.integrations.github import NoRedirect
 
 from . import marketplace
-from .marketplace import SHA, TEMPLATE
 
 PANEL_SIZE = 4 * 1024 * 1024
 ICON_SIZE = 16 * 1024
 STORAGE_SIZE = 64 * 1024
-REQUEST_SIZE = 1024 * 1024
 RESPONSE_SIZE = 8 * 1024 * 1024
 # Заголовки, которые панель не может задать сама: их выставляет HTTP-клиент или сервер Omnex.
 BLOCKED_HEADERS = {"host", "cookie", "content-length", "connection", "transfer-encoding", "te", "upgrade",
@@ -138,10 +137,6 @@ def installed() -> list[dict]:
     return [_public(entry, values.get(key, {})) for key, entry in sorted(index.items(), key=lambda kv: kv[1].get("installed", 0))]
 
 
-class InstallIn(BaseModel):
-    repo: str = Field(max_length=140)
-    commit: str = Field(pattern=SHA.pattern)
-
 
 def _icon(raw: bytes) -> str:
     text = raw.decode("utf-8", "strict").lstrip("﻿").strip()
@@ -211,10 +206,6 @@ def remove(owner: str, name: str) -> dict:
     return {"ok": True}
 
 
-class SettingsIn(BaseModel):
-    values: dict[str, str | None] = Field(default_factory=dict)
-    mcp: bool | None = None
-
 
 def save_settings(owner: str, name: str, body: SettingsIn) -> dict:
     entry = _entry(owner, name)
@@ -264,16 +255,9 @@ def panel(owner: str, name: str) -> dict:
     return {"html": html}
 
 
-class FetchIn(BaseModel):
-    url: str = Field(max_length=8192)
-    method: str = Field(default="GET", pattern=r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD)$")
-    headers: dict[str, str] = Field(default_factory=dict, max_length=32)
-    body: str | None = Field(default=None, max_length=REQUEST_SIZE)
-    as_: str = Field(default="text", alias="as", pattern=r"^(?:text|base64)$")
-
 
 # Без перенаправлений: иначе ключ мог бы уйти на адрес, которого нет в манифесте.
-_http = build_opener(marketplace._NoRedirect())
+_http = build_opener(NoRedirect())
 
 
 def _origin(url: str) -> str | None:
@@ -325,9 +309,6 @@ def get_storage(owner: str, name: str) -> dict:
     entry = _entry(owner, name)
     return _read(f"storage/{_slug(entry['repo'])}.json")
 
-
-class StorageIn(BaseModel):
-    data: dict
 
 
 def put_storage(owner: str, name: str, body: StorageIn) -> dict:

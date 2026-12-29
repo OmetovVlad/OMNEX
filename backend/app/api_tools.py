@@ -24,6 +24,7 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "bu
 READ_TOOLS = {"Read", "Glob", "Grep", "TodoWrite", "Chats"}
 EDIT_TOOLS = {"Write", "Edit"}
 EXEC_TOOLS = {"Bash", "PowerShell", "WebFetch"}
+TEAM_TOOLS = {"Assign": "assign", "Wait": "wait"}  # имя у модели → действие диспетчера исполнителей
 
 
 def git_bash() -> str | None:
@@ -40,7 +41,7 @@ def _schema(props: dict, required: list[str]) -> dict:
     return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
 
-def definitions() -> list[dict]:
+def definitions(lead: bool = False, worker: bool = False) -> list[dict]:
     shell_note = "Windows" if os.name == "nt" else "Unix"
     tools = [
         {"name": "Read", "description": "Прочитать текстовый файл (вывод с номерами строк) или список содержимого папки. "
@@ -93,6 +94,14 @@ def definitions() -> list[dict]:
         tools.append({"name": "PowerShell", "description": "Выполнить команду Windows PowerShell 5.1 в рабочей папке.",
                       "parameters": _schema({"command": {"type": "string"}, "description": {"type": "string"},
                                              "timeout": {"type": "integer", "description": "Таймаут в секундах (по умолчанию 120, максимум 600)"}}, ["command"])})
+    if worker:
+        tools = [t for t in tools if t["name"] != "Chats"]  # чужая переписка
+    if lead:
+        from .team_mcp import TOOLS
+        specs = {t["name"]: t for t in TOOLS}
+        tools = [t for t in tools if t["name"] not in EDIT_TOOLS]
+        tools += [{"name": name, "description": specs[action]["description"], "parameters": specs[action]["inputSchema"]}
+                  for name, action in TEAM_TOOLS.items()]
     return tools
 
 

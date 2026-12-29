@@ -6,6 +6,7 @@ from app.api.schemas.projects import (
     ProjectCreateRequest,
     ProjectFolderRequest,
     ProjectHiddenRequest,
+    ProjectOrchestrator,
     ProjectRenameRequest,
 )
 from app.entities.project import Project
@@ -57,3 +58,10 @@ async def project_set_primary(project_id: str, body: ProjectFolderRequest, servi
 @router.post("/{project_id}/hidden")
 async def project_hide(project_id: str, body: ProjectHiddenRequest, service: ProjectsDep) -> Project:
     return service.set_hidden(project_id, body.hidden, body.at)
+
+
+@router.put("/{project_id}/orchestrator")
+async def project_orchestrator(
+    project_id: str, body: ProjectOrchestrator, service: ProjectSessionsDep
+) -> Project:
+    return service.set_orchestrator(project_id, body.orchestrator)

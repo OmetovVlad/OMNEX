@@ -417,7 +417,10 @@ class Activity:
 
     def snapshot(self) -> dict:
         now = time.time()
+        team = getattr(self.mgr, "team", None)
         for sid, worker in list(self.mgr.workers.items()):
+            if team and team.is_worker(sid):  # скрытая сессия исполнителя
+                continue
             agent = self._agent(sid)
             if not agent.updated:
                 agent.updated = getattr(worker, "started_turn", 0) or now

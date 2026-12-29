@@ -219,6 +219,8 @@ async def handle(file_service: FileService, mgr: Manager, conn: Conn, data: dict
         if not mgr.resolve(sid, data["token"], choice, data.get("message"), data.get("updated_input")):
             raise ValueError("Запрос разрешения уже неактуален")
     elif op == "prefs":
-        await mgr.set_prefs(sid, data.get("model"), data.get("mode"), data.get("effort"))
+        await mgr.set_prefs(
+            sid, data.get("model"), data.get("mode"), data.get("effort"), data.get("orchestrator")
+        )
     else:
         raise ValueError(f"Неизвестная операция: {op}")

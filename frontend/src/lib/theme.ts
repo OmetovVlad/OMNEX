@@ -192,6 +192,7 @@ export function applyTheme(animate = false) {
     setTimeout(() => root.classList.remove('theme-switching'), 250)
   }
   root.dataset.theme = theme
+  root.toggleAttribute('data-custom-palette', !!palette)
   for (const key of PALETTE_KEYS) {
     const color = palette?.[key]
     if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty(`--color-${key}`, color)
@@ -205,6 +206,16 @@ export function applyTheme(animate = false) {
   const v2 = manifest?.schema_version === 2 ? manifest : undefined
   setThemeIcons(v2?.icons ? entry?.assets?.icons : undefined)
   useThemeLayout.setState({ layout: v2?.layout ? parseLayout(v2.layout.areas) : null })
+  applyChrome()
+  watchChrome()
+}
+
+/** Цвета интерфейса браузера: адресная строка и нижние кнопки (theme-color), шапка и фон Telegram.
+ *  Берём видимый фон страницы: на широком экране с островками — фон между панелями,
+ *  на телефоне — фон чата. */
+function applyChrome() {
+  const root = document.documentElement
+  const theme = effective(getThemeId())
   // Островки включаются от 768 px; в узком окне и в Telegram на телефоне края остаются цвета меню и чата.
   const islands = 'islands' in root.dataset && window.matchMedia('(min-width: 768px)').matches
   const canvasColor = islands ? root.style.getPropertyValue('--color-canvas') : ''
@@ -217,6 +228,15 @@ export function applyTheme(animate = false) {
     w.setBackgroundColor?.(bg)
   }
   if (w?.isVersionAtLeast?.('7.10')) w.setBottomBarColor?.(bg)
+}
+
+let chromeWatched = false
+/** Поворот телефона или изменение ширины окна включает и выключает островки (порог 768 px) —
+ *  без этого цвета интерфейса браузера оставались от прежней ширины. */
+function watchChrome() {
+  if (chromeWatched) return
+  chromeWatched = true
+  window.matchMedia('(min-width: 768px)').addEventListener('change', applyChrome)
 }
 
 function changed() {
