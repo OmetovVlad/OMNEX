@@ -8,12 +8,9 @@ from functools import partial
 from fastapi import FastAPI
 
 from app import (
-    addons,
     agent_defs,
-    argus,
     auth,
     mcp,
-    theme_assets,
 )
 from app.browser import Browser
 from app.cli_updates import CliUpdates
@@ -25,6 +22,7 @@ from app.repositories.preferences import PreferenceRepository
 from app.runner import Manager
 from app.scenarios import api as scenarios_api
 from app.scenarios.engine import Scenarios
+from app.services import addons, argus, theme_assets
 from app.services.job_results import report_job_result
 from app.services.model_catalog import refresh_models
 from app.services.preferences import PreferenceService

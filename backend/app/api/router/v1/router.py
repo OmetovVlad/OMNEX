@@ -1,12 +1,14 @@
 from fastapi import APIRouter, Depends
 
-from app import addons, argus, marketplace, mcp, theme_assets
+from app import mcp
 from app.api.dependencies import require_auth
 from app.scenarios import api as scenarios_api
 
 from . import (
     accounts,
+    addons,
     agents,
+    argus,
     auth,
     browser,
     files,
@@ -15,11 +17,13 @@ from . import (
     jobs,
     limits,
     local_services,
+    marketplace,
     preferences,
     projects,
     sessions,
     skills,
     system,
+    theme_assets,
 )
 
 router = APIRouter()

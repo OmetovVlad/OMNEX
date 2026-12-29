@@ -47,3 +47,19 @@ class Expired(AppError):
 
 class SizeExceeded(AppError):
     pass
+
+
+class InvalidContent(AppError):
+    pass
+
+
+class SetupRequired(AppError):
+    pass
+
+
+class UpstreamFailure(AppError):
+    pass
+
+
+class Unavailable(AppError):
+    pass

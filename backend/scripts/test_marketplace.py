@@ -8,9 +8,12 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import HTTPException
 
-from app import marketplace, theme_assets
+
+from app.core.exceptions import AppError
+from app.api.exception_handlers import STATUS_CODES
+from app.services import marketplace, theme_assets
+from app.api.router.v1 import marketplace as market_api, theme_assets as assets_api
 
 
 ADDON = {
@@ -85,30 +88,30 @@ class MarketplaceTests(unittest.TestCase):
         ]
         for kind, manifest in invalid:
             with self.subTest(kind=kind, manifest=manifest), patch.object(marketplace, "_github_json", return_value=github_file(manifest)):
-                with self.assertRaises(HTTPException) as error:
+                with self.assertRaises(AppError) as error:
                     marketplace.package("Author", "Sample", kind)
-                self.assertEqual(error.exception.status_code, 422)
+                self.assertEqual(STATUS_CODES[type(error.exception)], 422)
 
     def test_rejects_bad_repository_before_network_and_caps_file_size(self):
         with patch.object(marketplace, "_github_json") as fetch:
             for name in ("..", "../payload", "name?query=1", "name%2Fpayload"):
-                with self.assertRaises(HTTPException) as error:
+                with self.assertRaises(AppError) as error:
                     marketplace.package("Author", name, "theme")
-                self.assertEqual(error.exception.status_code, 400)
+                self.assertEqual(STATUS_CODES[type(error.exception)], 400)
             fetch.assert_not_called()
             fetch.return_value = {**github_file(ADDON), "size": marketplace.MANIFEST_SIZE + 1}
-            with self.assertRaises(HTTPException) as error:
+            with self.assertRaises(AppError) as error:
                 marketplace.package("Author", "Sample", "addon")
-            self.assertEqual(error.exception.status_code, 422)
+            self.assertEqual(STATUS_CODES[type(error.exception)], 422)
 
     def test_github_errors_are_reported_without_upstream_body(self):
         for upstream, expected in ((404, 404), (429, 503), (302, 502), (500, 502)):
             error = HTTPError("https://api.github.com/", upstream, "Internal message", {}, None)
             with self.subTest(upstream=upstream), patch.object(marketplace.github, "open", side_effect=error):
-                with self.assertRaises(HTTPException) as result:
+                with self.assertRaises(AppError) as result:
                     marketplace.package("Author", "Sample", "addon")
-                self.assertEqual(result.exception.status_code, expected)
-                self.assertNotIn("Internal message", result.exception.detail)
+                self.assertEqual(STATUS_CODES[type(result.exception)], expected)
+                self.assertNotIn("Internal message", str(result.exception))
 
 
 THEME_V2 = {
@@ -157,7 +160,7 @@ class ThemeV2Tests(unittest.TestCase):
             ["path", {"stroke": "currentColor", "stroke-width": "3", "fill": "none", "d": "M22 2 11 13", "transform": "translate(1 1)"}],
             ["circle", {"stroke": "currentColor", "cx": "5", "cy": "5", "r": "2", "transform": "translate(1 1) scale(2)"}],
         ]}})
-        response = theme_assets.font("Author", "Sample", COMMIT, "sans.woff2")
+        response = assets_api.font("Author", "Sample", COMMIT, "sans.woff2")
         self.assertEqual(response.media_type, "font/woff2")
         self.assertIn("immutable", response.headers["cache-control"])
         self.assertEqual(response.headers["content-security-policy"], "default-src 'none'")
@@ -165,9 +168,9 @@ class ThemeV2Tests(unittest.TestCase):
     def test_font_route_serves_only_prepared_slots(self):
         for args in (("Author", "Sample", COMMIT, "sans.woff2"), ("Author", "Sample", COMMIT, "meta.json"),
                      ("Author", "..", COMMIT, "sans.woff2"), ("Author", "Sample", "HEAD", "sans.woff2")):
-            with self.subTest(args=args), self.assertRaises(HTTPException) as error:
-                theme_assets.font(*args)
-            self.assertEqual(error.exception.status_code, 404)
+            with self.subTest(args=args), self.assertRaises(AppError) as error:
+                assets_api.font(*args)
+            self.assertEqual(STATUS_CODES[type(error.exception)], 404)
 
     def test_restore_downloads_assets_again_after_cache_loss(self):
         files = {"icons.svg": SPRITE, "fonts/sans.woff2": b"wOF2"}
@@ -175,9 +178,9 @@ class ThemeV2Tests(unittest.TestCase):
                 patch.object(marketplace, "github_raw", side_effect=self.raw(files)):
             restored = marketplace.restore_theme_assets("Author", "Sample", marketplace.CommitIn(commit=COMMIT))
         self.assertEqual(restored["fonts"], ["sans"])
-        with patch.object(marketplace, "_github_json", return_value=github_file(THEME)), self.assertRaises(HTTPException) as error:
+        with patch.object(marketplace, "_github_json", return_value=github_file(THEME)), self.assertRaises(AppError) as error:
             marketplace.restore_theme_assets("Author", "Sample", marketplace.CommitIn(commit=COMMIT))
-        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(STATUS_CODES[type(error.exception)], 422)
 
     def test_bad_font_or_icon_files_are_rejected_before_install(self):
         cases = [
@@ -192,10 +195,10 @@ class ThemeV2Tests(unittest.TestCase):
             theme_assets.configure(Path(tempfile.mkdtemp(dir=self.tmp.name)))
             with self.subTest(message=message), patch.object(marketplace, "_github_json", return_value=github_file(THEME_V2)), \
                     patch.object(marketplace, "head_commit", return_value=COMMIT), \
-                    patch.object(marketplace, "github_raw", side_effect=self.raw(files)), self.assertRaises(HTTPException) as error:
+                    patch.object(marketplace, "github_raw", side_effect=self.raw(files)), self.assertRaises(AppError) as error:
                 marketplace.package("Author", "Sample", "theme")
-            self.assertEqual(error.exception.status_code, 422)
-            self.assertIn(message, error.exception.detail)
+            self.assertEqual(STATUS_CODES[type(error.exception)], 422)
+            self.assertIn(message, str(error.exception))
 
     def test_invalid_v2_themes_are_rejected(self):
         invalid = [
@@ -223,9 +226,9 @@ class ThemeV2Tests(unittest.TestCase):
         ]
         for manifest in invalid:
             with self.subTest(manifest=manifest), patch.object(marketplace, "_github_json", return_value=github_file(manifest)):
-                with self.assertRaises(HTTPException) as error:
+                with self.assertRaises(AppError) as error:
                     marketplace.package("Author", "Sample", "theme")
-                self.assertEqual(error.exception.status_code, 422)
+                self.assertEqual(STATUS_CODES[type(error.exception)], 422)
 
     def test_islands_glow_and_canvas_round_trip_with_defaults(self):
         colors = {"bg": "#111214", "side": "#111214", "surface": "#17181b", "surface2": "#1f2125", "line": "#26292e",
@@ -269,7 +272,7 @@ class CatalogCardTests(unittest.TestCase):
 
     def test_raw_file_rejects_bad_refs_before_network(self):
         for repo, ref in (("Author/..", "HEAD"), ("Author/Night", "main"), ("Author/Night", "../x")):
-            with self.subTest(ref=ref), patch.object(marketplace.github, "open") as fetch, self.assertRaises(HTTPException):
+            with self.subTest(ref=ref), patch.object(marketplace.github, "open") as fetch, self.assertRaises(AppError):
                 marketplace.raw_file(repo, "omnex.json", ref, 100)
             fetch.assert_not_called()
 
@@ -277,14 +280,14 @@ class CatalogCardTests(unittest.TestCase):
         marketplace._previews.clear()
         png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
         with patch.object(marketplace, "raw_file", return_value=png) as fetch:
-            response = marketplace.preview("Author", "Night", "shots/preview.png", COMMIT)
-            marketplace.preview("Author", "Night", "shots/preview.png", COMMIT)
+            response = market_api.preview("Author", "Night", "shots/preview.png", COMMIT)
+            market_api.preview("Author", "Night", "shots/preview.png", COMMIT)
         fetch.assert_called_once_with("Author/Night", "shots/preview.png", COMMIT, marketplace.PREVIEW_SIZE)
         self.assertEqual((response.media_type, response.body), ("image/png", png))
         self.assertEqual(response.headers["x-content-type-options"], "nosniff")
         for path, body in (("preview.svg", png), ("../preview.png", png), ("preview.png", b"<svg onload=alert(1)>")):
-            with self.subTest(path=path), patch.object(marketplace, "raw_file", return_value=body), self.assertRaises(HTTPException):
-                marketplace.preview("Author", "Other", path, "HEAD")
+            with self.subTest(path=path), patch.object(marketplace, "raw_file", return_value=body), self.assertRaises(AppError):
+                market_api.preview("Author", "Other", path, "HEAD")
 
     def test_light_and_dark_variants(self):
         light = {"bg": "#ffffff", "side": "#f4f4f5", "surface": "#ffffff", "surface2": "#ececee", "line": "#e2e3e6",

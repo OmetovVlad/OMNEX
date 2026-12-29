@@ -16,12 +16,10 @@ import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from app.core import exceptions as errors
 
 from . import marketplace
 
-router = APIRouter(prefix="/theme-assets")
 FONT_SIZE = 2 * 1024 * 1024
 ICONS_SIZE = 256 * 1024
 MAX_ICONS = 300
@@ -188,7 +186,7 @@ def prepare(repo: str, commit: str, manifest) -> dict:
             try:
                 icons = parse_sprite(raw)
             except (ValueError, ET.ParseError, UnicodeDecodeError) as exc:
-                raise HTTPException(422, f"Иконки темы не прошли проверку: {exc}") from None
+                raise errors.InvalidContent(f"Иконки темы не прошли проверку: {exc}") from None
         fonts = []
         for slot in FONT_SLOTS:
             font = getattr(manifest.fonts, slot, None) if manifest.fonts else None
@@ -196,7 +194,7 @@ def prepare(repo: str, commit: str, manifest) -> dict:
                 continue
             raw = marketplace.github_raw(repo, font.file, commit, FONT_SIZE)
             if raw[:4] != b"wOF2":
-                raise HTTPException(422, f"Шрифт {font.file} должен быть в формате WOFF2.")
+                raise errors.InvalidContent(f"Шрифт {font.file} должен быть в формате WOFF2.")
             _write(folder / f"{slot}.woff2", raw)
             fonts.append(slot)
         meta = {"icons": icons, "fonts": fonts}
@@ -205,17 +203,12 @@ def prepare(repo: str, commit: str, manifest) -> dict:
         return meta
 
 
-@router.get("/{owner}/{name}/{commit}/{file}")
-def font(owner: str, name: str, commit: str, file: str) -> FileResponse:
+def font(owner: str, name: str, commit: str, file: str) -> Path:
     repo = f"{owner}/{name}"
     slot = file.removesuffix(".woff2")
     if not marketplace._valid_repo(repo) or not marketplace.SHA.fullmatch(commit) or not file.endswith(".woff2") or slot not in FONT_SLOTS:
-        raise HTTPException(404, "Файл не найден")
+        raise errors.NotFound("Файл не найден")
     path = _dir(repo, commit) / file
     if not path.is_file():
-        raise HTTPException(404, "Файл не найден")
-    return FileResponse(path, media_type="font/woff2", headers={
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "Content-Security-Policy": "default-src 'none'",
-        "Cross-Origin-Resource-Policy": "same-origin",
-    })
+        raise errors.NotFound("Файл не найден")
+    return path

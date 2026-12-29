@@ -14,6 +14,10 @@ STATUS_CODES = {
     errors.RateLimited: 429,
     errors.StorageFailure: 500,
     errors.IntegrationFailure: 500,
+    errors.InvalidContent: 422,
+    errors.SetupRequired: 428,
+    errors.UpstreamFailure: 502,
+    errors.Unavailable: 503,
     errors.IntegrationTimeout: 504,
 }
 

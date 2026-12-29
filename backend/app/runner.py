@@ -23,7 +23,8 @@ from typing import Any
 
 import claude_agent_sdk as sdk
 
-from . import addons, agent_defs, sessinfo, skills
+from app.services import addons
+from . import agent_defs, sessinfo, skills
 from .config import PERMISSION_MODES, Config, norm_path
 from .history import convert, result_text
 from .accounts import SYSTEM_DIR, Accounts, ENGINES, cli_binary, cli_run, remove_managed_directory, save_json

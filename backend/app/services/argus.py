@@ -20,16 +20,17 @@ import threading
 import time
 from pathlib import Path
 from typing import Literal
-from urllib.request import Request as UrlRequest, urlopen
+from urllib.request import Request as UrlRequest
+from urllib.request import urlopen
 
 import psutil
-from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import addons, marketplace
-from .argus_processes import Processes
+from app.core import exceptions as errors
+from app.integrations.argus_processes import Processes
 
-router = APIRouter(prefix="/argus")
+from . import addons, marketplace
+
 REPO = "Ray-lea/Argus"
 HOMEPAGE = f"https://github.com/{REPO}"
 MIN_BUILD = 19045  # Windows 10 22H2 — минимум для Argus
@@ -467,8 +468,8 @@ def _install(mode: str) -> None:
             # Установщик просит права администратора: окно UAC и мастер установки появятся на этом ПК.
             os.startfile(str(setup))  # type: ignore[attr-defined]
             _stage("setup", progress=1.0)
-    except HTTPException as exc:
-        _stage("error", error=str(exc.detail))
+    except errors.AppError as exc:
+        _stage("error", error=str(exc))
     except Exception as exc:  # noqa: BLE001 — причину покажем в интерфейсе
         _stage("error", error=str(exc) or type(exc).__name__)
 
@@ -498,7 +499,6 @@ def status() -> dict:
     }
 
 
-@router.get("")
 def get_status() -> dict:
     return status()
 
@@ -509,10 +509,9 @@ class SettingsIn(BaseModel):
     autostart: bool | None = None
 
 
-@router.put("")
 def put_settings(body: SettingsIn) -> dict:
     if body.enabled and (reason := unsupported()):
-        raise HTTPException(409, reason)
+        raise errors.Conflict(reason)
     with _lock:
         prefs = settings()
         for key in DEFAULTS:
@@ -532,16 +531,15 @@ class InstallIn(BaseModel):
     mode: Literal["portable", "setup"]
 
 
-@router.post("/install")
 def install(body: InstallIn) -> dict:
     global _job
     if reason := unsupported():
-        raise HTTPException(409, reason)
+        raise errors.Conflict(reason)
     if body.mode == "portable" and any(_same(p, portable_path()) for p in _processes()):
-        raise HTTPException(409, "Портативный Argus запущен — закройте его в трее и повторите обновление.")
+        raise errors.Conflict("Портативный Argus запущен — закройте его в трее и повторите обновление.")
     with _lock:
         if _job and _job["stage"] in ("prepare", "download"):
-            raise HTTPException(409, "Argus уже скачивается.")
+            raise errors.Conflict("Argus уже скачивается.")
         _job = {"mode": body.mode, "stage": "prepare", "progress": 0.0, "version": None, "error": None}
         prefs = settings()
         if not prefs["enabled"]:
@@ -563,23 +561,21 @@ class LaunchIn(BaseModel):
     window: bool = False
 
 
-@router.post("/launch")
 def start(body: LaunchIn) -> dict:
     if reason := unsupported():
-        raise HTTPException(409, reason)
+        raise errors.Conflict(reason)
     app = find_app()
     if not app:
-        raise HTTPException(404, "Argus не установлен.")
+        raise errors.NotFound("Argus не установлен.")
     # Уже запущенный Argus по второму запуску без флагов показывает своё окно.
     if body.window or not _processes():
         try:
             launch(app["path"], hidden=not body.window)
         except OSError as exc:
-            raise HTTPException(500, f"Не удалось запустить Argus: {exc}") from None
+            raise errors.IntegrationFailure(f"Не удалось запустить Argus: {exc}") from None
     return status()
 
 
-@router.get("/release")
 def release() -> dict:
     data = latest_release()
     return {"version": data["version"], "url": data["url"]}
@@ -588,7 +584,6 @@ def release() -> dict:
 _cache: dict[str, tuple[float, dict]] = {}
 
 
-@router.get("/snapshot")
 def snapshot(sort: Literal["cpu", "memory", "gpu", "disk", "network"] = "cpu") -> dict:
     """Сейчас: обзор системы и самые нагруженные программы. Состояние вместо ошибки — панель его покажет."""
     if reason := unsupported():
@@ -613,21 +608,20 @@ def snapshot(sort: Literal["cpu", "memory", "gpu", "disk", "network"] = "cpu") -
 
 def _process_access() -> Processes:
     if reason := unsupported():
-        raise HTTPException(409, reason)
+        raise errors.Conflict(reason)
     if not settings()["enabled"]:
-        raise HTTPException(403, "Виджет Argus выключен.")
+        raise errors.AccessDenied("Виджет Argus выключен.")
     app = find_app()
     if not app:
-        raise HTTPException(409, "Argus не установлен.")
+        raise errors.Conflict("Argus не установлен.")
     # Не использовать кеш снимков, если пользователь уже выключил доступ в Argus.
     try:
         ask(app["path"], "get_overview", {})
     except Unavailable:
-        raise HTTPException(409, "Проверьте, что Argus запущен и доступ для ИИ включён.") from None
+        raise errors.Conflict("Проверьте, что Argus запущен и доступ для ИИ включён.") from None
     return Processes()
 
 
-@router.get("/processes")
 def processes() -> list[dict]:
     return _process_access().rows()
 
@@ -639,10 +633,9 @@ class StopProcessIn(BaseModel, extra="forbid", strict=True):
     confirmed: bool
 
 
-@router.post("/processes/stop")
 def stop_process(body: StopProcessIn) -> dict:
     if not body.confirmed:
-        raise HTTPException(400, "Подтвердите завершение процесса.")
+        raise errors.InvalidInput("Подтвердите завершение процесса.")
     _process_access().stop(body.pid, body.name, body.started)
     _cache.clear()
     return {"stopped": body.pid}

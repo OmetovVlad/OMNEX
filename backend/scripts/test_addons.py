@@ -6,9 +6,11 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from fastapi import HTTPException
 
-from app import addons, marketplace
+
+from app.core.exceptions import AppError
+from app.api.exception_handlers import STATUS_CODES
+from app.services import addons, marketplace
 
 COMMIT = "c" * 40
 LINEAR = {
@@ -101,7 +103,7 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(env, {"OMNEX_ADDON_MCP_0_0": "Bearer lin_api_secret"})
         addons.save_settings("author", "linear", addons.SettingsIn(mcp=False))
         self.assertEqual(addons.mcp_servers(), [])
-        with self.assertRaises(HTTPException):
+        with self.assertRaises(AppError):
             addons.save_settings("author", "linear", addons.SettingsIn(values={"other": "x"}))
 
     def test_panel_gets_csp_before_addon_content(self):
@@ -113,9 +115,9 @@ class AddonTests(unittest.TestCase):
     def test_proxy_only_reaches_declared_origin_and_injects_key(self):
         body = addons.FetchIn(url="https://api.linear.app/graphql", method="POST", body="{}",
                               headers={"Authorization": "stolen", "Content-Type": "application/json", "Cookie": "x"})
-        with self.assertRaises(HTTPException) as error:
+        with self.assertRaises(AppError) as error:
             addons.proxy("Author", "Linear", body)
-        self.assertEqual(error.exception.status_code, 428)
+        self.assertEqual(STATUS_CODES[type(error.exception)], 428)
         addons.save_settings("Author", "Linear", addons.SettingsIn(values={"api_key": "lin_api_secret"}))
         with patch.object(addons._http, "open", return_value=Response(b'{"data":1}')) as fetch:
             result = addons.proxy("Author", "Linear", body)
@@ -125,9 +127,9 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(result, {"status": 200, "headers": {"content-type": "application/json"}, "body": '{"data":1}'})
         for url in ("https://evil.test/graphql", "http://api.linear.app/graphql", "https://api.linear.app.evil.test/",
                     "https://user@api.linear.app/", "https://api.linear.app:444/"):
-            with self.subTest(url=url), patch.object(addons._http, "open") as fetch, self.assertRaises(HTTPException) as error:
+            with self.subTest(url=url), patch.object(addons._http, "open") as fetch, self.assertRaises(AppError) as error:
                 addons.proxy("Author", "Linear", addons.FetchIn(url=url))
-            self.assertEqual(error.exception.status_code, 403)
+            self.assertEqual(STATUS_CODES[type(error.exception)], 403)
             fetch.assert_not_called()
 
     def test_proxy_returns_upstream_errors_and_binary(self):
@@ -142,7 +144,7 @@ class AddonTests(unittest.TestCase):
     def test_storage_and_remove(self):
         addons.put_storage("Author", "Linear", addons.StorageIn(data={"view": "mine"}))
         self.assertEqual(addons.get_storage("Author", "Linear"), {"view": "mine"})
-        with self.assertRaises(HTTPException):
+        with self.assertRaises(AppError):
             addons.put_storage("Author", "Linear", addons.StorageIn(data={"x": "y" * 70000}))
         addons.save_settings("Author", "Linear", addons.SettingsIn(values={"api_key": "k"}))
         addons.remove("Author", "Linear")
