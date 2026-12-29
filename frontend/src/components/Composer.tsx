@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, ChevronUp, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
+import { ArrowUp, ChevronDown, ChevronUp, FilePen, FileText, FolderOpen, Hand, ListChecks, Loader2, Mic, Monitor, Paperclip, Smartphone, Sparkles, Square, UsersRound, X, Zap } from '../lib/icons'
 import { useTeamSize } from './DelegationTeam'
 import { ComposerAddons } from './ComposerAddons'
 import { Dropdown, MenuDivider, MenuItem } from './Dropdown'
@@ -15,6 +15,7 @@ import { agentMention } from '../lib/agent-defs'
 import { usePcName } from '../lib/pc'
 import { openWindow } from '../lib/windows'
 import { onComposerInsert } from '../lib/composer-insert'
+import { speechSupported, useDictation } from '../lib/speech'
 import { skillParts, skillQueryAt } from '../lib/skill-mentions'
 
 type Doc = { id: string; name: string; size: number; uploaded: Uploaded | null }
@@ -290,7 +291,11 @@ export function Composer({ view }: { view: SessionView }) {
     setCaret(position)
     if (dismissed && dismissed.caret !== position) setDismissed(null)
   }
+  const textRef = useRef(text)
+  useEffect(() => { textRef.current = text }, [text])
+  const dictation = useDictation(() => textRef.current, setText)
   const pickCommand = (c: Command) => {
+    dictation.cancel()
     const el = ref.current
     if (skill && el) {
       const after = text.slice(skill.end)
@@ -378,6 +383,7 @@ export function Composer({ view }: { view: SessionView }) {
   const submit = () => {
     const t = text.trim()
     if (changingFolder || uploading || (!t && !files.length && !docs.length)) return
+    dictation.cancel()
     const selected = [...new Set(draftParts.flatMap((part) => part.skill ? [part.text.slice(1)] : []))]
     if (sendMessage(view.sid, t, files, docs.map((d) => d.uploaded!), selected)) {
       setText('')
@@ -611,6 +617,8 @@ export function Composer({ view }: { view: SessionView }) {
               rows={1}
               value={text}
               onChange={(e) => {
+                // Ручная правка останавливает диктовку, чтобы она не затёрла текст.
+                dictation.cancel()
                 setText(e.currentTarget.value)
                 setDismissed(null)
                 trackCaret(e.currentTarget)
@@ -706,6 +714,22 @@ export function Composer({ view }: { view: SessionView }) {
             <div className="composer-send ml-auto flex shrink-0 items-center gap-0.5 pl-1 md:gap-2">
               {!mobile && view.state.queued > 0 && <span className="text-xs text-faint">в очереди: {view.state.queued}</span>}
               {view.engine !== 'api' && <LimitsBadge engine={view.engine || 'claude'} sid={view.sid} />}
+              {speechSupported && (
+                <button
+                  type="button"
+                  data-keep-focus
+                  title={dictation.listening ? 'Остановить диктовку' : 'Голосовой ввод'}
+                  aria-label={dictation.listening ? 'Остановить диктовку' : 'Голосовой ввод'}
+                  aria-pressed={dictation.listening}
+                  onClick={() => {
+                    dictation.toggle()
+                    if (!coarse) ref.current?.focus()
+                  }}
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors md:h-8 md:w-8 ${dictation.listening ? 'animate-pulse bg-bad text-white' : 'text-muted hover:bg-surface2 hover:text-fg'}`}
+                >
+                  <Mic size={17} />
+                </button>
+              )}
               {running && !hasContent ? (
                 <button
                   key="stop"

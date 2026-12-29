@@ -182,6 +182,95 @@ async function checkMobileThemes(page) {
   assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor), initial)
 }
 
+// Голосовой ввод: микрофон и сеть не нужны, SpeechRecognition подменён заглушкой.
+async function checkVoice(page, mobile, width) {
+  const composer = page.locator('.composer')
+  const field = composer.locator('textarea')
+  const mic = composer.locator('.composer-send button[aria-pressed]')
+  const listening = () => page.waitForFunction(() => document.querySelector('.composer button[aria-pressed="true"]'))
+  const stopped = () => page.waitForFunction(() => !document.querySelector('.composer button[aria-pressed="true"]'))
+  const current = () => page.evaluate(() => {
+    const r = window.__voice.current
+    return { started: r.started, stopped: r.stopped, aborted: r.aborted }
+  })
+  const press = () => (mobile ? mic.tap() : mic.click())
+  const sendButton = composer.getByRole('button', { name: 'Отправить', exact: true })
+
+  await mic.waitFor()
+  assert.equal(await mic.getAttribute('aria-pressed'), 'false')
+  assert.equal(await mic.getAttribute('title'), 'Голосовой ввод')
+  assert.equal(await mic.getAttribute('aria-label'), 'Голосовой ввод')
+
+  // Запуск: черновик остаётся, распознанное дописывается по мере речи.
+  await field.fill('Черновик')
+  await field.blur()
+  await press()
+  await listening()
+  assert.equal(await mic.getAttribute('aria-label'), 'Остановить диктовку')
+  assert.equal(await mic.getAttribute('title'), 'Остановить диктовку')
+  assert.equal((await current()).started, true)
+  await page.evaluate(() => window.__say('привет'))
+  assert.equal(await field.inputValue(), 'Черновик привет')
+  await page.evaluate(() => window.__say('привет', ' мир'))
+  assert.equal(await field.inputValue(), 'Черновик привет мир')
+  if (mobile) {
+    // При скрытой клавиатуре тап по микрофону не фокусирует поле и не поднимает клавиатуру.
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'микрофон не фокусирует поле')
+    assert.ok(!(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))), 'клавиатура осталась скрытой')
+  } else {
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'на ПК микрофон возвращает фокус полю')
+  }
+  // Повторное нажатие останавливает диктовку и не отправляет черновик.
+  await press()
+  await stopped()
+  assert.equal((await current()).stopped, true)
+  assert.equal(await field.inputValue(), 'Черновик привет мир')
+
+  // Ручная правка прерывает диктовку, чтобы она не затёрла набранное.
+  await field.fill('Текст')
+  await field.blur()
+  await press()
+  await listening()
+  await field.fill('Правка')
+  await stopped()
+  assert.equal((await current()).aborted, true)
+  assert.equal(await field.inputValue(), 'Правка')
+
+  // Отправка тоже прерывает диктовку и не запускает распознавание заново.
+  await field.fill('Отправка')
+  await field.blur()
+  await press()
+  await listening()
+  const before = await page.evaluate(() => window.__voice.instances.length)
+  if (mobile) await sendButton.tap()
+  else await sendButton.click()
+  await page.getByText('Нет связи с ПК', { exact: false }).waitFor({ timeout: 1500 })
+  await stopped()
+  assert.equal((await current()).aborted, true)
+  assert.equal(await page.evaluate(() => window.__voice.instances.length), before)
+  await page.evaluate(async () => { const { closeToast } = await import('/src/store.ts'); closeToast() })
+  await field.fill('')
+
+  if (mobile) {
+    // С открытой клавиатурой тап по микрофону сохраняет фокус в поле и саму клавиатуру.
+    await field.focus()
+    await page.setViewportSize({ width, height: 505 })
+    await page.waitForFunction(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open'))
+    await press()
+    await listening()
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'микрофон не забирает фокус у поля')
+    assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'клавиатура осталась открытой')
+    await press()
+    await stopped()
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'после остановки фокус остался в поле')
+    assert.ok(await page.evaluate(() => document.querySelector('.composer-dock')?.classList.contains('keyboard-open')), 'после остановки клавиатура осталась открытой')
+    await page.setViewportSize({ width, height: 844 })
+    await field.blur()
+  }
+  await field.fill('')
+  await stopped()
+}
+
 const browser = await chromium.launch({ channel: process.env.TEST_CHANNEL ?? 'msedge' })
 try {
   for (const width of [360, 390, 1280]) {
@@ -192,6 +281,33 @@ try {
     const errors = []
     page.on('pageerror', (error) => errors.push(error.message))
     await page.route('https://telegram.org/**', route => route.abort())
+    // Web Speech API подменяем управляемой заглушкой: проверяем кнопку, дописывание
+    // распознанного текста и отмену диктовки без микрофона и сети.
+    await page.addInitScript(() => {
+      class FakeRecognition {
+        constructor() {
+          this.lang = ''
+          this.continuous = false
+          this.interimResults = false
+          this.started = false
+          this.stopped = false
+          this.aborted = false
+          window.__voice.instances.push(this)
+          window.__voice.current = this
+        }
+        start() { this.started = true }
+        stop() { this.stopped = true; this.onend?.() }
+        abort() { this.aborted = true; this.onend?.() }
+      }
+      window.__voice = { instances: [], current: null }
+      window.SpeechRecognition = FakeRecognition
+      window.webkitSpeechRecognition = FakeRecognition
+      window.__say = (...phrases) => {
+        const rec = window.__voice.current
+        if (!rec?.started || rec.stopped || rec.aborted) throw new Error('Диктовка не запущена')
+        rec.onresult?.({ results: phrases.map((transcript) => [{ transcript }]) })
+      }
+    })
     await page.route('**/api/**', async (route) => {
       if (route.request().url().endsWith('/api/ui-prefs')) return route.fulfill({ json: {} })
       const { pathname } = new URL(route.request().url())
@@ -314,7 +430,7 @@ try {
     }
     await composer.locator('button[title*="Доступно 2 сброса"]').waitFor()
     await composer.getByRole('button', { name: 'Исполнители проекта' }).getByText('2').waitFor()
-    assert.equal(await composer.getByRole('button', { name: /Голосовой ввод|Остановить диктовку/ }).count(), 0, 'Кнопки голосового ввода нет')
+    assert.equal(await composer.getByRole('button', { name: 'Голосовой ввод', exact: true }).count(), 1, 'Кнопка голосового ввода')
 
     if (!mobile) {
       // На ПК чипы под полем ввода, в нижней строке (она может переноситься), без отдельной строки сверху.
@@ -335,6 +451,8 @@ try {
       assert.equal(await mode.count(), 1)
       assert.equal(await agent.count(), 1)
       assert.equal(await model.count(), 1)
+      await page.setViewportSize({ width, height: 844 })
+      await checkVoice(page, false, width)
       assert.deepEqual(errors, [])
       await context.close()
       continue
@@ -600,6 +718,8 @@ try {
     })
     await show(view({ items: Array.from({ length: 30 }, (_, i) => ({ id: 'r' + i, kind: 'user', text: 'Тема ' + i, images: 0 })) }))
     await checkMobileThemes(page)
+    await show(view())
+    await checkVoice(page, true, width)
     assert.deepEqual(errors, [])
     await context.close()
   }
