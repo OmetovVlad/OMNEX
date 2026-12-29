@@ -41,6 +41,19 @@ Uvicorn использует `app.main:app`. Фабрика `create_app()` ре�
 идемпотентны до удаления проекта, но общей транзакции на несколько файлов нет.
 Фасад `app.projects.Projects` сохраняет словарный интерфейс для миграции и старых модулей.
 
+## Системные модули
+
+- `integrations/git.py` запускает Git, а `services/git.py` отвечает за операции над репозиторием.
+  Доступ к локальным каталогам и службам проверяют `services/filesystem.py` и `services/local_services.py`.
+- `FileService` проверяет доступ к файлам для скачивания и вложений чата. Загрузка идёт по частям.
+  Незавершённый файл удаляется при ошибке или отмене.
+- `PreferenceService` и репозиторий настроек создаются для экземпляра приложения.
+  HTTP и WebSocket получают одни и те же настройки через зависимости.
+- Предметные модели манифестов находятся в `entities/marketplace.py`, установка дополнений,
+  темы и Argus обслуживаются в `services`. Процессы Argus запускает `integrations/argus_processes.py`.
+- `services/updater.py` импортируется до установки отложенных обновлений. Сохраняйте
+  `services/__init__.py` свободным от импортов сторонних библиотек.
+
 ## Проверки
 
 Из каталога backend в виртуальном окружении Python 3.12+ выполните
@@ -49,7 +62,7 @@ Uvicorn использует `app.main:app`. Фабрика `create_app()` ре�
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 python -m mypy
-ruff check app/api app/core app/entities app/repositories app/services app/infrastructure app/main.py app/bootstrap.py app/container.py tests
+ruff check app/api app/core app/entities app/repositories app/services app/infrastructure app/integrations app/main.py app/bootstrap.py app/container.py tests
 ```
 
 Pytest использует временные каталоги. Автоматический сбор исключает самостоятельные сценарии

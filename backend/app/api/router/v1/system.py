@@ -14,8 +14,8 @@ from app.codex import codex_models
 from app.codex_app import codex_modes
 from app.core.config import PERMISSION_MODES
 from app.services.model_catalog import cached_models
-from app.storage import StorageError
-from app.updater import UpdateError
+from app.services.storage import StorageError
+from app.services.updater import UpdateError
 
 router = APIRouter()
 

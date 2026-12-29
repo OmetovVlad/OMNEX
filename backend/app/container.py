@@ -8,9 +8,9 @@ from .config import Config
 from .runner import Manager
 from .scenarios.engine import Scenarios
 from .services.preferences import PreferenceService
-from .storage import Storage
+from .services.storage import Storage
+from .services.updater import Updater
 from .terminal import TerminalAccess
-from .updater import Updater
 from .webapp_tasks import WebAppTasks
 
 

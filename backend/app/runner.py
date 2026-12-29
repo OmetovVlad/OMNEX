@@ -38,7 +38,7 @@ from .codex_agents import Loader as CodexAgentsLoader
 from . import providers
 from .providers import ApiWorker
 from .codex import CodexWorker, Store as CodexStore, SubscriptionLimits, codex_models, capabilities as codex_capabilities, CODEX_MODES
-from .cli_updates import installed_version
+from .services.cli_updates import installed_version
 from .limit_resets import LimitResets
 from .limit_waits import LimitWaits, claude_limit
 from .codex_app import codex_modes, make_codex_worker

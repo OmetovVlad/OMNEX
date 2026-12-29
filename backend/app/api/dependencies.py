@@ -17,9 +17,9 @@ from app.services.files import FileService
 from app.services.preferences import PreferenceService
 from app.services.project_sessions import ProjectSessionService
 from app.services.projects import ProjectService
-from app.storage import Storage
+from app.services.storage import Storage
+from app.services.updater import Updater
 from app.terminal import TerminalAccess
-from app.updater import Updater
 from app.webapp_tasks import WebAppTasks
 
 

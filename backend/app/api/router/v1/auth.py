@@ -15,7 +15,7 @@ from app.api.dependencies import (
     request_token,
 )
 from app.api.schemas.auth import LoginIn, TelegramIn
-from app.updater import build_id
+from app.services.updater import build_id
 
 router = APIRouter()
 

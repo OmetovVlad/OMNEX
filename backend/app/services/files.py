@@ -43,7 +43,14 @@ class FileService:
         safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", Path(name).name).strip(" .")[:150] or "file"
         folder = anyio.Path(self.cfg.data_dir / "uploads" / date.today().isoformat())
         await folder.mkdir(parents=True, exist_ok=True)
-        dest = folder / f"{uuid.uuid4().hex}-{safe}"
+        # Leave room for the UUID and separator on filesystems with a 255-byte limit.
+        disk_name = safe
+        if len(safe.encode()) > 222:
+            suffix = Path(safe).suffix
+            if len(suffix.encode()) > 32:
+                suffix = ""
+            disk_name = safe.encode()[: 222 - len(suffix.encode())].decode(errors="ignore") + suffix
+        dest = folder / f"{uuid.uuid4().hex}-{disk_name}"
         size = 0
         stream = await dest.open("xb")
         try:

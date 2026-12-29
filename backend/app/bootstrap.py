@@ -13,7 +13,6 @@ from app import (
     mcp,
 )
 from app.browser import Browser
-from app.cli_updates import CliUpdates
 from app.config import ENV_PATH, Config, load_config
 from app.container import Container
 from app.projects_migrate import log_summary, needs_migration
@@ -23,12 +22,13 @@ from app.runner import Manager
 from app.scenarios import api as scenarios_api
 from app.scenarios.engine import Scenarios
 from app.services import addons, argus, theme_assets
+from app.services.cli_updates import CliUpdates
 from app.services.job_results import report_job_result
 from app.services.model_catalog import refresh_models
 from app.services.preferences import PreferenceService
-from app.storage import Storage
+from app.services.storage import Storage
+from app.services.updater import Updater
 from app.terminal import TerminalAccess
-from app.updater import Updater
 from app.webapp_tasks import WebAppTasks
 
 log = logging.getLogger(__name__)

@@ -12,11 +12,13 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from .accounts import CLI_ENGINES, SYSTEM_DIR, cli_binary, cli_run, read_json, run_cli_command, system_account
+from app.accounts import CLI_ENGINES, SYSTEM_DIR, cli_binary, cli_run, run_cli_command, system_account
+from app.infrastructure.json_storage import read_json
+
 from .updater import UpdateError
 
 if TYPE_CHECKING:
-    from .runner import Manager
+    from app.runner import Manager
 
 log = logging.getLogger(__name__)
 CODEX_TAGS = "https://registry.npmjs.org/-/package/@openai%2Fcodex/dist-tags"

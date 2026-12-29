@@ -47,7 +47,7 @@ class QuickTunnelTests(unittest.TestCase):
         with (
             patch("dotenv.dotenv_values", return_value={"EXPOSURE_MODE": "quick-tunnel"}),
             patch.object(supervisor, "run") as run,
-            patch("app.updater.finish_pending") as finish,
+            patch("app.services.updater.finish_pending") as finish,
         ):
             app_entry.main(configured_quick_tunnel=True)
         run.assert_called_once_with()

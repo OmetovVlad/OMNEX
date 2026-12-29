@@ -24,7 +24,7 @@ from app.browser import BrowserError
 from app.runner import Conn, Manager
 from app.services import attachments
 from app.services.files import FileService
-from app.updater import build_id
+from app.services.updater import build_id
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -180,7 +180,8 @@ async def handle(file_service: FileService, mgr: Manager, conn: Conn, data: dict
     elif op == "send":
         text = str(data.get("text", "")).strip()
         images = attachments.images(data.get("images"))
-        files = await asyncio.to_thread(attachments.files, file_service, data.get("files"))
+        raw_files = data.get("files")
+        files = await asyncio.to_thread(attachments.files, file_service, raw_files) if raw_files else []
         if not text and not images and not files:
             raise ValueError("Пустое сообщение")
         engine = data.get("engine")

@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from app import cli_updates as cli
+from app.services import cli_updates as cli
 from app.runner import Manager
-from app.updater import UpdateError, Updater
+from app.services.updater import UpdateError, Updater
 
 
 class VersionTests(unittest.TestCase):

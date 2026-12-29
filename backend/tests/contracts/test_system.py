@@ -52,3 +52,12 @@ def test_mkdir_and_git_errors(client, tmp_path):
     assert client.post("/api/v1/fs/mkdir", json=body).status_code == 409
     assert client.get("/api/git/status", params={"path": str(root)}).status_code == 404
     assert client.get("/api/fs/list", params={"path": str(tmp_path / "data")}).status_code == 403
+
+
+def test_long_unicode_upload(client):
+    name = "я" * 140 + ".txt"
+    upload = client.post("/api/v1/upload", params={"name": name}, content=b"one").json()
+    path = Path(upload["path"])
+    assert upload["name"] == name
+    assert path.suffix == ".txt"
+    assert path.read_bytes() == b"one"
