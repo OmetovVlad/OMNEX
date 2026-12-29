@@ -15,6 +15,7 @@ from app.scenarios.engine import Scenarios
 from app.services.accounts import AccountService
 from app.services.authentication import AuthService
 from app.services.files import FileService
+from app.services.jobs import JobService
 from app.services.limits import LimitService
 from app.services.mcp import McpService
 from app.services.preferences import PreferenceService
@@ -214,3 +215,10 @@ async def get_session_queries(
 
 
 SessionQueryDep = Annotated[SessionQueryService, Depends(get_session_queries)]
+
+
+async def get_jobs_service(mgr: ManagerDep, jobs: JobsDep) -> JobService:
+    return JobService(mgr.accounts, jobs)
+
+
+JobServiceDep = Annotated[JobService, Depends(get_jobs_service)]

@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends
 
 from app.api.dependencies import require_auth
-from app.scenarios import api as scenarios_api
 
 from . import (
     accounts,
@@ -20,6 +19,7 @@ from . import (
     mcp,
     preferences,
     projects,
+    scenarios,
     sessions,
     skills,
     system,
@@ -38,7 +38,7 @@ for module in (
     addons,
     argus,
     preferences,
-    scenarios_api,
+    scenarios,
     system,
     sessions,
     limits,
