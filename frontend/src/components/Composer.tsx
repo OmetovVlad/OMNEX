@@ -121,6 +121,17 @@ export function Composer({ view }: { view: SessionView }) {
     swallowClick.current = cleanup
   }
   useEffect(() => () => swallowClick.current?.(), [])
+  // Кнопка раскрытия на iOS не должна забирать фокус у поля: иначе вместе с панелью
+  // сворачивается клавиатура. Нативный не-пассивный touchstart гасит фокус до его смены;
+  // React-слушатель touchstart пассивный и preventDefault там не работает.
+  const expandBtn = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const el = expandBtn.current
+    if (!mobile || !el) return
+    const stop = (e: TouchEvent) => e.preventDefault()
+    el.addEventListener('touchstart', stop, { passive: false })
+    return () => el.removeEventListener('touchstart', stop)
+  }, [mobile])
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   useEffect(() => {
     const input = ref.current
@@ -545,18 +556,18 @@ export function Composer({ view }: { view: SessionView }) {
               ))}
             </div>
           )}
-          {mobile && <button className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
+          {mobile && <button ref={expandBtn} className="composer-expand" type="button" aria-label="Действия и настройки сообщения"
             aria-expanded={expanded} title={expanded ? 'Скрыть действия и настройки' : 'Показать действия и настройки'}
             onPointerDown={(e) => {
               if (e.pointerType === 'mouse' && e.button !== 0) return
               // При открытой клавиатуре первый тап сначала сворачивает её и сдвигает поле —
               // click приходит уже мимо кнопки. Раскрываем панель сразу на касании.
               suppressNextClick()
-              if (expanded) {
-                // Закрываем панель — поле не должно терять фокус, иначе iOS свернёт
-                // клавиатуру вместе с меню.
-                e.preventDefault()
-                ref.current?.focus({ preventScroll: true })
+              // Кнопка не должна забирать фокус у поля — клавиатура остаётся открытой.
+              e.preventDefault()
+              const input = ref.current
+              if (input && mobile) {
+                if (document.activeElement !== input && expanded) input.focus({ preventScroll: true })
               }
               setExpanded((v) => !v)
             }}
