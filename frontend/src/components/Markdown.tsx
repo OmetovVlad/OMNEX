@@ -54,6 +54,13 @@ function Pre({ children }: { children?: ReactNode }) {
   )
 }
 
+/** Длинный текст не сжимаем до столбика по слову в строке; адрес или путь длиннее колонки можно переносить в любом месте. */
+function cellClass(children: ReactNode) {
+  const text = textOf(children)
+  if (/\S{25}/.test(text)) return 'cell-wide cell-break'
+  return text.length > 40 ? 'cell-wide' : undefined
+}
+
 export const Markdown = memo(function Markdown({ text, className = '', documentPath, onOpenPath }: { text: string; className?: string; documentPath?: string; onOpenPath?: (path: string) => void }) {
   const cwd = useChatPlace()?.cwd ?? null
   // относительные ссылки: в документе — от его папки, в чате — от папки чата
@@ -63,6 +70,8 @@ export const Markdown = memo(function Markdown({ text, className = '', documentP
     const local = (url: string) => isLocalPath(url) || /^\\\\/.test(url) || (!!base && url.startsWith('/') && !url.startsWith('//'))
     return {
       pre: Pre,
+      th: ({ node: _node, children, ...props }) => <th {...props} className={cellClass(children)}>{children}</th>,
+      td: ({ node: _node, children, ...props }) => <td {...props} className={cellClass(children)}>{children}</td>,
       img: ({ src, alt }) => {
         if (typeof src !== 'string' || !src) return <>{alt}</> // адрес вырезан как небезопасный
         return local(src)
