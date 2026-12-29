@@ -9,7 +9,8 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from app.config import norm_path
+from app.core.config import norm_path
+from app.core.exceptions import StorageFailure
 from app.entities.project import MAX_PATH, Project
 from app.infrastructure.json_storage import save_json
 
@@ -83,8 +84,11 @@ class ProjectRepository:
         """Commit a new snapshot only after the atomic write succeeds."""
         with self._lock:
             if self._read_error:
-                raise OSError("Не удалось прочитать projects.json, запись отменена")
+                raise StorageFailure("Не удалось прочитать projects.json, запись отменена")
             draft = list(self._items)
             yield draft
-            save_json(self.path, {"version": 1, "projects": [p.public() for p in draft]})
+            try:
+                save_json(self.path, {"version": 1, "projects": [p.public() for p in draft]})
+            except OSError as exc:
+                raise StorageFailure("Не удалось сохранить проекты") from exc
             self._items = tuple(draft)

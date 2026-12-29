@@ -1,13 +1,11 @@
 [tool.pytest.ini_options]
-testpaths = [
-    "tests",
-    "scripts/test_projects.py",
-    "scripts/test_projects_api.py",
-    "scripts/test_projects_migration.py",
-    "scripts/test_project_sessions.py",
-    "scripts/test_project_folders.py",
-    "scripts/test_live_folder_change.py",
-]
+testpaths = ["tests", "scripts"]
+# The excluded entry points need an external server, a paid CLI session or Playwright.
+addopts = """
+--ignore=scripts/test_fs.py --ignore=scripts/test_effort.py --ignore=scripts/test_caps.py
+--ignore=scripts/test_skills.py --ignore=scripts/test_codex_app.py
+--ignore=scripts/test_browser.py --ignore=scripts/test_browser_uploads.py
+"""
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 asyncio_mode = "strict"

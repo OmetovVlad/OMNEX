@@ -305,17 +305,15 @@ class GitReposEndpointTests(ProjectFoldersBase):
     def test_git_repos_expands_project_folders(self):
         from fastapi.testclient import TestClient
         from app import main
+        from app.api.dependencies import require_auth
         from app.runner import Manager
         mgr = Manager(self.cfg)
         cfg = SimpleNamespace(**vars(self.cfg))
-        with (patch.object(main, "mgr", mgr), patch.object(main, "cfg", cfg),
-              patch("app.gitops.repos", return_value=[]) as repos):
-            main.app.dependency_overrides[main.require_auth] = lambda: None
-            try:
-                client = TestClient(main.app)
-                response = client.post("/api/git/repos", json={"paths": [str(self.beta)]})
-            finally:
-                main.app.dependency_overrides.clear()
+        app = main.create_app(SimpleNamespace(cfg=cfg, mgr=mgr))
+        app.dependency_overrides[require_auth] = lambda: None
+        with patch("app.gitops.repos", return_value=[]) as repos:
+            client = TestClient(app)
+            response = client.post("/api/git/repos", json={"paths": [str(self.beta)]})
         self.assertEqual(response.status_code, 200)
         sent = repos.call_args.args[1]
         self.assertEqual(sent[0], str(self.beta))

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from . import gitflow, linear, model
 
-router = APIRouter(prefix="/api/scenarios")
+router = APIRouter(prefix="/scenarios")
 _engine = None
 
 

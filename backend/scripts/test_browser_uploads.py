@@ -74,14 +74,15 @@ class UploadMCPTests(unittest.IsolatedAsyncioTestCase):
         self.browser = Browser(cfg)
         self.browser.agent_busy = lambda sid: True
         # Load production handler without starting production lifespan/schedules.
-        from app import main
-        self.main = main
+        from app.bootstrap import initialize
+        from app.api.internal import browser_agent
+        app = FastAPI()
+        main = self.main = initialize(app)
         self.old_browser = main.browser
         main.browser = self.browser
-        self.browser.report_result = main.report_job_result
+        self.browser.report_result = self.old_browser.report_result
         main.mgr.workers['upload-fixture'] = SimpleNamespace(busy=True, queue=asyncio.Queue())
-        app = FastAPI()
-        app.post('/api/browser/agent')(main.browser_agent)
+        app.post('/api/browser/agent')(browser_agent)
         app.get('/fixture')(lambda: HTMLResponse(HTML))
         self.server = uvicorn.Server(uvicorn.Config(app, log_level='error', lifespan='off'))
         self.server_task = asyncio.create_task(self.server.serve(sockets=[self.sock]))
@@ -509,7 +510,8 @@ class BrowserQueueTests(unittest.IsolatedAsyncioTestCase):
         worker.sid, worker.cwd, worker.data = 'fixture', self.temp.name, {}
         worker.mgr = SimpleNamespace(browser=self.browser, prefs=SimpleNamespace(
             get=lambda sid: {'mode': 'acceptEdits', 'model': 'default', 'effort': None}))
-        args = worker._args([])
+        with patch("app.codex.cli_binary", return_value="codex"):
+            args = worker._args([])
         self.assertIn('workspace-write', args)
         self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', args)
         self.assertIn('mcp_servers.webapp_browser.tools.browser.approval_mode="approve"', args)

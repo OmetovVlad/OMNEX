@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from app.config import Config, norm_path
+from app.core.config import Config, norm_path
 from app.core.exceptions import InvalidInput
 from app.entities.project import MAX_FOLDERS, MAX_PATH, Project, ProjectFolder, clean_name
 from app.repositories.projects import ProjectRepository

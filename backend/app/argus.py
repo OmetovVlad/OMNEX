@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from . import addons, marketplace
 from .argus_processes import Processes
 
-router = APIRouter(prefix="/api/argus")
+router = APIRouter(prefix="/argus")
 REPO = "Ray-lea/Argus"
 HOMEPAGE = f"https://github.com/{REPO}"
 MIN_BUILD = 19045  # Windows 10 22H2 — минимум для Argus

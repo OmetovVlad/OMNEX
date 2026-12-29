@@ -22,12 +22,14 @@ os.environ.update(DATA_DIR=TEMP.name, AUTH_USER="browser-smoke", AUTH_PASSWORD_H
                   SECRET_KEY=secrets.token_hex(32), ALLOWED_ORIGINS="http://127.0.0.1:8791", PORT="8791",
                   PROJECT_ROOTS=TEMP.name, TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
 from app import main, auth
+from app.bootstrap import initialize
+state = initialize(main.app)
 
 
 @asynccontextmanager
 async def lifespan(app):
     yield
-    await main.browser.close()
+    await state.browser.close()
     TEMP.cleanup()
 
 
@@ -42,7 +44,7 @@ def fixture():
 @app.get("/test-login")
 def login():
     response = RedirectResponse("/")
-    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 3600), httponly=True)
     return response
 
 
@@ -50,8 +52,8 @@ def login():
 async def mcp(request: Request):
     body = await request.json()
     sid = request.query_params.get("sid", "browser-smoke")  # another sid = another chat window
-    config = main.browser.mcp_config(sid)
-    main.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue())
+    config = state.browser.mcp_config(sid)
+    state.mgr.workers[sid] = SimpleNamespace(busy=True, queue=asyncio.Queue())
     try:
         message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser", "arguments": body}}
         result = await asyncio.to_thread(subprocess.run, [config["command"], *config["args"]],
@@ -59,7 +61,7 @@ async def mcp(request: Request):
             env={**os.environ, **config["env"]})
         return json.loads(result.stdout)
     finally:
-        main.mgr.workers.pop(sid, None)
+        state.mgr.workers.pop(sid, None)
 
 
 app.mount("/", main.app)

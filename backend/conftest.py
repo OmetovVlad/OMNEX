@@ -1,4 +1,5 @@
 """Use disposable homes before importing any application modules during collection."""
+
 import os
 import tempfile
 from pathlib import Path
@@ -19,3 +20,8 @@ os.environ.update(
     TELEGRAM_ALLOWED_IDS="",
     TOTP_SECRET="",
 )
+
+# All test processes use disposable settings, even when a developer has a backend/.env.
+from app.core import config  # noqa: E402
+
+config.ENV_PATH = root / ".env"

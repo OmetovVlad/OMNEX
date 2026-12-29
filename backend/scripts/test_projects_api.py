@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 # `from app import main` ниже не должен трогать рабочие данные.
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="projects-api-data-"))
@@ -14,6 +13,7 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="projects-api-data-"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
 from app import main
+from app.api.dependencies import require_auth
 from app.config import Config
 from app.runner import Manager
 
@@ -32,13 +32,9 @@ class ProjectsApiTests(unittest.TestCase):
                                    model=None, permission_mode="default")
         self.cfg.path_allowed = lambda path: Config.path_allowed(self.cfg, path)
         self.mgr = Manager(self.cfg)
-        self.patchers = [patch.object(main, "mgr", self.mgr), patch.object(main, "cfg", self.cfg)]
-        for patcher in self.patchers:
-            patcher.start()
-        self.addCleanup(lambda: [p.stop() for p in reversed(self.patchers)])
-        main.app.dependency_overrides[main.require_auth] = lambda: None
-        self.addCleanup(lambda: main.app.dependency_overrides.clear())
-        self.client = TestClient(main.app)
+        app = main.create_app(SimpleNamespace(cfg=self.cfg, mgr=self.mgr))
+        app.dependency_overrides[require_auth] = lambda: None
+        self.client = TestClient(app)
 
     def create(self, folders=None, name=None):
         response = self.client.post("/api/projects", json={"name": name, "folders": folders or [str(self.a)]})
@@ -141,9 +137,6 @@ class ProjectsApiTests(unittest.TestCase):
     def test_projects_changed_event_is_sent(self):
         published = []
         self.mgr.publish_all = lambda msg: published.append(msg)
-        self.cfg_original = main.mgr.projects.on_change
-        main.mgr.projects.on_change = lambda items: published.append({"type": "projects_changed", "items": items})
-        self.addCleanup(lambda: setattr(main.mgr.projects, "on_change", self.cfg_original))
         self.create()
         self.assertTrue(any(msg["type"] == "projects_changed" and len(msg["items"]) == 1 for msg in published))
 

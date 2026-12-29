@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
 from app import codex as codex_mod
 from app import main
+from app.api.dependencies import require_auth
+from app.api.router.v1.sessions import session_folder, SessionFolder
 from app.config import Config, norm_path
 from app.runner import Conn, Manager
 
@@ -107,13 +109,9 @@ class LiveBase(unittest.TestCase):
                                    model=None, permission_mode="default")
         self.cfg.path_allowed = lambda path: Config.path_allowed(self.cfg, path)
         self.mgr = Manager(self.cfg)
-        self.patchers = [patch.object(main, "mgr", self.mgr), patch.object(main, "cfg", self.cfg)]
-        for patcher in self.patchers:
-            patcher.start()
-        self.addCleanup(lambda: [p.stop() for p in reversed(self.patchers)])
-        main.app.dependency_overrides[main.require_auth] = lambda: None
-        self.addCleanup(lambda: main.app.dependency_overrides.clear())
-        self.client = TestClient(main.app)
+        app = main.create_app(SimpleNamespace(cfg=self.cfg, mgr=self.mgr))
+        app.dependency_overrides[require_auth] = lambda: None
+        self.client = TestClient(app)
         self.project = self.mgr.projects.create("Alpha", [str(self.a), str(self.b)])
         self.other = self.mgr.projects.create("Gamma", [str(self.c)])
 
@@ -278,20 +276,16 @@ class LiveFolderTurnTests(unittest.IsolatedAsyncioTestCase):
             patch("app.runner.ApiWorker", FakeWorker),
             patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
             patch("app.runner.sessinfo.get_session_info", return_value=None),
-            patch.object(main, "cfg", self.cfg),
         ]
         for p in self.patches:
             p.start()
         self.mgr = Manager(self.cfg)
-        self.main_patch = patch.object(main, "mgr", self.mgr)
-        self.main_patch.start()
         self.project = self.mgr.projects.create("Alpha", [str(self.a), str(self.b)])
         self.conn = Conn()
         self.mgr.connect(self.conn)
 
     async def asyncTearDown(self):
         await self.mgr.shutdown()
-        self.main_patch.stop()
         for p in reversed(self.patches):
             p.stop()
         self.temp.cleanup()
@@ -303,7 +297,7 @@ class LiveFolderTurnTests(unittest.IsolatedAsyncioTestCase):
         return [call for call in FakeWorker.calls if call[0] == sid]
 
     async def move(self, sid, **body):
-        return await main.session_folder(sid, main.SessionFolder(**body))
+        return await session_folder(self.cfg, self.mgr, sid, SessionFolder(**body))
 
     async def test_claude_turn_after_move_starts_new_session_with_history(self):
         chat = self.mgr.conversations.create("c1", str(self.a), "claude", project_id=self.project["id"])

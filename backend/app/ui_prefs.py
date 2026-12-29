@@ -22,7 +22,7 @@ MAX_KEYS = 128
 MAX_VALUE = 1024 * 1024  # установленные темы со своими иконками — самое большое значение
 MAX_TOTAL = 4 * 1024 * 1024
 
-router = APIRouter(prefix="/api/ui-prefs")
+router = APIRouter(prefix="/ui-prefs")
 
 
 class UiPrefs:

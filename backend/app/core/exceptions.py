@@ -15,3 +15,7 @@ class NotFound(AppError):
 
 class Conflict(AppError):
     pass
+
+
+class StorageFailure(AppError, OSError):
+    pass

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from . import theme_assets
 
-router = APIRouter(prefix="/api/marketplace")
+router = APIRouter(prefix="/marketplace")
 PAGE_SIZE = 24
 MAX_PAGE = 42
 MANIFEST_SIZE = 24 * 1024

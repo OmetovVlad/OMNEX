@@ -68,8 +68,9 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         from app import main
         from app.config import load_config
 
-        self.main = main
-        self.settings = patch.multiple(main, cfg=load_config(), totp=auth.TotpVerifier(self.totp_secret))
+        from app.bootstrap import initialize
+        self.main = initialize(main.app)
+        self.settings = patch.multiple(self.main, cfg=load_config(), totp=auth.TotpVerifier(self.totp_secret))
         self.settings.start()
         self.addCleanup(self.settings.stop)
         listener = socket.socket()

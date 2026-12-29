@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 
+from .config import norm_path
 from . import chat_titles
 from .skills import API_MENTION
 
@@ -179,6 +180,16 @@ class Conversations:
             chat.data["titleAuto"] = False  # название уже есть в нативной сессии
             chat.save()
         return chat
+
+    def folder_in_use(self, path: str) -> bool:
+        key = norm_path(path)
+        for chat in self.chats.values():
+            if chat.data.get("deleted"):
+                continue
+            folder = chat.data.get("folder", chat.data.get("cwd"))
+            if folder and norm_path(folder) == key:
+                return True
+        return False
 
     def detach_project(self, project_id: str) -> int:
         """Снять проект с чатов (папка чата остаётся): после удаления проекта."""
