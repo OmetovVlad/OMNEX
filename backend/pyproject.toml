@@ -1,0 +1,26 @@
+[tool.pytest.ini_options]
+testpaths = [
+    "tests",
+    "scripts/test_projects.py",
+    "scripts/test_projects_api.py",
+    "scripts/test_projects_migration.py",
+    "scripts/test_project_sessions.py",
+    "scripts/test_project_folders.py",
+    "scripts/test_live_folder_change.py",
+]
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+asyncio_mode = "strict"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app/entities", "app/repositories", "app/services/projects.py"]
+follow_imports = "silent"
+check_untyped_defs = true

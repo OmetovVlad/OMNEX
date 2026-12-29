@@ -154,6 +154,7 @@ class CapabilitiesTests(ProjectFoldersBase):
         write(self.alpha / ".agents/skills/alpha-skill/SKILL.md", "---\ndescription: A\n---\nA\n")
         write(self.beta / ".agents/skills/beta-skill/SKILL.md", "---\ndescription: B\n---\nB\n")
         with (patch("app.codex.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="[]")) as run,
+              patch.object(codex, "cli_binary", return_value="codex"),
               patch.object(codex, "CODEX_HOME", self.root / "codex-home"),
               patch("app.agent_defs.CODEX_HOME", self.root / "codex-home")):
             caps = codex.capabilities(str(self.beta), None, None, None, [str(self.alpha), str(self.beta)])
@@ -165,6 +166,7 @@ class CapabilitiesTests(ProjectFoldersBase):
     def test_codex_capabilities_simple_chat_has_only_user_skills(self):
         write(self.alpha / ".agents/skills/alpha-skill/SKILL.md", "---\ndescription: A\n---\nA\n")
         with (patch("app.codex.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="[]")),
+              patch.object(codex, "cli_binary", return_value="codex"),
               patch.object(codex, "CODEX_HOME", self.root / "codex-home"),
               patch("app.agent_defs.CODEX_HOME", self.root / "codex-home")):
             caps = codex.capabilities(str(self.alpha), None, None, None, [])

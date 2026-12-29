@@ -22,3 +22,8 @@ __pycache__/
 *.log
 *.log.*
 backend/portproxy-guard-install.txt
+
+# Python tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
