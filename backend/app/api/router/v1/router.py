@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends
 
-from app import mcp
 from app.api.dependencies import require_auth
 from app.scenarios import api as scenarios_api
 
@@ -18,6 +17,7 @@ from . import (
     limits,
     local_services,
     marketplace,
+    mcp,
     preferences,
     projects,
     sessions,

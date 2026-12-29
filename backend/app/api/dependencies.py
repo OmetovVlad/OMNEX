@@ -12,11 +12,15 @@ from app.core.config import Config
 from app.repositories.project_links import ProjectLinks
 from app.runner import Manager
 from app.scenarios.engine import Scenarios
+from app.services.accounts import AccountService
 from app.services.authentication import AuthService
 from app.services.files import FileService
+from app.services.limits import LimitService
+from app.services.mcp import McpService
 from app.services.preferences import PreferenceService
 from app.services.project_sessions import ProjectSessionService
 from app.services.projects import ProjectService
+from app.services.skills import SkillService
 from app.services.storage import Storage
 from app.services.updater import Updater
 from app.terminal import TerminalAccess
@@ -162,3 +166,33 @@ async def get_files(cfg: ConfigDep, mgr: ManagerDep) -> FileService:
 
 
 FilesDep = Annotated[FileService, Depends(get_files)]
+
+
+async def get_mcp(state: ContainerDep) -> McpService:
+    return state.mcp
+
+
+McpDep = Annotated[McpService, Depends(get_mcp)]
+
+
+async def get_accounts(mgr: ManagerDep) -> AccountService:
+    return AccountService(mgr.accounts, mgr.publish_all, mgr.accounts_changed, mgr.delete_account)
+
+
+AccountsDep = Annotated[AccountService, Depends(get_accounts)]
+
+
+async def get_skills(cfg: ConfigDep, mgr: ManagerDep) -> SkillService:
+    return SkillService(cfg, mgr.codex.list, mgr.projects.public, mgr.reload_all)
+
+
+SkillsDep = Annotated[SkillService, Depends(get_skills)]
+
+
+async def get_limits(mgr: ManagerDep) -> LimitService:
+    return LimitService(
+        mgr.accounts, mgr.codex_limits, mgr.claude_resets, mgr.limits_cleared, mgr.publish_all
+    )
+
+
+LimitsDep = Annotated[LimitService, Depends(get_limits)]

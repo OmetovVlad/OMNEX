@@ -37,6 +37,7 @@ from .claude_agents import LIVE, ClaudeAgents, Loader as ClaudeAgentsLoader
 from .codex_agents import Loader as CodexAgentsLoader
 from . import providers
 from .providers import ApiWorker
+from .repositories.api_sessions import ApiSessionRepository
 from .codex import CodexWorker, Store as CodexStore, SubscriptionLimits, codex_models, capabilities as codex_capabilities, CODEX_MODES
 from .services.cli_updates import installed_version
 from .limit_resets import LimitResets
@@ -870,7 +871,7 @@ class Manager:
         self.codex = CodexStore(cfg.data_dir, lambda sid: self.account_for(sid, "codex"),
                                 native_allowed=lambda cwd: cfg.path_allowed(cwd)
                                 and not sessinfo.is_internal_workspace(cwd, cfg.data_dir))
-        self.api = providers.Store(cfg.data_dir)
+        self.api = ApiSessionRepository(cfg.data_dir)
         self.api_protocols: dict[tuple[str, str], str] = {}  # (провайдер, модель) → протокол, который сработал
         self.api_no_tools: set[tuple[str, str]] = set()  # модели, отказавшиеся от инструментов
         self.codex_limits = SubscriptionLimits()

@@ -7,6 +7,7 @@ from .browser import Browser
 from .config import Config
 from .runner import Manager
 from .scenarios.engine import Scenarios
+from .services.mcp import McpService
 from .services.preferences import PreferenceService
 from .services.storage import Storage
 from .services.updater import Updater
@@ -27,3 +28,4 @@ class Container:
     updater: Updater
     storage: Storage
     preferences: PreferenceService
+    mcp: McpService

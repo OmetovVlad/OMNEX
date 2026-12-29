@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import asyncio
+from fastapi import APIRouter
 
-from fastapi import APIRouter, HTTPException
-
-from app.api.dependencies import ManagerDep
+from app.api.dependencies import LimitsDep, ManagerDep
 from app.api.schemas.limits import LimitResetIn
-from app.limit_resets import ResetError
 
 router = APIRouter()
 
@@ -17,47 +14,16 @@ async def activity(mgr: ManagerDep) -> dict:
     return mgr.activity.snapshot()
 
 
-# --- аккаунты CLI ---
 @router.get("/limits/codex")
-async def codex_limits(mgr: ManagerDep, account: str | None = None) -> dict:
-    try:
-        selected = mgr.accounts.require(account, "codex") if account else mgr.accounts.for_engine("codex")
-        await asyncio.to_thread(mgr.accounts.prepare, selected)
-        return {"limits": await mgr.codex_limits.get(selected)}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-    except OSError:
-        raise HTTPException(500, "Не удалось прочитать настройки аккаунта") from None
+async def codex_limits(service: LimitsDep, account: str | None = None) -> dict:
+    return {"limits": await service.codex_limits(account)}
 
 
 @router.get("/limits/claude/resets")
-async def claude_limit_resets(mgr: ManagerDep, account: str | None = None) -> dict:
-    """Неиспользованные сбросы лимитов подписки Claude (команда /limit-reset в Claude Code)."""
-    try:
-        selected = mgr.accounts.require(account, "claude") if account else mgr.accounts.for_engine("claude")
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-    return {"resets": await mgr.claude_resets.get(selected)}
+async def claude_limit_resets(service: LimitsDep, account: str | None = None) -> dict:
+    return {"resets": await service.resets(account)}
 
 
 @router.post("/limits/claude/resets")
-async def use_claude_limit_reset(mgr: ManagerDep, body: LimitResetIn) -> dict:
-    """Применяет сброс лимитов. Необратимо: вызывается только кнопкой с подтверждением."""
-    try:
-        selected = (
-            mgr.accounts.require(body.account, "claude")
-            if body.account
-            else mgr.accounts.for_engine("claude")
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-    try:
-        done = await mgr.claude_resets.use(selected, body.grant)
-        mgr.limits_cleared(selected.id, done["cleared"], done["weeklyResetsAt"])
-        return {"message": done["message"]}
-    except ResetError as exc:
-        raise HTTPException(409, str(exc)) from None
-    finally:
-        mgr.publish_all(
-            {"type": "limit_resets", "id": selected.id, "resets": await mgr.claude_resets.get(selected)}
-        )
+async def use_claude_limit_reset(service: LimitsDep, body: LimitResetIn) -> dict:
+    return {"message": await service.use_reset(body.account, body.grant)}

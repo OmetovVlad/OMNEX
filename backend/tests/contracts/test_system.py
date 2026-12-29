@@ -61,3 +61,24 @@ def test_long_unicode_upload(client):
     assert upload["name"] == name
     assert path.suffix == ".txt"
     assert path.read_bytes() == b"one"
+
+
+def test_mcp_api_preserves_config_and_hides_credentials(client, tmp_path):
+    from app.repositories.mcp import McpRepository
+    from app.services.mcp import McpService
+
+    client.app.state.container.mcp = McpService(McpRepository(tmp_path, lambda: None))
+    payload = {"name": "demo", "transport": "stdio", "command": "example", "env": {"KEY": "private"}}
+    assert client.post("/api/v1/codex/mcp", json=payload).status_code == 200
+    assert client.post("/api/codex/mcp", json=payload).status_code == 409
+    assert client.get("/api/codex/mcp").json() == [{"name": "demo", "transport": "stdio", "enabled": True}]
+    assert client.delete("/api/v1/codex/mcp/demo").status_code == 200
+    assert client.delete("/api/codex/mcp/demo").status_code == 404
+
+
+def test_invalid_account_and_folder(client, tmp_path):
+    assert client.get("/api/v1/accounts/unknown/login").status_code == 404
+    assert client.get("/api/limits/codex?account=unknown").status_code == 400
+    assert client.get("/api/v1/limits/claude/resets?account=unknown").status_code == 400
+    body = {"name": "example", "scope": "project", "cwd": str(tmp_path), "body": "x", "description": "y"}
+    assert client.post("/api/v1/skills", json=body).status_code == 400

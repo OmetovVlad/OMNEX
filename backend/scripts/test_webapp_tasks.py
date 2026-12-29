@@ -410,7 +410,7 @@ class ApiJobTests(unittest.IsolatedAsyncioTestCase):
                                    model=None, permission_mode="default")
         self.cfg.path_allowed = lambda path: Config.path_allowed(self.cfg, path)
         self.mgr = Manager(self.cfg)
-        with patch("app.providers.fetch_models", return_value=[
+        with patch("app.integrations.providers.fetch_models", return_value=[
                 {"value": "vendor/one", "displayName": "One"},
                 {"value": "vendor/two", "displayName": "Two"}]):
             self.account = await self.mgr.accounts.create_api("OpenRouter", "https://openrouter.ai/api/v1", "token-1")
@@ -445,7 +445,7 @@ class ApiJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(links[sid], {"id": tid, "engine": "api", "name": "API сводка"})
 
     async def test_api_job_uses_selected_account_and_tracks_worker_status(self):
-        with patch("app.providers.fetch_models", return_value=[{"value": "vendor/one"}]):
+        with patch("app.integrations.providers.fetch_models", return_value=[{"value": "vendor/one"}]):
             second = await self.mgr.accounts.create_api("Tooken Club", "https://tooken.test/v1", "token-2")
         tid = self.create(account=second.id, model="vendor/one", enabled=False)
         with patch.object(self.mgr, "send", new=AsyncMock()):

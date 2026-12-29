@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -17,26 +16,16 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from dotenv import dotenv_values
-
+from .core.cli import CLI_ENGINES, CONFIGURED_DIR as CONFIGURED_DIR, ENGINES, HOME_VAR as HOME_VAR, SYSTEM_DIR, cli_binary as cli_binary
+from .entities.account import Account, system_account
 from .infrastructure.json_storage import read_json, save_json
+from .repositories.accounts import AccountRepository
 
 log = logging.getLogger(__name__)
-CLI_ENGINES = ("claude", "codex")
-ENGINES = (*CLI_ENGINES, "api")  # api — сторонние API-провайдеры (providers.py)
-HOME_VAR = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
-DEFAULT_DIR = {e: Path.home() / f".{e}" for e in CLI_ENGINES}
-CONFIGURED_DIR = {e: Path(value).expanduser().resolve() for e, var in HOME_VAR.items() if (value := os.getenv(var))}
-SYSTEM_DIR = {**DEFAULT_DIR, **CONFIGURED_DIR}
-AUTH_VARS = {
-    "claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
-               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"),
-    "codex": ("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_AUTH_JSON"),
-}
 DIRECTORIES = {
     "claude": ("projects", "skills", "agents", "commands", "plugins", "output-styles", "file-history", "todos"),
     "codex": ("sessions", "archived_sessions", "skills", "prompts", "agents"),  # agents — роли субагентов
@@ -45,87 +34,6 @@ FILES = {"claude": {"settings.json": "{}", "CLAUDE.md": ""},
          "codex": {"config.toml": "", "AGENTS.md": ""}}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CLI_SID = re.compile(rb'"cliSessionId"\s*:\s*"([\w-]+)"')
-
-
-def cli_binary(engine: str, configured: str | None = None) -> str:
-    # У служб (systemd, launchd, Планировщик) PATH урезан — ищем и в типичных местах установки.
-    home = Path.home()
-    paths = [home / ".local" / "bin", home / ".claude" / "local", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
-             home / ".npm-global" / "bin", home / ".volta" / "bin", home / ".bun" / "bin"]
-    paths += sorted((home / ".nvm" / "versions" / "node").glob("*/bin"), reverse=True,
-                    key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.parent.name)))
-    if os.getenv("APPDATA"):
-        paths.append(Path(os.environ["APPDATA"]) / "npm")
-    found = shutil.which(configured or engine)
-    if not found and not configured:
-        found = shutil.which(engine, path=os.pathsep.join(map(str, paths)))
-        if found and os.name != "nt":
-            # npm-обёртки запускаются через «#!/usr/bin/env node»: node лежит рядом, а в PATH службы его нет.
-            os.environ["PATH"] = os.pathsep.join([str(Path(found).parent), os.environ.get("PATH", "")])
-    if found and os.name == "nt" and Path(found).suffix.lower() in {".cmd", ".bat"} and not configured:
-        vendor = Path(found).parent / "node_modules"
-        if engine == "codex":
-            vendor = vendor / "@openai" / "codex"
-            arch = "aarch64" if os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() == "ARM64" else "x86_64"
-            binary = next(vendor.glob(f"**/{arch}-pc-windows-msvc/bin/codex.exe"), None)
-        else:
-            vendor = vendor / "@anthropic-ai"
-            binary = next(vendor.glob("claude-code*/**/claude.exe"), None)
-        if binary:
-            found = str(binary)
-    if not found or (os.name == "nt" and engine == "claude" and Path(found).suffix.lower() in {".cmd", ".bat"}):
-        raise ValueError(f"{'Claude Code' if engine == 'claude' else 'Codex'} CLI не найден. Установите CLI на сервере WebApp.")
-    return found
-
-
-@dataclass(frozen=True)
-class Account:
-    id: str
-    engine: str
-    name: str
-    kind: str
-    email: str | None = None
-    dir: str | None = None
-    token: str | None = field(default=None, repr=False)
-    desktop: tuple[str, ...] = ()
-    created: float = field(default_factory=time.time)
-    base_url: str | None = None
-    models: tuple = ()
-    manual_model_ids: tuple[str, ...] = ()
-    only_manual_models: bool = False
-
-    @property
-    def home(self) -> Path:
-        return Path(self.dir) if self.dir else SYSTEM_DIR[self.engine]
-
-    def env(self) -> dict[str, str]:
-        env = {"CLAUDE_CODE_OAUTH_TOKEN": self.token} if self.kind == "token" and self.token else {}
-        if self.kind == "managed" or (self.engine in CONFIGURED_DIR and self.home == CONFIGURED_DIR[self.engine]):
-            env[HOME_VAR[self.engine]] = str(self.home)
-        return env
-
-    def process_env(self) -> dict[str, str]:
-        blocked = (*AUTH_VARS[self.engine], HOME_VAR[self.engine], "CLAUDECODE", "ANTHROPIC_BASE_URL")
-        return {**{k: v for k, v in os.environ.items() if k.upper() not in blocked and not k.upper().startswith("PROFILE_")},
-                **self.env(),
-                "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-
-    def sdk_env(self) -> dict[str, str]:
-        # SDK merges options with the parent environment. Empty values clear inherited overrides.
-        blocked = (*AUTH_VARS[self.engine], HOME_VAR[self.engine], "ANTHROPIC_BASE_URL")
-        return {**{k: "" for k in os.environ if k.upper() in blocked or k.upper().startswith("PROFILE_")}, **self.env(),
-                "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-
-    def command(self, *args: str, cli_path: str | None = None) -> list[str]:
-        command = [cli_binary(self.engine, cli_path)]
-        if self.engine == "codex" and self.kind == "managed":
-            command += ["-c", 'cli_auth_credentials_store="file"']
-        return command + list(args)
-
-
-def system_account(engine: str) -> Account:
-    return Account("c_system" if engine == "claude" else "x_system", engine,
-                   "Claude" if engine == "claude" else "Codex", "system")
 
 
 def _directory_link(path: Path) -> bool:
@@ -267,7 +175,7 @@ def _claude_email(path: Path) -> str | None:
 def probe(account: Account, cli_path: str | None = None) -> tuple[str, str | None]:
     try:
         if account.engine == "api":
-            from .providers import ApiError, fetch_models
+            from .integrations.providers import ApiError, fetch_models
 
             try:
                 fetch_models(account.base_url or "", account.token or "")
@@ -324,7 +232,7 @@ def _public_models(account: Account) -> list[dict]:
 
 class Accounts:
     def __init__(self, data_dir: Path, env_path: Path | None = None, cli_path: str | None = None):
-        self.path = data_dir / "accounts.json"
+        self.repository = AccountRepository(data_dir)
         self.root = data_dir.resolve() / "accounts"
         self.cli_path = cli_path
         self._lock = threading.RLock()
@@ -334,67 +242,17 @@ class Accounts:
         self._seen: set[tuple[str, Path]] = set()
         self.deleting: set[str] = set()
         self.jobs: dict[str, LoginJob] = {}
-        data = json.loads(self.path.read_text("utf-8")) if self.path.exists() else self._migrate(data_dir, env_path)
-        for a in data["accounts"]:
-            if a.get("kind") == "api":
-                a["engine"] = "api"  # раньше провайдеры хранились как аккаунты Claude
-            a["models"] = tuple(a.get("models") or ())
-            a["manual_model_ids"] = tuple(a.get("manual_model_ids") or ())
-        self.items = {a["id"]: Account(**a) for a in data["accounts"]}
-        self.defaults = {engine: data["default"].get(engine) for engine in ENGINES}
+        self.items, defaults, self.sessions = self.repository.load(env_path)
+        self.defaults = {engine: defaults.get(engine) for engine in ENGINES}
         for engine in ENGINES:
             account = self.items.get(self.defaults[engine])
             if self.defaults[engine] and (account is None or account.engine != engine):
                 self.defaults[engine] = next((a.id for a in self.items.values() if a.engine == engine), None)
         if not self.defaults["api"]:
             self.defaults["api"] = next((a.id for a in self.items.values() if a.engine == "api"), None)
-        self.sessions = data["sessions"]
-
-    def _migrate(self, data_dir: Path, env_path: Path | None) -> dict:
-        env = dotenv_values(env_path, encoding="utf-8") if env_path and env_path.is_file() else {}
-        legacy = read_json(data_dir / "profiles.json", {}) or {}
-        limits_file = data_dir / "limits.json"
-        limits = read_json(limits_file, {}) or {}
-        conversations = data_dir / "conversations"
-        legacy_keys = {match.group(1) for key in env if (match := re.fullmatch(r"PROFILE_(\d+)_(?:NAME|TOKEN|DESKTOP|EMAIL)", key))}
-        system = system_account("claude")
-        ids = {}
-        items = []
-        if legacy or legacy_keys or "windows" in limits or any(str(k).isdigit() for k in limits):
-            ids["1"] = system.id
-        for key in sorted(legacy_keys | ids.keys(), key=int):
-            prefix = f"PROFILE_{key}_"
-            name, token, desktop, email = [(env.get(prefix + k) or "").strip() for k in ("NAME", "TOKEN", "DESKTOP", "EMAIL")]
-            metadata = {"desktop": tuple(p.strip() for p in desktop.split(";") if p.strip()), "email": email or None}
-            if key == "1":
-                items.append(replace(system, name=name or system.name, **metadata))
-            elif token:
-                ids[key] = f"c_legacy_{key}"
-                items.append(Account(ids[key], "claude", name or f"Профиль {key}", "token", token=token, **metadata))
-        default = ids.get(str(legacy.get("active")), ids.get("1"))
-        sessions = {sid: ids.get(str(old), default) for sid, old in (legacy.get("sessions") or {}).items() if default}
-        if "windows" in limits:
-            limits = {system.id: limits}
-        else:
-            limits = {ids.get(str(old), default) if str(old).isdigit() else old: value for old, value in limits.items()}
-        if limits_file.exists() and limits:
-            save_json(limits_file, limits)
-        for path in conversations.glob("*.json"):
-            chat = read_json(path)
-            if not isinstance(chat, dict) or "profile" not in chat:
-                continue
-            old = str(chat["profile"])
-            if old.isdigit():
-                chat["profile"] = ids.get(old, default or system.id)
-            chat.setdefault("accounts", {}).setdefault("claude", chat["profile"])
-            save_json(path, chat)
-        data = {"accounts": [asdict(a) for a in items], "default": {"claude": default, "codex": None}, "sessions": sessions}
-        save_json(self.path, data)
-        return data
 
     def _save(self) -> None:
-        save_json(self.path, {"accounts": [asdict(a) for a in self.items.values()],
-                              "default": self.defaults, "sessions": self.sessions})
+        self.repository.save(self.items.values(), self.defaults, self.sessions)
 
     def require(self, account_id: str, engine: str | None = None) -> Account:
         account = self.items.get(account_id)
@@ -521,7 +379,7 @@ class Accounts:
 
     @staticmethod
     def _provider_models(base_url: str, token: str) -> list[dict]:
-        from .providers import ApiError, fetch_models
+        from .integrations.providers import ApiError, fetch_models
 
         try:
             models = fetch_models(base_url, token)
@@ -536,7 +394,7 @@ class Accounts:
         return models
 
     async def create_api(self, name: str, base_url: str, token: str) -> Account:
-        from .providers import normalize_url
+        from .integrations.providers import normalize_url
 
         name, base_url, token = self.valid_name(name), normalize_url(base_url), token.strip()
         if not token:

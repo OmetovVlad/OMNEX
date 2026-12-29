@@ -64,7 +64,7 @@ state.jobs["claude"].create({"name": "Claude сводка", "cwd": TEMP.name, "p
                             "schedule": {"kind": "daily", "time": "08:00"}})
 
 # API-провайдер и задание на нём: модели берутся из списка провайдера, запуск — общий чат.
-with patch("app.providers.fetch_models", return_value=[
+with patch("app.integrations.providers.fetch_models", return_value=[
         {"value": "openrouter/sonoma", "displayName": "Sonoma"},
         {"value": "openrouter/auto", "displayName": "Auto"}]):
     api_account = asyncio.run(state.mgr.accounts.create_api("OpenRouter", "https://openrouter.ai/api/v1", "smoke-token"))

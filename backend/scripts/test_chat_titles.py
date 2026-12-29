@@ -18,7 +18,7 @@ from app import chat_titles
 from app.api.router.v1.sessions import rename, Rename
 from app.config import Config
 from app.conversations import Conversations
-from app.providers import ApiError, complete_text
+from app.integrations.providers import ApiError, complete_text
 from app.runner import Conn, Manager
 
 
@@ -90,7 +90,7 @@ class CompleteTextTests(unittest.IsolatedAsyncioTestCase):
             return httpx2.Response(200, json={"choices": [{"message": {"content": "  Готово  "}}]})
 
         client = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
-        with patch("app.providers.httpx2.AsyncClient", return_value=client):
+        with patch("app.integrations.providers.httpx2.AsyncClient", return_value=client):
             text = await complete_text("anthropic", "https://example.test", "token", "claude-haiku",
                                        "sys", "prompt", max_tokens=64, timeout=5)
         self.assertEqual(text, "  Готово  ")

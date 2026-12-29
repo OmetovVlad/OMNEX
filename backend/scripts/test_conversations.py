@@ -268,7 +268,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         with (patch("app.skills.CODEX_USER_DIR", user),
               patch("app.skills.CODEX_LEGACY_DIR", project / "legacy-skills"),
               patch("app.skills.USER_DIR", project / "claude-skills"),
-              patch("app.providers.fetch_models", return_value=[{"value": "vendor/model"}]),
+              patch("app.integrations.providers.fetch_models", return_value=[{"value": "vendor/model"}]),
               patch("app.providers.stream_step", side_effect=stream_step)):
             await self.mgr.accounts.create_api("OpenRouter", "https://provider.test/v1", "test-token")
             self.chat.select("api")
