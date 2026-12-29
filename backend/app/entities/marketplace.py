@@ -339,3 +339,10 @@ def parse_manifest(raw: bytes):
     if json.loads(raw).get("schema_version") == 2:
         return MANIFEST_V2.validate_json(raw)
     return MANIFEST.validate_json(raw)
+
+
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class CommitIn(BaseModel):
+    commit: str = Field(pattern=SHA.pattern)

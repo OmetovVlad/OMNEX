@@ -24,9 +24,9 @@ from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
 import psutil
-from pydantic import BaseModel, Field
 
 from app.core import exceptions as errors
+from app.entities.argus import InstallIn, LaunchIn, SettingsIn, StopProcessIn
 from app.integrations.argus_processes import Processes
 
 from . import addons, marketplace
@@ -503,11 +503,6 @@ def get_status() -> dict:
     return status()
 
 
-class SettingsIn(BaseModel):
-    enabled: bool | None = None
-    mcp: bool | None = None
-    autostart: bool | None = None
-
 
 def put_settings(body: SettingsIn) -> dict:
     if body.enabled and (reason := unsupported()):
@@ -526,9 +521,6 @@ def put_settings(body: SettingsIn) -> dict:
     addons.on_change()  # Codex перезапустит app-server и подхватит или уберёт MCP Argus
     return status()
 
-
-class InstallIn(BaseModel):
-    mode: Literal["portable", "setup"]
 
 
 def install(body: InstallIn) -> dict:
@@ -556,9 +548,6 @@ def _same(proc: psutil.Process, path: Path) -> bool:
     except (psutil.Error, OSError):
         return False
 
-
-class LaunchIn(BaseModel):
-    window: bool = False
 
 
 def start(body: LaunchIn) -> dict:
@@ -625,12 +614,6 @@ def _process_access() -> Processes:
 def processes() -> list[dict]:
     return _process_access().rows()
 
-
-class StopProcessIn(BaseModel, extra="forbid", strict=True):
-    pid: int = Field(gt=4, le=0xFFFFFFFF)
-    name: str = Field(min_length=1, max_length=255)
-    started: str = Field(pattern=r"^[0-9]{1,20}$")
-    confirmed: bool
 
 
 def stop_process(body: StopProcessIn) -> dict:
