@@ -310,7 +310,7 @@ class ChatAccountTests(unittest.IsolatedAsyncioTestCase):
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch.dict(acc.SYSTEM_DIR, self.shared),
                         patch("app.accounts.Path.home", return_value=root / "home"),
-                        patch("app.runner.cli_binary", return_value="claude"),
+                        patch("app.runtime.claude.cli_binary", return_value="claude"),
                         patch("app.runner.sessinfo.get_session_info", return_value=None),
                         patch.object(sdk, "ClaudeSDKClient", FakeClient),
                         # иначе ради названия чата запустится настоящий Claude Code

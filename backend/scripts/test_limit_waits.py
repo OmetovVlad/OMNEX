@@ -124,7 +124,7 @@ class LimitWaitTests(unittest.IsolatedAsyncioTestCase):
                               cli_path=None, idle_timeout=60)
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch("app.runner.sdk.ClaudeSDKClient", LimitedCLI),
-                        patch("app.runner.cli_binary", return_value="claude"),
+                        patch("app.runtime.claude.cli_binary", return_value="claude"),
                         patch("app.runner.sessinfo.get_session_info", return_value=None),
                         patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
                         patch("app.accounts.Accounts.prepare")]
