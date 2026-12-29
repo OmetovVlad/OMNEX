@@ -13,3 +13,8 @@ class ConversationRecord(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     items: list[dict]
     agents: dict[str, AgentReference]
+
+
+class SessionFolder(BaseModel):
+    cwd: str | None = None
+    projectId: str | None = None

@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import builtins
 import asyncio
 import copy
 import json
@@ -363,7 +364,7 @@ class Registry:
         except Exception:
             log.exception("Исполнители: рассылка")
 
-    def session_children(self, sid: str) -> list[str]:
+    def session_children(self, sid: str) -> builtins.list[str]:
         convs = getattr(self.mgr, "conversations", None)
         chat = convs.get(sid) if convs is not None else None
         return [a["sid"] for a in chat.data["agents"].values()] if chat else [sid]

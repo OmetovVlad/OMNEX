@@ -228,7 +228,7 @@ class ProjectSessionTests(unittest.TestCase):
 
         with patch.object(sessinfo, "list_sessions", return_value=[FakeInfo()]), \
              patch.object(self.mgr.codex, "list", return_value=[]), \
-             patch.object(self.mgr.accounts, "_scan_desktop", return_value=None), \
+             patch.object(self.mgr.accounts, "scan_desktop", return_value=None), \
              patch.object(self.scenarios, "session_links", return_value={}), \
              patch.object(self.mgr.agents, "session_children", return_value=set()), \
              patch.object(self.mgr.agents, "subagent_sessions", return_value={}):
