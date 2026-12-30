@@ -9,12 +9,18 @@ export type CacheSettings = { enabled: boolean; images: boolean; limitMB: number
 export type CacheStats = { bytes: number; mediaBytes: number; chats: number; lastSync: number; available: boolean }
 
 const SETTINGS_KEY = 'chatCache:settings:v1'
+const SCOPE_KEY = 'chatCache:scope:v1'
 const DB_NAME = 'omnex-chat-cache'
 const DEFAULTS: CacheSettings = { enabled: true, images: true, limitMB: 100 }
 /** Мета-описания тел записей; вытеснение по дате обращения работает только по ним. */
 type MetaRec = { kind: 'list' | 'history' | 'media'; sid: string; bytes: number; at: number }
 
-let scope: string | null = null
+/** Привязка последнего успешного входа: нужна, чтобы открыть сохранённый чат до ответа сети. */
+export function savedCacheScope(): string | null {
+  try { return localStorage.getItem(SCOPE_KEY) || null } catch { return null }
+}
+
+let scope: string | null = savedCacheScope()
 /** Растёт при смене scope и очистке: асинхронные операции прошлой эпохи сами отсеиваются. */
 let epoch = 0
 let dbPromise: Promise<IDBDatabase | null> | undefined
@@ -47,9 +53,14 @@ export function cacheActive(): boolean {
   return scope !== null && cacheSettings().enabled
 }
 
-/** Вызывает store при входе/выходе: смена scope объявляет отложенные записи старого недействительными. */
+/** Вызывает store при входе/выходе: смена scope объявляет отложенные записи старого недействительными.
+ *  Scope хранится в localStorage: при следующем открытии офлайн кэш уже привязан к пользователю. */
 export function setCacheScope(next: string | null) {
   const value = next || null
+  try {
+    if (value) localStorage.setItem(SCOPE_KEY, value)
+    else localStorage.removeItem(SCOPE_KEY)
+  } catch { /* без localStorage останется кэш до перезагрузки */ }
   if (value === scope) return
   scope = value
   epoch++

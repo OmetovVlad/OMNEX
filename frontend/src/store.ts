@@ -5,7 +5,7 @@ import { ACTIVE, focusAgent, handleAgentsMessage } from './agents'
 import { ATTACH_MARK, fileSize, saveSessionFiles, type Uploaded } from './lib/files'
 import { draftTitle, loadDrafts, saveDrafts, type Draft } from './lib/drafts'
 import type { Attachment } from './lib/images'
-import { cacheActive, clearCache, forgetHistory, readHistory, readList, setCacheScope, writeHistory, writeList, type CachedHistory, type CachedList } from './lib/chat-cache'
+import { cacheActive, clearCache, forgetHistory, readHistory, readList, savedCacheScope, setCacheScope, writeHistory, writeList, type CachedHistory, type CachedList } from './lib/chat-cache'
 import { notifyChatSnapshot, receiveChatMedia, resetChatMedia } from './lib/chat-media'
 import { applyItemTokens, applyListDelta, mergeHistoryItems, parseDelta, parseFullSync, readSnapshotCache } from './lib/chat-sync'
 import { haptic, tg } from './lib/telegram'
@@ -82,7 +82,8 @@ function savedEngine(): AgentEngine {
 }
 
 export const useStore = create<Store>(() => ({
-  auth: 'unknown',
+  // Сохранённый scope = прошлый успешный вход: показываем устройство сразу, вход проверим в фоне.
+  auth: savedCacheScope() ? 'in' : 'unknown',
   totp: false,
   conn: 'offline',
   meta: null,
@@ -167,7 +168,7 @@ export function closeToast() {
 
 // ---------- офлайн-кеш списков и историй ----------
 /** Привязка кеша к пользователю сервера из chatCacheScope успешного входа; null — старый сервер или выход. */
-let cacheScope: string | null = null
+let cacheScope: string | null = savedCacheScope()
 /** Неизменяемые базы историй: sid → последний склеенный серверный снимок; отдельно от views. */
 const historyBases = new Map<string, CachedHistory>()
 /** Sid с прочитанной базой (даже пустой): до resync IndexedDB не перечитываем. */
@@ -180,6 +181,25 @@ let dataEpoch = 0
 let listReady: Promise<void> = Promise.resolve()
 /** Первый hello список не повторяет — его загружает start; переподключения повторяют. */
 let helloSeen = false
+
+/** Небольшой снимок метаданных для первого кадра офлайн: проекты, meta и подсказки папок. */
+const BOOT_KEY = 'chatCache:boot:v1'
+type CachedBoot = { scope: string; meta: Meta; projects: Project[]; knownFolders: KnownFolder[] }
+
+function readCachedBoot(): CachedBoot | null {
+  if (!cacheScope) return null
+  try {
+    const value = JSON.parse(localStorage.getItem(BOOT_KEY) || 'null')
+    if (!value || value.scope !== cacheScope || !value.meta || !Array.isArray(value.projects) || !Array.isArray(value.knownFolders)) return null
+    return value as CachedBoot
+  } catch { return null }
+}
+
+function writeCachedBoot(meta: Meta, projects: Project[], knownFolders: KnownFolder[]) {
+  if (!cacheScope || !cacheActive()) return
+  try { localStorage.setItem(BOOT_KEY, JSON.stringify({ scope: cacheScope, meta, projects, knownFolders })) }
+  catch { /* localStorage переполнен — чаты всё равно откроются без проектов */ }
+}
 
 /** Синхронный выход из кеша пользователя: состояние и scope отпускаем сразу,
  *  clearCache захватывает scope сам и добирает IndexedDB в фоне. */
@@ -194,6 +214,7 @@ function resetChatCache() {
   historyBases.clear()
   baseLoaded.clear()
   sessionsRequest++
+  try { localStorage.removeItem(BOOT_KEY) } catch { /* нечего очищать */ }
   void clearCache()
   setCacheScope(null)
 }
@@ -259,12 +280,36 @@ async function checkAuthOnce() {
       toast(e.message || 'Не удалось войти через Telegram')
     }
   }
+  // Прошлый вход сохранён: интерфейс и кэш уже на экране, /auth/me лишь подтверждает вход в фоне.
+  const optimistic = get().auth === 'in' && !!cacheScope
+  if (optimistic) start()
   try {
     const me = await api<{ authenticated: boolean; totp: boolean; chatCacheScope?: string }>('/api/auth/me')
-    set({ auth: me.authenticated ? 'in' : 'out', totp: me.totp })
-    cacheScope = me.authenticated ? me.chatCacheScope ?? null : null
-    if (me.authenticated) start()
-  } catch {
+    if (!me.authenticated) {
+      onAuthLost()
+      return
+    }
+    const nextScope = me.chatCacheScope ?? null
+    if (optimistic && nextScope === cacheScope) {
+      set({ totp: me.totp })
+      return
+    }
+    if (optimistic) {
+      // Сервер теперь привязан к другому пользователю/конфигурации: старый кэш не показываем.
+      socket?.close()
+      socket = null
+      resetChatCache()
+      set({ views: {}, sessions: [], current: null })
+    }
+    cacheScope = nextScope
+    set({ auth: 'in', totp: me.totp })
+    start()
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      onAuthLost()
+      return
+    }
+    if (optimistic) return // сети нет или она очень медленная: остаёмся на сохранённом
     set({ auth: 'out' })
     toast('Сервер на ПК недоступен')
   }
@@ -299,23 +344,38 @@ async function start() {
   const epoch = ++dataEpoch
   helloSeen = false
   setCacheScope(cacheScope)
+  const boot = readCachedBoot()
+  if (boot) {
+    set({ meta: boot.meta, knownFolders: boot.knownFolders })
+    applyProjects(boot.projects)
+  }
   connect()
   refreshAccounts().catch((e) => {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   })
   listReady = restoreCachedList() // первый запрос списка ждёт кеш, чтобы сразу уйти на since
-  try {
-    const [meta, projects, knownFolders] = await Promise.all([
-      api<Meta>('/api/meta'), api<Project[]>('/api/projects'), api<KnownFolder[]>('/api/projects/known-folders'),
-    ])
-    set({ meta, knownFolders })
-    applyProjects(projects)
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 401) onAuthLost()
-  }
-  if (epoch !== dataEpoch || get().auth !== 'in') return // выход между запросами — запоздалый старт не продолжаем
+  // Открытый из сохранённого списка чат показываем до ответа сети.
+  void listReady.then(() => {
+    if (epoch !== dataEpoch || get().auth !== 'in') return
+    selectFromHash()
+  }).catch(() => {})
+  // Сеть догружаем параллельно с показом кэша: медленный /api/meta не задерживает список и чат.
+  void (async () => {
+    try {
+      const [meta, projects, knownFolders] = await Promise.all([
+        api<Meta>('/api/meta'), api<Project[]>('/api/projects'), api<KnownFolder[]>('/api/projects/known-folders'),
+      ])
+      if (epoch !== dataEpoch || get().auth !== 'in') return
+      set({ meta, knownFolders })
+      applyProjects(projects)
+      writeCachedBoot(meta, projects, knownFolders)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onAuthLost()
+    }
+  })()
+  if (epoch !== dataEpoch || get().auth !== 'in') return
   void loadScenarios()
-  await Promise.all([refreshSessions(), loadJobs()])
+  await Promise.allSettled([refreshSessions(), loadJobs()])
   if (epoch !== dataEpoch || get().auth !== 'in') return
   selectFromHash()
 }
@@ -458,11 +518,19 @@ async function subscribeChat(sid: string, forceFull = false) {
   const ws = socket
   const stale = () => subscribeOrder.get(sid) !== order || epoch !== dataEpoch || socket !== ws || get().auth !== 'in' || get().current !== sid
   // у нового черновика базы нет и IDB не ждём — подписка уходит сразу с cache:{}
+  let cachedHistory: CachedHistory | null = null
   if (!forceFull && !get().drafts[sid] && cacheActive() && !baseLoaded.has(sid)) {
-    const cached = await readHistory(sid)
+    cachedHistory = await readHistory(sid)
     if (stale()) return
-    if (cached) historyBases.set(sid, cached)
+    if (cachedHistory) historyBases.set(sid, cachedHistory)
     baseLoaded.add(sid)
+  }
+  // Без сети или пока снимок в пути показываем сохранённую историю; снимок заменит её склейкой.
+  if (cachedHistory && get().current === sid) {
+    const view = get().views[sid]
+    if (view && !view.loaded) {
+      set({ views: { ...get().views, [sid]: { ...view, items: cachedHistory.items, loaded: true } } })
+    }
   }
   if (stale() || socket?.readyState !== WebSocket.OPEN) return
   const msg: Record<string, unknown> = { op: 'subscribe', sid, cwd: get().drafts[sid]?.cwd }
