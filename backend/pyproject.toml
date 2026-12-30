@@ -1,0 +1,31 @@
+[tool.pytest.ini_options]
+testpaths = ["tests", "scripts"]
+# The excluded entry points need an external server, a paid CLI session or Playwright.
+addopts = """
+--ignore=scripts/test_fs.py --ignore=scripts/test_effort.py --ignore=scripts/test_caps.py
+--ignore=scripts/test_skills.py --ignore=scripts/test_codex_app.py
+--ignore=scripts/test_browser.py --ignore=scripts/test_browser_uploads.py
+"""
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+asyncio_mode = "strict"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.12"
+files = [
+    "app/entities", "app/repositories", "app/services/projects.py",
+    "app/services/accounts.py", "app/services/authentication.py", "app/services/files.py",
+    "app/services/usage.py", "app/services/jobs.py", "app/services/scenarios.py",
+    "app/runtime/events.py", "app/services/project_sessions.py",
+    "app/services/sessions.py", "app/services/session_queries.py",
+    "app/services/skills.py", "app/services/limits.py", "app/services/mcp.py",
+]
+follow_imports = "silent"
+check_untyped_defs = true

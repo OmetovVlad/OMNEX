@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING
 import claude_agent_sdk as sdk
 
 from .accounts import NO_WINDOW, cli_binary, kill_process
-from .providers import ApiError, complete_text, model_list, protocol_for
+from .integrations.providers import ApiError, complete_text, protocol_for
+from .providers import model_list
 
 if TYPE_CHECKING:
     from .runner import Manager

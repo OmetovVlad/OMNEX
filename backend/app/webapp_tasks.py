@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import logging
 import os
 import time
@@ -17,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 
+from .repositories.jobs import JobRepository
 from .codex import CODEX_MODES
 from .config import PERMISSION_MODES
 
@@ -98,14 +98,12 @@ class WebAppTasks:
         if engine not in ENGINES:
             raise ValueError(f"Неизвестный агент заданий: {engine}")
         self.cfg, self.mgr, self.engine = cfg, mgr, engine
-        self.path = cfg.data_dir / f"{engine}-jobs.json"
+        self.repository = JobRepository(cfg.data_dir, engine)
         self._task = None
-        self.tasks = json.loads(self.path.read_text("utf-8")) if self.path.exists() else []
+        self.tasks = self.repository.load()
 
     def _save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.tasks, ensure_ascii=False, indent=2), "utf-8")
-        tmp.replace(self.path)
+        self.repository.save(self.tasks)
         self.mgr.publish_all({"type": "jobs_changed"})
 
     @staticmethod

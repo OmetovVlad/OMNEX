@@ -135,7 +135,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         cfg.data_dir.mkdir()
         (cfg.data_dir / "models.json").write_text(json.dumps(CLAUDE_MODELS), "utf-8")
-        for p in (patch("app.runner.cli_binary", return_value="claude"),
+        for p in (patch("app.runtime.claude.cli_binary", return_value="claude"),
                   patch("app.runner.sessinfo.get_session_info", return_value=None),
                   patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
                   patch("app.runner.codex_models", return_value=CODEX_MODELS),
@@ -396,14 +396,14 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.mgr.codex.save(data)
         self.assertNotIn(sid, self.mgr.running())
         self.assertNotIn(sid, {a["sid"] for a in self.mgr.activity.snapshot()["agents"]})
-        with patch.dict(os.environ, {"DATA_DIR": str(self.root / "main-data")}):
-            from app import main
+        from app.services.session_queries import SessionQueryService
+
         claude = SimpleNamespace(session_id=sid, cwd=str(self.folder))
-        with patch.object(main, "mgr", self.mgr), patch.object(main, "cfg", self.cfg), \
-                patch.object(main.sessinfo, "list_sessions", return_value=[claude]), \
-                patch.object(main, "_job_links", return_value={}), \
-                patch.object(main.scenarios, "session_links", return_value={}):
-            listed = {s["id"] for s in await main.sessions()}
+        scenarios = SimpleNamespace(session_links=lambda: {})
+        query = SessionQueryService(self.cfg, self.mgr, {}, scenarios)
+        with patch("app.sessinfo.list_sessions", return_value=[claude]), \
+                patch("app.services.session_queries._job_links", return_value={}):
+            listed = {s["id"] for s in await query.list_sessions(None, None, None)}
         self.assertIn("chat", listed)
         self.assertNotIn(sid, listed)
         self.assertEqual(self.mgr.session_folders(sid), self.mgr.session_folders("chat"))

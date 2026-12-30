@@ -11,7 +11,8 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="project-sessions-data
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
-from app import main
+from app import main, sessinfo
+from app.api.dependencies import require_auth
 from app.config import Config
 from app.runner import Manager
 
@@ -30,13 +31,11 @@ class ProjectSessionTests(unittest.TestCase):
                                    model=None, permission_mode="default")
         self.cfg.path_allowed = lambda path: Config.path_allowed(self.cfg, path)
         self.mgr = Manager(self.cfg)
-        self.patchers = [patch.object(main, "mgr", self.mgr), patch.object(main, "cfg", self.cfg)]
-        for patcher in self.patchers:
-            patcher.start()
-        self.addCleanup(lambda: [p.stop() for p in reversed(self.patchers)])
-        main.app.dependency_overrides[main.require_auth] = lambda: None
-        self.addCleanup(lambda: main.app.dependency_overrides.clear())
-        self.client = TestClient(main.app)
+        self.scenarios = SimpleNamespace(session_links=lambda: {})
+        jobs = {k: SimpleNamespace(run_links=lambda *args: {}) for k in ("claude", "codex", "api")}
+        app = main.create_app(SimpleNamespace(cfg=self.cfg, mgr=self.mgr, jobs=jobs, scenarios=self.scenarios))
+        app.dependency_overrides[require_auth] = lambda: None
+        self.client = TestClient(app)
         self.project = self.mgr.projects.create("Alpha", [str(self.a), str(self.b)])
         self.other = self.mgr.projects.create("Gamma", [str(self.c)])
 
@@ -172,7 +171,7 @@ class ProjectSessionTests(unittest.TestCase):
             created_at = 1
             git_branch = None
 
-        with patch.object(main.sessinfo, "get_session_info", return_value=FakeInfo()), \
+        with patch.object(sessinfo, "get_session_info", return_value=FakeInfo()), \
              patch.object(self.mgr, "_load", return_value=([{"kind": "user", "id": "u1", "text": "привет"}], FakeInfo())):
             response = self.client.patch(f"/api/sessions/{sid}/folder", json={"projectId": self.project["id"]})
         self.assertEqual(response.status_code, 200, response.text)
@@ -191,7 +190,7 @@ class ProjectSessionTests(unittest.TestCase):
         for sid in (plain, in_project):
             chat = self.mgr.conversations.get(sid)
             chat.items.append({"kind": "user", "id": "u1", "text": "hi"})
-        with patch.object(main.sessinfo, "list_sessions", return_value=[]):
+        with patch.object(sessinfo, "list_sessions", return_value=[]):
             rows = self.client.get("/api/sessions").json()
             by_id = {row["id"]: row for row in rows}
             self.assertIsNone(by_id[plain]["projectId"])
@@ -211,7 +210,7 @@ class ProjectSessionTests(unittest.TestCase):
         hidden = self.client.post("/api/sessions", json={"engine": "claude", "cwd": str(self.c)}).json()
         self.assertIsNone(hidden["projectId"])
         self.mgr.conversations.get(hidden["id"]).items.append({"kind": "user", "id": "u1", "text": "hi"})
-        with patch.object(main.sessinfo, "list_sessions", return_value=[]):
+        with patch.object(sessinfo, "list_sessions", return_value=[]):
             rows = {row["id"]: row for row in self.client.get("/api/sessions").json()}
         self.assertIsNone(rows[hidden["id"]]["projectId"])
 
@@ -227,10 +226,10 @@ class ProjectSessionTests(unittest.TestCase):
             created_at = 1
             git_branch = None
 
-        with patch.object(main.sessinfo, "list_sessions", return_value=[FakeInfo()]), \
+        with patch.object(sessinfo, "list_sessions", return_value=[FakeInfo()]), \
              patch.object(self.mgr.codex, "list", return_value=[]), \
-             patch.object(self.mgr.accounts, "_scan_desktop", return_value=None), \
-             patch.object(main.scenarios, "session_links", return_value={}), \
+             patch.object(self.mgr.accounts, "scan_desktop", return_value=None), \
+             patch.object(self.scenarios, "session_links", return_value={}), \
              patch.object(self.mgr.agents, "session_children", return_value=set()), \
              patch.object(self.mgr.agents, "subagent_sessions", return_value={}):
             rows = self.client.get("/api/sessions").json()

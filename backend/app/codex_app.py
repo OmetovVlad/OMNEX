@@ -35,7 +35,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .accounts import NO_WINDOW, kill_process
-from . import addons, orchestrator
+from app.services import addons
+from . import orchestrator
 from .codex import CODEX_HOME, CodexWorker, _codex_cmd, orchestrator_settings, webapp_mcp_args
 
 if TYPE_CHECKING:

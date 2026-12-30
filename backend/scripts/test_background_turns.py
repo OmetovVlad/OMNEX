@@ -122,7 +122,7 @@ class BackgroundTurnTests(unittest.IsolatedAsyncioTestCase):
         cfg = SimpleNamespace(data_dir=root, project_roots=(str(root),), model=None, permission_mode="default",
                               cli_path=None, idle_timeout=30.0)
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
-        self.patches = [patch("app.runner.cli_binary", return_value="claude"),
+        self.patches = [patch("app.runtime.claude.cli_binary", return_value="claude"),
                         patch("app.runner.sessinfo.get_session_info", return_value=None),
                         patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
                         patch.object(sdk, "ClaudeSDKClient", FakeCLI)]

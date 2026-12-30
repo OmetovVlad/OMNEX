@@ -49,7 +49,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                 prefs=SimpleNamespace(get=lambda sid: dict(prefs)),
                 account_for=lambda *args: system_account("claude"), accounts=SimpleNamespace(prepare=lambda _: None),
                 publish=lambda *args: None, publish_all=lambda *args: None, worker_done=lambda w: None, hooks=None)
-            with patch("app.runner.sdk.ClaudeSDKClient", Client), patch("app.runner.cli_binary", return_value="claude"):
+            with patch("app.runner.sdk.ClaudeSDKClient", Client), patch("app.runtime.claude.cli_binary", return_value="claude"):
                 w = Worker(mgr, "test", directory, new=True, base=[])
                 w.send("first", [])
                 await asyncio.wait_for(started.wait(), 1)

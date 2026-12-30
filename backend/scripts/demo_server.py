@@ -105,11 +105,14 @@ make_projects()
 from test_conversations import FakeWorker  # noqa: E402
 
 from app import accounts as accounts_module, auth, main  # noqa: E402
+from app.bootstrap import initialize
+from app import sessinfo
+state = initialize(main.app)
 
 patch.object(accounts_module, "probe", return_value=("ok", "you@example.com")).start()
-main.sessinfo.list_sessions = lambda *args: []
-main.sessinfo.get_session_info = lambda *args: None
-main.mgr.codex_limits.get = AsyncMock(return_value=None)
+sessinfo.list_sessions = lambda *args: []
+sessinfo.get_session_info = lambda *args: None
+state.mgr.codex_limits.get = AsyncMock(return_value=None)
 patch("app.runner.Worker", FakeWorker).start()
 patch("app.runner.CodexWorker", FakeWorker).start()
 
@@ -184,7 +187,7 @@ OTHER_CHATS = [
 
 
 def add_chat(sid, folder, engine, title, items, minutes_ago, model):
-    chat = main.mgr.conversations.create(sid, str(PROJECTS / folder), engine, items)
+    chat = state.mgr.conversations.create(sid, str(PROJECTS / folder), engine, items)
     stamp = int((time.time() - minutes_ago * 60) * 1000)
     chat.data.update(title=title, created=stamp - 600_000, updated=stamp)
     chat.data["agents"][engine]["state"] = {"context": 46_000, "model": model}
@@ -200,7 +203,7 @@ for job in ({"name": "Утренний отчёт по ошибкам", "prompt"
             {"name": "Проверка зависимостей", "prompt": "Найди устаревшие и уязвимые пакеты.",
              "cwd": str(PROJECTS / "acme-shop"), "schedule": {"kind": "weekly", "days": [0], "time": "10:00"}}):
     try:
-        main.jobs["codex"].create(job)
+        state.jobs["codex"].create(job)
     except Exception as exc:  # задания — только для красоты, без них демо работает
         print("demo job skipped:", exc)
 
@@ -208,7 +211,7 @@ for job in ({"name": "Утренний отчёт по ошибкам", "prompt"
 @asynccontextmanager
 async def lifespan(app):
     yield
-    await main.mgr.shutdown()
+    await state.mgr.shutdown()
     TEMP.cleanup()
 
 
@@ -218,7 +221,7 @@ app = FastAPI(lifespan=lifespan)
 @app.get("/demo-login")
 def login(chat: str = "promo-codes"):
     response = RedirectResponse(f"/#/s/{chat}")
-    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 86400, mfa=True),
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 86400, mfa=True),
                         httponly=True)
     return response
 

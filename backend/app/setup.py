@@ -14,7 +14,7 @@ import os
 import secrets
 
 from .auth import hash_password, new_totp_secret, totp_uri
-from .config import ENV_PATH, ROOT
+from .config import ENV_PATH, ROOT, load_environment
 
 
 def update_env(values: dict[str, str]) -> None:
@@ -56,6 +56,7 @@ def print_totp(secret: str, user: str) -> None:
 
 
 def main() -> None:
+    load_environment()
     ap = argparse.ArgumentParser()
     ap.add_argument("--user")
     ap.add_argument("--password", help="лучше не указывать: спросит без отображения")

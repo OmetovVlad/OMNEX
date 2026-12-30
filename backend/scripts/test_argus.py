@@ -15,10 +15,15 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import addons, argus, argus_processes
+from app.core.exceptions import AppError
+from app.api.exception_handlers import STATUS_CODES
+from app.services import addons, argus
+from app.integrations import argus_processes
+from app.api.router.v1.argus import router
+from app.api.exception_handlers import register_exception_handlers
 
 OVERVIEW = {"cpu": {"name": "Test CPU", "usagePercent": 12.5}, "memory": {"usedMiB": 4096, "totalMiB": 16384, "usedPercent": 25.0},
             "gpus": [], "disks": [], "networkAdapters": [], "processes": {"count": 100}}
@@ -162,7 +167,8 @@ class ProcessApiTests(Base):
     def setUp(self):
         super().setUp()
         app = FastAPI()
-        app.include_router(argus.router)
+        register_exception_handlers(app)
+        app.include_router(router, prefix="/api")
         self.client = TestClient(app)
         self.body = {"pid": 8532, "name": "sample.exe", "started": "134423466081894538", "confirmed": True}
 
@@ -204,14 +210,14 @@ class WindowsProcessTests(unittest.TestCase):
                 processes = argus_processes.Processes()
                 row = next(r for r in processes.rows() if r["pid"] == child.pid)
                 self.assertTrue(row["blocked"])
-                with self.assertRaises(HTTPException) as error:
+                with self.assertRaises(AppError) as error:
                     processes.stop(child.pid, row["name"], row["started"])
-                self.assertEqual(error.exception.status_code, 403)
+                self.assertEqual(STATUS_CODES[type(error.exception)], 403)
                 processes.protected.remove(child.pid)
                 for name, started in [(row["name"], "0"), ("another.exe", row["started"])]:
-                    with self.assertRaises(HTTPException) as error:
+                    with self.assertRaises(AppError) as error:
                         processes.stop(child.pid, name, started)
-                    self.assertEqual(error.exception.status_code, 409)
+                    self.assertEqual(STATUS_CODES[type(error.exception)], 409)
                     self.assertIsNone(child.poll())
                 if next(r for r in processes.rows() if r["pid"] == child.pid)["blocked"]:
                     self.skipTest("Тестовый Python запущен с повышенными правами или из папки Windows")

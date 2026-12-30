@@ -95,7 +95,7 @@ class ApiModelTests(Sandbox):
     def test_manual_model_survives_refresh_and_can_be_selected(self):
         model_id = "~vendor/model:free"
         store = Accounts(self.data)
-        with patch("app.providers.fetch_models", return_value=[{"value": "catalog-model"}]) as fetch:
+        with patch("app.integrations.providers.fetch_models", return_value=[{"value": "catalog-model"}]) as fetch:
             account = asyncio.run(store.create_api("Provider", "https://provider.test/v1", "test-token"))
             store.set_api_model(account.id, f" {model_id} ", True)
             store.set_api_model(account.id, model_id, True)
@@ -127,7 +127,7 @@ class ApiModelTests(Sandbox):
 
     def test_api_provider_can_be_default(self):
         store = Accounts(self.data)
-        with patch("app.providers.fetch_models", return_value=[{"value": "catalog-model"}]):
+        with patch("app.integrations.providers.fetch_models", return_value=[{"value": "catalog-model"}]):
             first = asyncio.run(store.create_api("Tooken Club", "https://tooken.test/v1", "token-1"))
             second = asyncio.run(store.create_api("OpenRouter", "https://openrouter.ai/api/v1", "token-2"))
         # Первый добавленный провайдер становится основным, затем его можно сменить.
@@ -142,7 +142,7 @@ class ApiModelTests(Sandbox):
 
     def test_manual_model_rejects_invalid_ids_and_non_api_accounts(self):
         store = Accounts(self.data)
-        with patch("app.providers.fetch_models", return_value=[{"value": "catalog-model"}]):
+        with patch("app.integrations.providers.fetch_models", return_value=[{"value": "catalog-model"}]):
             account = asyncio.run(store.create_api("Provider", "https://provider.test/v1", "test-token"))
         for model_id in ("", "two words", "a\x00b", "default", "x" * 257):
             with self.subTest(model_id=model_id), self.assertRaises(ValueError):
@@ -310,7 +310,7 @@ class ChatAccountTests(unittest.IsolatedAsyncioTestCase):
         cfg.path_allowed = lambda path: Config.path_allowed(cfg, path)
         self.patches = [patch.dict(acc.SYSTEM_DIR, self.shared),
                         patch("app.accounts.Path.home", return_value=root / "home"),
-                        patch("app.runner.cli_binary", return_value="claude"),
+                        patch("app.runtime.claude.cli_binary", return_value="claude"),
                         patch("app.runner.sessinfo.get_session_info", return_value=None),
                         patch.object(sdk, "ClaudeSDKClient", FakeClient),
                         # иначе ради названия чата запустится настоящий Claude Code

@@ -52,9 +52,12 @@ from test_conversations import FakeWorker
 
 # Accounts are migrated inside the temporary DATA_DIR; no CLI login is needed.
 from app import main, auth
-main.sessinfo.list_sessions = lambda *args: []
-main.sessinfo.get_session_info = lambda *args: None
-main.mgr.codex_limits.get = AsyncMock(return_value=None)
+from app.bootstrap import initialize
+from app import sessinfo
+state = initialize(main.app)
+sessinfo.list_sessions = lambda *args: []
+sessinfo.get_session_info = lambda *args: None
+state.mgr.codex_limits.get = AsyncMock(return_value=None)
 patch('app.runner.Worker', FakeWorker).start()
 patch('app.runner.CodexWorker', FakeWorker).start()
 
@@ -62,7 +65,7 @@ patch('app.runner.CodexWorker', FakeWorker).start()
 @asynccontextmanager
 async def lifespan(app):
     yield
-    await main.mgr.shutdown()
+    await state.mgr.shutdown()
     TEMP.cleanup()
 
 
@@ -72,7 +75,7 @@ app = FastAPI(lifespan=lifespan)
 @app.get('/test-login')
 def login():
     response = RedirectResponse('/#/files')
-    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 3600), httponly=True)
     return response
 
 

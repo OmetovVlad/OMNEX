@@ -21,7 +21,7 @@ if sys.version_info < (3, 12):
 from dotenv import dotenv_values  # noqa: E402
 
 from app.auth import TotpVerifier, new_totp_secret  # noqa: E402
-from app.config import ENV_PATH, ROOT, norm_path, path_in_roots  # noqa: E402
+from app.config import ENV_PATH, ROOT, load_environment, norm_path, path_in_roots  # noqa: E402
 from app.setup import login_values, print_totp, update_env  # noqa: E402
 
 from . import autostart, cloudflare, system, telegram, ui, vps  # noqa: E402
@@ -35,6 +35,7 @@ HTTPS_MODES = ("ssh-tunnel", "cloudflare", "quick-tunnel")
 
 class Wizard:
     def __init__(self, test_no_tls: bool = False):
+        load_environment()
         self.test_no_tls = test_no_tls
         self.public_url_before = self.env().get("PUBLIC_URL") or ""
 

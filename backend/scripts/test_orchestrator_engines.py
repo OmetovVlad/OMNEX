@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.repositories.api_sessions import ApiSessionRepository
 from app import api_tools, codex, codex_app, orchestrator, providers
 
 ON = {"on": True, "model": "sonnet", "effort": "medium"}
@@ -208,7 +209,7 @@ class ApiToolsTests(Base):
                 payloads.append(payload)
                 return SimpleNamespace(lines=lambda: iter(()))
 
-            with patch.object(providers, "_Call", call):
+            with patch("app.integrations.providers.StreamCall", call):
                 providers.stream_step(protocol, "https://p.test", "k", "m", "s", [], [], 0, tools, None, None, [])
             names = [t["name"] for t in tools]
             self.assertEqual(get(payloads[0]["tools"][names.index("Assign")]), ASSIGN_SCHEMA)
@@ -222,7 +223,7 @@ class ApiWorkerTests(Base):
     async def asyncSetUp(self):
         account = SimpleNamespace(id="api", name="Тест", base_url="https://p.test", token="k",
                                   models=[{"value": "vendor/model"}], manual_model_ids=[])
-        store = providers.Store(self.root)
+        store = ApiSessionRepository(self.root)
         mgr = self.mgr(api=store, account_for=lambda *a: account, api_protocols={}, api_no_tools=set())
         self.worker = providers.ApiWorker(mgr, "chat", store.create("chat", str(self.root)))
         self.addAsyncCleanup(self.cancel, self.worker)

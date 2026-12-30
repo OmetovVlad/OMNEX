@@ -143,7 +143,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 super().__init__(options)
                 connections.append(options)
 
-        for p in (patch("app.runner.cli_binary", return_value="claude"),
+        for p in (patch("app.runtime.claude.cli_binary", return_value="claude"),
                   patch("app.runner.sessinfo.get_session_info", return_value=None),
                   patch("app.chat_titles.suggest", new=AsyncMock(return_value=None)),
                   patch.object(sdk, "ClaudeSDKClient", CLI)):
@@ -226,7 +226,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prefs["orchestrator"], lead)
 
     async def test_api_executor_uses_models_of_its_account(self):
-        with patch("app.providers.fetch_models", return_value=API_LIST):
+        with patch("app.integrations.providers.fetch_models", return_value=API_LIST):
             account = await self.mgr.accounts.create_api("Провайдер", "https://provider.test/v1", "test-token")
         chat = self.chat()
         lead = {**ON, "engine": "api", "account": account.id, "model": "vendor/model"}
@@ -249,7 +249,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         # выключенный режим тоже наследуется и не заменяется настройкой проекта
         self.mgr.projects.set_orchestrator(self.project["id"], ON)
         await self.mgr.set_prefs(chat.sid, None, None, lead=OFF)
-        with patch("app.providers.fetch_models", return_value=API_LIST):
+        with patch("app.integrations.providers.fetch_models", return_value=API_LIST):
             await self.mgr.accounts.create_api("Провайдер", "https://provider.test/v1", "test-token")
         chat.ensure_agent("api")
         self.assertEqual(self.lead_of(chat, "api"), OFF)

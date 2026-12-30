@@ -2,23 +2,22 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import os
 import shutil
 import time
+from pathlib import Path
 
-from fastapi import HTTPException
-
-from . import gitops
+from .core.exceptions import AppError
+from .integrations import git
 
 
 def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
     try:
-        result = gitops._run(cwd, ("-c", f"core.hooksPath={os.devnull}", *args), timeout=30, stdin=stdin)
-    except HTTPException as exc:
-        raise ValueError(exc.detail) from None
+        result = git.run(cwd, ("-c", f"core.hooksPath={os.devnull}", *args), timeout=30, stdin=stdin)
+    except AppError as exc:
+        raise ValueError(str(exc)) from None
     if result.returncode:
-        raise ValueError(gitops._failure(result))
+        raise ValueError(git.failure(result))
     return result.stdout
 
 

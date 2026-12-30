@@ -9,14 +9,14 @@ import unittest
 import urllib.error
 from email.message import Message
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.accounts import Account
 from app.limit_resets import (LimitResets, RateLimited, ResetError, claim_limit_reset, oauth_token, organization,
                               parse_limit_resets, read_limit_resets)
-from app.runner import Manager
+from app.repositories.limits import LimitRepository
+from app.services.usage import ClaudeUsage
 
 ORG = "11111111-2222-3333-4444-555555555555"
 
@@ -256,16 +256,15 @@ class UseTests(unittest.IsolatedAsyncioTestCase):
 
 class ClearedLimitsTests(unittest.TestCase):
     def test_cleared_windows_drop_to_zero_and_week_keeps_its_day(self):
-        manager, sent = Manager.__new__(Manager), []
+        sent = []
         with tempfile.TemporaryDirectory() as tmp:
-            manager.limits_path = Path(tmp) / "limits.json"
-            manager.publish_all = sent.append
-            manager.limit_waits = SimpleNamespace(limits_changed=lambda account: None)
-            manager.limits_by = {"c": {"status": "rejected", "overage": None, "updated": 1, "windows": {
+            repository = LimitRepository(Path(tmp))
+            usage = ClaudeUsage(repository, sent.append, lambda account: None)
+            repository.data = {"c": {"status": "rejected", "overage": None, "updated": 1, "windows": {
                 "five_hour": {"utilization": 1, "resetsAt": 100}, "seven_day": {"utilization": .5, "resetsAt": 200},
                 "seven_day_opus": {"utilization": .3, "resetsAt": 200}}}}
-            manager.limits_cleared("c", ["five_hour", "seven_day", "seven_day_cowork"], None)
-            windows = json.loads(manager.limits_path.read_text("utf-8"))["c"]["windows"]
+            usage.limits_cleared("c", ["five_hour", "seven_day", "seven_day_cowork"], None)
+            windows = json.loads(repository.path.read_text("utf-8"))["c"]["windows"]
         self.assertEqual((windows["five_hour"]["utilization"], windows["five_hour"]["resetsAt"]), (0, None))
         self.assertEqual((windows["seven_day"]["utilization"], windows["seven_day"]["resetsAt"]), (0, 200))
         self.assertEqual(windows["seven_day_opus"]["utilization"], .3)

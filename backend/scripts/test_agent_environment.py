@@ -14,6 +14,7 @@ class AgentEnvironmentTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.enterContext(patch.object(codex, "cli_binary", return_value="codex"))
         for name, value in (("USER_DIR", self.root / "claude"),
                             ("CODEX_USER_DIR", self.root / "agents"),
                             ("CODEX_LEGACY_DIR", self.root / "legacy")):

@@ -21,7 +21,8 @@ from pathlib import Path
 
 import psutil
 
-from .accounts import NO_WINDOW, save_json
+from .accounts import NO_WINDOW
+from .infrastructure.json_storage import save_json
 
 log = logging.getLogger(__name__)
 

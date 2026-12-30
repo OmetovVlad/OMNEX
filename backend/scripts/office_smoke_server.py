@@ -29,11 +29,14 @@ os.environ.update(DATA_DIR=TEMP.name, AUTH_USER="smoke", AUTH_PASSWORD_HASH="unu
                   PROJECT_ROOTS=TEMP.name, TELEGRAM_BOT_TOKEN="", TELEGRAM_ALLOWED_IDS="")
 
 from app import main, auth  # noqa: E402
+from app.bootstrap import initialize
+from app import sessinfo
+state = initialize(main.app)
 
-main.sessinfo.list_sessions = lambda *args: []
-main.sessinfo.get_session_info = lambda *args: None
-main.mgr.codex_limits.get = AsyncMock(return_value=None)
-activity = main.mgr.activity
+sessinfo.list_sessions = lambda *args: []
+sessinfo.get_session_info = lambda *args: None
+state.mgr.codex_limits.get = AsyncMock(return_value=None)
+activity = state.mgr.activity
 
 CHATS = {
     "office-1": ("claude", "Рефакторинг авторизации"),
@@ -42,7 +45,7 @@ CHATS = {
     "office-4": ("codex", "Ночной бэкап базы"),
 }
 for sid, (engine, title) in CHATS.items():
-    chat = main.mgr.conversations.create(sid, TEMP.name, engine,
+    chat = state.mgr.conversations.create(sid, TEMP.name, engine,
                                          items=[{"kind": "user", "id": f"u-{sid}", "text": title, "images": 0}])
     chat.data["title"] = title
     chat.save()
@@ -60,7 +63,7 @@ def ev(op, **fields):
 
 
 async def agent_loop(sid: str, seed: int):
-    child = main.mgr.conversations.chats[sid].ensure_agent(CHATS[sid][0])
+    child = state.mgr.conversations.chats[sid].ensure_agent(CHATS[sid][0])
     rnd = random.Random(seed)
     counter = itertools.count()
     await asyncio.sleep(seed * 0.7)
@@ -100,7 +103,7 @@ async def lifespan(app):
     yield
     for task in tasks:
         task.cancel()
-    await main.mgr.shutdown()
+    await state.mgr.shutdown()
     TEMP.cleanup()
 
 
@@ -110,7 +113,7 @@ app = FastAPI(lifespan=lifespan)
 @app.get("/test-login")
 def login():
     response = RedirectResponse("/#/office")
-    response.set_cookie(auth.COOKIE_NAME, auth.make_token(main.cfg.secret_key, main.cfg.auth_user, 3600), httponly=True)
+    response.set_cookie(auth.COOKIE_NAME, auth.make_token(state.cfg.secret_key, state.cfg.auth_user, 3600), httponly=True)
     return response
 
 
