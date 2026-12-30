@@ -5,6 +5,9 @@ import { ACTIVE, focusAgent, handleAgentsMessage } from './agents'
 import { ATTACH_MARK, fileSize, saveSessionFiles, type Uploaded } from './lib/files'
 import { draftTitle, loadDrafts, saveDrafts, type Draft } from './lib/drafts'
 import type { Attachment } from './lib/images'
+import { cacheActive, clearCache, forgetHistory, readHistory, readList, setCacheScope, writeHistory, writeList, type CachedHistory, type CachedList } from './lib/chat-cache'
+import { notifyChatSnapshot, receiveChatMedia, resetChatMedia } from './lib/chat-media'
+import { applyItemTokens, applyListDelta, mergeHistoryItems, parseDelta, parseFullSync, readSnapshotCache } from './lib/chat-sync'
 import { haptic, tg } from './lib/telegram'
 import { closeWindow, openWindow } from './lib/windows'
 import { applyUpdateStatus } from './update'
@@ -162,24 +165,104 @@ export function closeToast() {
   set({ toast: null })
 }
 
+// ---------- офлайн-кеш списков и историй ----------
+/** Привязка кеша к пользователю сервера из chatCacheScope успешного входа; null — старый сервер или выход. */
+let cacheScope: string | null = null
+/** Неизменяемые базы историй: sid → последний склеенный серверный снимок; отдельно от views. */
+const historyBases = new Map<string, CachedHistory>()
+/** Sid с прочитанной базой (даже пустой): до resync IndexedDB не перечитываем. */
+const baseLoaded = new Set<string>()
+/** Неизменный кеш списка отдельно от экранного состояния: дельты накладываются на него. */
+let cachedList: CachedList | null = null
+/** Поколение данных: растёт при сбросе и новом входе — запоздалые ответы отсеиваются. */
+let dataEpoch = 0
+/** Готовность кеша списка: первый запрос списка ждёт её, чтобы сразу уйти на since. */
+let listReady: Promise<void> = Promise.resolve()
+/** Первый hello список не повторяет — его загружает start; переподключения повторяют. */
+let helloSeen = false
+
+/** Синхронный выход из кеша пользователя: состояние и scope отпускаем сразу,
+ *  clearCache захватывает scope сам и добирает IndexedDB в фоне. */
+function resetChatCache() {
+  dataEpoch++
+  helloSeen = false
+  resetChatMedia()
+  pendingEvents = []
+  flushScheduled = false
+  cachedList = null
+  cacheScope = null
+  historyBases.clear()
+  baseLoaded.clear()
+  sessionsRequest++
+  void clearCache()
+  setCacheScope(null)
+}
+
+/** Убрать данные чата из кеша и views; черновик остаётся — он жив до подтверждения сервером. */
+function dropCachedChat(sid: string) {
+  historyBases.delete(sid)
+  baseLoaded.delete(sid)
+  void forgetHistory(sid)
+  const views = { ...get().views }
+  delete views[sid]
+  set({ views })
+}
+
+/** Ручная перепроверка: базы сброшены, запрошен полный список (in-flight ответ отброшен)
+ *  и полная подписка текущего чата без префикса. */
+export async function resyncChatCache(): Promise<void> {
+  historyBases.clear()
+  baseLoaded.clear()
+  cachedList = null
+  sessionsRequest++
+  await loadSessions(true)
+  const sid = get().current
+  if (sid && get().auth === 'in') await subscribeChat(sid, true)
+}
+
+/** Запросить исходную строку картинки по ключу omnex-media этого подключения. */
+export function requestChatMedia(sid: string, key: string): boolean {
+  return send({ op: 'chat_media', sid, key })
+}
+
+/** Список из кеша показываем сразу после входа, параллельно метаданным. */
+async function restoreCachedList() {
+  const epoch = dataEpoch
+  const cached = await readList()
+  if (!cached || epoch !== dataEpoch || get().auth !== 'in' || cachedList) return
+  cachedList = cached
+  if (!get().sessions.length) set({ sessions: cached.sessions })
+}
+
 // ---------- вход ----------
-export async function checkAuth() {
+let authChecking: Promise<void> | null = null
+/** React StrictMode вызывает эффект дважды: параллельная проверка переиспользуется,
+ *  второй start() не запускается. */
+export function checkAuth(): Promise<void> {
+  if (!authChecking) authChecking = checkAuthOnce().finally(() => { authChecking = null })
+  return authChecking
+}
+
+async function checkAuthOnce() {
   if (tg) {
     // Mini App: входим подписанными данными Telegram, без пароля
     try {
-      const { token } = await api<{ token: string }>('/api/auth/telegram', { method: 'POST', json: { init_data: tg.initData } })
+      const { token, chatCacheScope } = await api<{ token: string; chatCacheScope?: string }>('/api/auth/telegram', { method: 'POST', json: { init_data: tg.initData } })
       setToken(token)
+      cacheScope = chatCacheScope ?? null
       set({ auth: 'in' })
       start()
       return
     } catch (e: any) {
       setToken(null)
+      cacheScope = null
       toast(e.message || 'Не удалось войти через Telegram')
     }
   }
   try {
-    const me = await api<{ authenticated: boolean; totp: boolean }>('/api/auth/me')
+    const me = await api<{ authenticated: boolean; totp: boolean; chatCacheScope?: string }>('/api/auth/me')
     set({ auth: me.authenticated ? 'in' : 'out', totp: me.totp })
+    cacheScope = me.authenticated ? me.chatCacheScope ?? null : null
     if (me.authenticated) start()
   } catch {
     set({ auth: 'out' })
@@ -188,7 +271,8 @@ export async function checkAuth() {
 }
 
 export async function login(username: string, password: string, code: string) {
-  await api('/api/auth/login', { method: 'POST', json: { username, password, code } })
+  const result = await api<{ ok?: boolean; chatCacheScope?: string }>('/api/auth/login', { method: 'POST', json: { username, password, code } })
+  cacheScope = result?.chatCacheScope ?? null
   set({ auth: 'in' })
   start()
 }
@@ -198,6 +282,7 @@ export async function logout() {
   setToken(null)
   socket?.close()
   socket = null
+  resetChatCache()
   set({ auth: 'out', meta: null, views: {}, sessions: [], current: null, accountsOpen: false, accountLogins: {} })
 }
 
@@ -205,15 +290,20 @@ function onAuthLost() {
   setToken(null)
   socket?.close()
   socket = null
-  set({ auth: 'out', meta: null, accountsOpen: false, accountLogins: {} })
+  resetChatCache()
+  set({ auth: 'out', meta: null, accountsOpen: false, accountLogins: {}, views: {}, sessions: [], current: null })
 }
 
 // ---------- данные ----------
 async function start() {
+  const epoch = ++dataEpoch
+  helloSeen = false
+  setCacheScope(cacheScope)
   connect()
   refreshAccounts().catch((e) => {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   })
+  listReady = restoreCachedList() // первый запрос списка ждёт кеш, чтобы сразу уйти на since
   try {
     const [meta, projects, knownFolders] = await Promise.all([
       api<Meta>('/api/meta'), api<Project[]>('/api/projects'), api<KnownFolder[]>('/api/projects/known-folders'),
@@ -223,8 +313,10 @@ async function start() {
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   }
+  if (epoch !== dataEpoch || get().auth !== 'in') return // выход между запросами — запоздалый старт не продолжаем
   void loadScenarios()
   await Promise.all([refreshSessions(), loadJobs()])
+  if (epoch !== dataEpoch || get().auth !== 'in') return
   selectFromHash()
 }
 
@@ -237,18 +329,70 @@ export function applyProjects(projects: Project[]) {
 }
 
 let sessionsRequest = 0
+let sessionsBusy = false
+let sessionsAgain = false
+
+/** Список сессий. Новый сервер отвечает версиями: ?sync=1&since=<version> даёт дельту, первый
+ *  запрос или промах — полный снимок; без scope (старый сервер) — обычный /api/sessions.
+ *  Дельты накладываются на неизменный cachedList. События sessions_changed во время запроса
+ *  не теряются: список перечитывается сразу после текущего. Первый запрос ждёт кеш списка,
+ *  чтобы при наличии базы сразу уйти на since одним запросом. */
 export async function refreshSessions() {
+  if (sessionsBusy) { sessionsAgain = true; return }
+  sessionsBusy = true
+  try {
+    do {
+      sessionsAgain = false
+      await loadSessions(false)
+    } while (sessionsAgain && get().auth === 'in')
+  } finally {
+    sessionsBusy = false
+  }
+}
+
+async function loadSessions(retryFull: boolean) {
+  await listReady // без кеша списка Since не выбрать: иначе лишний полный запрос на reload
   const request = ++sessionsRequest
   try {
-    const sessions = await api<SessionInfo[]>('/api/sessions')
-    if (request !== sessionsRequest) return
-    // Заменяем локальные записи серверными за один шаг. В поле ввода уже может быть следующий текст.
-    const drafts = { ...get().drafts }
-    for (const session of sessions) delete drafts[session.id]
-    set({ sessions, drafts })
+    const version = cachedList?.version
+    let url = '/api/sessions'
+    if (cacheScope) url = version && !retryFull ? `/api/sessions?sync=1&since=${encodeURIComponent(version)}` : '/api/sessions?sync=1'
+    const body = await api<unknown>(url)
+    if (request !== sessionsRequest || get().auth !== 'in') return
+    if (!cacheScope) {
+      if (!Array.isArray(body)) return // старый сервер: прежний плоский список без версий
+      applyServerList(body as SessionInfo[], '')
+      return
+    }
+    const full = parseFullSync(body)
+    if (full) { applyServerList(full.sessions, full.version); return }
+    const delta = parseDelta(body)
+    const merged = delta && cachedList ? applyListDelta(cachedList.sessions, delta) : null
+    if (!merged) {
+      // непригодная дельта или потерянная база — полная загрузка вместо дельты
+      if (!retryFull) await loadSessions(true)
+      return
+    }
+    applyServerList(merged, delta!.version)
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) onAuthLost()
   }
+}
+
+/** Подтверждённый сервером список заменяет экранное состояние и кеш; черновики удаляются
+ *  только здесь — до подтверждения они остаются. Удалённые чаты уносят views и кеш. */
+function applyServerList(sessions: SessionInfo[], version: string) {
+  const prev = cachedList
+  cachedList = { version, sessions }
+  const live = new Set(sessions.map((s) => s.id))
+  const removed = prev ? prev.sessions.filter((s) => !live.has(s.id)).map((s) => s.id) : []
+  if (get().current && removed.includes(get().current!)) select(null)
+  for (const sid of removed) dropCachedChat(sid)
+  const drafts = { ...get().drafts }
+  for (const session of sessions) delete drafts[session.id]
+  set({ sessions, drafts })
+  // версия детерминирована: при той же версии содержимое то же, переписывать кеш нечем
+  if (!prev || prev.version !== version) void writeList(cachedList)
 }
 
 // ---------- WebSocket ----------
@@ -268,15 +412,16 @@ function connect() {
     retry = 0
     set({ conn: 'online' })
     const sid = get().current
-    if (sid) subscribe(sid)
+    if (sid) void subscribeChat(sid)
     clearInterval(pingTimer)
     pingTimer = window.setInterval(() => send({ op: 'ping' }), 25000)
   }
-  ws.onmessage = (e) => handle(JSON.parse(e.data))
+  ws.onmessage = (e) => { if (socket === ws) handle(JSON.parse(e.data)) } // сообщения старого сокета игнорируем
   ws.onclose = (e) => {
     if (socket !== ws) return
     socket = null
     clearInterval(pingTimer)
+    resetChatMedia() // ссылки на картинки живут только пока подписка этого подключения
     set({ conn: 'offline' })
     if (e.code === 4401) return onAuthLost()
     if (get().auth !== 'in') return
@@ -300,8 +445,32 @@ function send(msg: Record<string, unknown>): boolean {
   return true
 }
 
-function subscribe(sid: string) {
-  send({ op: 'subscribe', sid, cwd: get().drafts[sid]?.cwd })
+/** Подписка только для актуального текущего чата: auth и сокет проверяются до readHistory
+ *  и после него, плюс поколение, номер подписки и неизменный сокет — запоздалые вызовы
+ *  отсеиваются. Новый черновик IDB не ждёт: базы у него нет. forceFull — переподписка без
+ *  префикса, когда база не совпала с серверной или сброшена вручную. */
+const subscribeOrder = new Map<string, number>()
+
+async function subscribeChat(sid: string, forceFull = false) {
+  const order = (subscribeOrder.get(sid) ?? 0) + 1
+  subscribeOrder.set(sid, order)
+  const epoch = dataEpoch
+  const ws = socket
+  const stale = () => subscribeOrder.get(sid) !== order || epoch !== dataEpoch || socket !== ws || get().auth !== 'in' || get().current !== sid
+  // у нового черновика базы нет и IDB не ждём — подписка уходит сразу с cache:{}
+  if (!forceFull && !get().drafts[sid] && cacheActive() && !baseLoaded.has(sid)) {
+    const cached = await readHistory(sid)
+    if (stale()) return
+    if (cached) historyBases.set(sid, cached)
+    baseLoaded.add(sid)
+  }
+  if (stale() || socket?.readyState !== WebSocket.OPEN) return
+  const msg: Record<string, unknown> = { op: 'subscribe', sid, cwd: get().drafts[sid]?.cwd }
+  if (cacheActive()) {
+    const base = forceFull ? undefined : historyBases.get(sid)
+    msg.cache = base ? { count: base.items.length, version: base.version, previous: base.previous } : {}
+  }
+  send(msg)
 }
 
 function patchView(sid: string, fn: (v: SessionView) => Partial<SessionView>) {
@@ -354,10 +523,45 @@ function flushEvents() {
     }
   }
   set({ views })
-  resync.forEach((sid) => subscribe(sid))
+  resync.forEach((sid) => void subscribeChat(sid))
+}
+
+/** Склейка снимка с блоком cache. Базу считаем пригодной только при точном совпадении
+ *  baseCount с длиной базы и baseVersion с её version либо previous; иначе суффикс не
+ *  применяем и просим полный снимок без префикса. В IDB пишем только подтверждённый
+ *  серверный снимок и только когда он отличается от сохранённого — события напрямую
+ *  не кэшируются и на каждую дельту база не переписывается. */
+function stitchSnapshot(m: any): Item[] | null {
+  const items: Item[] = Array.isArray(m.items) ? m.items : []
+  if (!m.cache) return items // обычный снимок без блока cache — ведём себя как раньше
+  const cache = readSnapshotCache(m.cache)
+  if (cache && cache.baseCount > 0) {
+    const base = historyBases.get(m.sid)
+    const ok = base && ((cache.baseCount === base.items.length && cache.baseVersion === base.version)
+      || (cache.baseCount === base.items.length - 1 && cache.baseVersion === base.previous))
+    if (!ok) {
+      historyBases.delete(m.sid)
+      void subscribeChat(m.sid, true)
+      return null
+    }
+  } else if (!cache) {
+    // блок cache прислан, но непригоден — доверяем только полному снимку
+    void subscribeChat(m.sid, true)
+    return null
+  }
+  const stitched = mergeHistoryItems(historyBases.get(m.sid)?.items ?? null, cache!.baseCount, items)
+  const restored = applyItemTokens(stitched, cache!.tokens)
+  const confirmed: CachedHistory = { version: cache!.version, previous: cache!.previous, items: restored }
+  const prev = historyBases.get(m.sid)
+  historyBases.set(m.sid, confirmed)
+  baseLoaded.add(m.sid)
+  if (!prev || prev.version !== confirmed.version) void writeHistory(m.sid, confirmed)
+  return restored
 }
 
 function handle(m: any) {
+  // запоздалые сообщения сокета после выхода пользователя не применяем
+  if (get().auth !== 'in') return
   // снимок должен лечь после уже накопленных событий, иначе они применятся поверх него
   if (m.type === 'snapshot' && pendingEvents.length) flushEvents()
   switch (m.type) {
@@ -372,6 +576,9 @@ function handle(m: any) {
       if (m.uiPrefs && typeof m.uiPrefs === 'object') applyServerPrefs(m.uiPrefs, true)
       loadOffice()  // после переподключения могли пропустить события офиса
       void loadScenarios()
+      // первый hello список не повторяет: его загружает start одним запросом с since
+      if (helloSeen) void refreshSessions()
+      helloSeen = true
       break
     }
     case 'update': {
@@ -392,17 +599,22 @@ function handle(m: any) {
       if (Array.isArray(m.items)) applyProjects(m.items)
       break
     case 'snapshot': {
+      notifyChatSnapshot(m.sid)
+      // поздний кеш-снимок уже неактуального чата не применяем: он переписал бы базу впустую
+      if (m.cache && get().current !== m.sid) break
+      const items = stitchSnapshot(m)
+      if (!items) break // база не совпала: ждём полный снимок без префикса
       const pending = (get().views[m.sid]?.items || []).filter((x) => x.kind === 'user' && x.pending)
       set({
         views: {
           ...get().views,
-          [m.sid]: { sid: m.sid, cwd: m.cwd, folder: m.folder, projectId: m.projectId ?? null, items: [...m.items, ...pending], seq: m.seq, state: m.state, prefs: m.prefs, loaded: true, engine: m.engine, unified: m.unified, accounts: m.accounts ?? get().views[m.sid]?.accounts },
+          [m.sid]: { sid: m.sid, cwd: m.cwd, folder: m.folder, projectId: m.projectId ?? null, items: [...items, ...pending], seq: m.seq, state: m.state, prefs: m.prefs, loaded: true, engine: m.engine, unified: m.unified, accounts: m.accounts ?? get().views[m.sid]?.accounts },
         },
       })
       const { current, drafts, sessions } = get()
       const draft = drafts[m.sid]
       // Ссылка на пустой чат может открыться и в другой вкладке, где ещё нет черновика.
-      if (m.cwd && (draft || (m.unified && !m.items.length && m.sid === current && !sessions.some((s) => s.id === m.sid)))) {
+      if (m.cwd && (draft || (m.unified && !items.length && m.sid === current && !sessions.some((s) => s.id === m.sid)))) {
         const info = { cwd: m.cwd, folder: m.folder, projectId: m.projectId ?? null, engine: m.engine, accounts: m.accounts }
         const previous = draft ?? { title: '', updated: Date.now() }
         set({ drafts: { ...drafts, [m.sid]: { ...previous, ...info } } })
@@ -449,6 +661,17 @@ function handle(m: any) {
       break
     case 'sessions_changed':
       void refreshSessions()
+      break
+    case 'cache_denied': {
+      // сервер отказал в кеш-подписке: чат удалён или папка закрыта — стираем историю и уходим из чата
+      toast(m.text)
+      const sid = typeof m.sid === 'string' ? m.sid : null
+      if (sid && get().current === sid) select(null)
+      if (sid) dropCachedChat(sid)
+      break
+    }
+    case 'chat_media':
+      receiveChatMedia(m)
       break
     case 'limits':
       if (m.engine === 'codex') {
@@ -560,7 +783,7 @@ export function select(sid: string | null) {
         },
       })
     }
-    subscribe(sid)
+    void subscribeChat(sid)
   }
   const hash = sid ? `#/s/${sid}` : '#/'
   if (location.hash !== hash) history.replaceState(null, '', hash)
@@ -951,6 +1174,7 @@ export async function deleteSession(sid: string) {
   running.delete(sid)
   set({ unread, running })
   if (get().current === sid) select(null)
+  dropCachedChat(sid) // views и кеш удалённого чата устаревают; черновик остаётся до подтверждения сервера
 }
 
 // ---------- проекты ----------

@@ -1,15 +1,16 @@
 import { AlertTriangle, ChevronRight, Clock, ImageIcon, Pencil, Sparkles } from '../lib/icons'
-import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { insertIntoComposer } from '../lib/composer-insert'
 import { splitAttachments } from '../lib/files'
 import { skillParts } from '../lib/skill-mentions'
 import { duration, plural, tokens } from '../lib/format'
 import { useTextWhileSelected } from '../lib/selection'
+import { loadMedia, OMNEX_MEDIA } from '../lib/chat-media'
 import { FileChip } from './FileChip'
 import type { ChatItem } from '../lib/chat-items'
 import { LinkText } from './Links'
 import { CopyButton, Markdown } from './Markdown'
-import { cancelQueued, openGallery, sendQueuedNow } from '../store'
+import { cancelQueued, openGallery, requestChatMedia, sendQueuedNow, useStore } from '../store'
 import { PermissionCard } from './PermissionCard'
 import { ToolCard } from './ToolCard'
 
@@ -44,8 +45,43 @@ function Clamped({ lines, children }: { lines: 'line-clamp-2' | 'line-clamp-12';
 
 const isLong = (text: string) => text.length > 1200 || text.split('\n').length > 18
 
+const EMPTY_MEDIA: readonly string[] = []
+
+/** Разрешает маркеры 'omnex-media:<хеш>' в настоящие src по мере монтирования: кеш, затем
+ *  WS-запрос (дедупликация и гейт подписки внутри loadMedia). Обычные url и data остаются
+ *  как есть — маркер никогда не попадает ни в img, ни в галерею: до загрузки заглушка.
+ *  Значения привязаны к самому ключу: при смене набора картинок старый src не показывается. */
+function useResolvedMedia(sid: string, media: readonly string[]): (string | null)[] {
+  const conn = useStore((s) => s.conn) // после переподключения повторяем попытки загрузки
+  const [resolved, setResolved] = useState<Record<string, string>>({})
+  useEffect(() => {
+    let alive = true
+    const releases: (() => void)[] = []
+    for (const m of media) {
+      if (!m.startsWith(OMNEX_MEDIA)) continue
+      const { promise, release } = loadMedia(sid, m, () => requestChatMedia(sid, m))
+      releases.push(release)
+      void promise.then((src) => {
+        if (!alive || !src) return // неудачи молча ждём повтора по следующему snapshot
+        setResolved((prev) => prev[m] === src ? prev : { ...prev, [m]: src })
+      })
+    }
+    return () => { alive = false; for (const rel of releases) rel() }
+  }, [sid, media, conn])
+  return media.map((m) => m.startsWith(OMNEX_MEDIA) ? resolved[m] ?? null : m)
+}
+
 const UserMsg = memo(function UserMsg({ item, sid }: { item: Of<'user'>; sid: string }) {
-  const media = item.media || []
+  const media = item.media || EMPTY_MEDIA // стабильная ссылка: эффект не пересоздаётся зря
+  const sources = useResolvedMedia(sid, media)
+  // Галерея получает только загруженные src; индекс считается среди них, порядок сохраняется.
+  const gallery: { src: string }[] = []
+  const galleryIndex = sources.map((src) => {
+    if (!src) return -1
+    const at = gallery.length
+    gallery.push({ src })
+    return at
+  })
   const { text, files } = splitAttachments(item.text)
   const parts = skillParts(text, item.skillMentions || [], item.engine === 'api' ? '/' : '$').map((part, i) => part.skill
     ? <span key={i} title={part.text} className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/20 bg-accent/10 px-2 py-px align-baseline text-[0.85em] font-medium leading-4 text-accent">
@@ -59,11 +95,19 @@ const UserMsg = memo(function UserMsg({ item, sid }: { item: Of<'user'>; sid: st
     <div className={`group flex flex-col items-end gap-1.5 ${item.pending || cancelled ? 'opacity-60' : ''}`}>
       {media.length > 0 && (
         <div className="flex max-w-[88%] flex-wrap justify-end gap-1.5">
-          {media.map((src, i) => (
-            <button key={i} onClick={() => openGallery(media.map((m) => ({ src: m })), i)} className="cursor-zoom-in overflow-hidden rounded-xl border border-line">
-              <img src={src} alt="" className={`${media.length === 1 ? 'max-h-72 max-w-full' : 'h-28 w-28 object-cover'}`} />
-            </button>
-          ))}
+          {media.map((_src, i) => {
+            const src = sources[i]
+            const size = media.length === 1 ? 'max-h-72 max-w-full' : 'h-28 w-28 object-cover'
+            const at = galleryIndex[i]
+            return (
+              <button key={i} disabled={!src} onClick={() => { if (at >= 0) openGallery(gallery, at) }}
+                className={`overflow-hidden rounded-xl border border-line ${src ? 'cursor-zoom-in' : ''}`}>
+                {src
+                  ? <img src={src} alt="" className={size} />
+                  : <span aria-hidden="true" className={`shimmer block rounded-lg bg-surface2 ${media.length === 1 ? 'h-40 w-56' : 'h-28 w-28'}`} />}
+              </button>
+            )
+          })}
         </div>
       )}
       {files.length > 0 && (
