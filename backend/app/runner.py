@@ -48,6 +48,7 @@ from .runtime.claude import MAX_BUFFER, RECOVER_PROMPT, Worker, _context_tokens,
 from .runtime.claude import PERMISSION_TIMEOUT as PERMISSION_TIMEOUT
 from .runtime.events import Conn, SessionEvents
 from .services.cli_updates import installed_version
+from .services.history_sync import cached_snapshot
 from .services.usage import ClaudeUsage
 from .team import Team
 
@@ -391,15 +392,36 @@ class Manager:
     def _publish_all(self, msg: dict) -> None:
         self.events.broadcast(msg)
 
-    async def subscribe(self, conn: Conn, sid: str, cwd: str | None = None) -> None:
-        chat = self.conversations.get(sid)
+    async def subscribe(self, conn: Conn, sid: str, cwd: str | None = None, *, cache: dict | None = None) -> None:
+        """Подписка на снимок. С параметром cache клиент подтверждает известный префикс истории
+        (см. services/history_sync): в ответ уходит только суффикс и ссылки на картинки."""
+        try:
+            chat = self.conversations.get(sid)
+        except ValueError as exc:
+            if cache is None:
+                raise
+            self._deny_cache(conn, sid, str(exc))
+            return
         if chat:
             if not self.cfg.path_allowed(chat.data["cwd"]):
-                raise ValueError("Папка проекта не разрешена")
+                if cache is None:
+                    raise ValueError("Папка проекта не разрешена")
+                self._deny_cache(conn, sid, "Папка проекта не разрешена")
+                return
             # Диск читаем до снимка: после него ни одного await — снимок чата, исполнители и подписка
             # попадают в очередь одним шагом, и события хода (например, снятие streaming) не теряются.
             agents_snap = await self.agents.snapshot(sid)
-            conn.queue.put_nowait(chat.snapshot())
+            if chat.data.get("deleted"):  # чат удалили во время чтения исполнителей — клиенту он не уходит
+                if cache is None:
+                    raise ValueError("Чат удалён")
+                self._deny_cache(conn, sid, "Чат удалён")
+                return
+            snap = chat.snapshot()
+            if cache is not None:
+                snap = self._cache_view(snap, conn, sid, cache)
+            else:
+                conn.media.pop(sid, None)
+            conn.queue.put_nowait(snap)
             conn.queue.put_nowait(agents_snap)
             self._attach(conn, sid)
             return
@@ -408,7 +430,10 @@ class Manager:
         if worker is None and self.codex.exists(sid):
             data = await asyncio.to_thread(self.codex.get, sid) or {}
             if not self.cfg.path_allowed(data.get("cwd")):
-                raise ValueError("Папка проекта не разрешена")
+                if cache is None:
+                    raise ValueError("Папка проекта не разрешена")
+                self._deny_cache(conn, sid, "Папка проекта не разрешена")
+                return
             worker = self.workers.get(sid)  # A turn may have started while reading the rollout.
             snap = {"type": "snapshot", "sid": sid, "cwd": data.get("cwd"), "items": data.get("items", []), "engine": "codex",
                     "seq": 0, "state": {"running": False, "queued": 0, "model": None, "started": None,
@@ -420,7 +445,10 @@ class Manager:
             worker = self.workers.get(sid)  # мог запуститься, пока читали диск
             if worker is None:
                 if info and not self.cfg.path_allowed(info.cwd):
-                    raise ValueError("Папка проекта не разрешена")
+                    if cache is None:
+                        raise ValueError("Папка проекта не разрешена")
+                    self._deny_cache(conn, sid, "Папка проекта не разрешена")
+                    return
                 snap = {"type": "snapshot", "sid": sid, "cwd": (info.cwd if info else cwd), "items": items, "engine": "claude",
                         "seq": 0, "state": {"running": False, "queued": 0, "model": None, "started": None, "context": ctx},
                         "prefs": self.prefs.get(sid)}
@@ -431,6 +459,10 @@ class Manager:
         elif snap is None and worker is not None:
             snap = worker.snapshot()  # воркер закрылся во время чтения — отдаём его последний снимок
         snap["accounts"] = self.account_ids(sid)
+        if cache is not None:
+            snap = self._cache_view(snap, conn, sid, cache)
+        else:
+            conn.media.pop(sid, None)
         conn.queue.put_nowait(snap)
         conn.queue.put_nowait(agents_snap)
         self._attach(conn, sid)
@@ -438,8 +470,25 @@ class Manager:
     def _attach(self, conn: Conn, sid: str) -> None:
         self.events.subscribe(conn, sid)
 
+    def _deny_cache(self, conn: Conn, sid: str, text: str) -> None:
+        """Удалённый чат или закрытая папка при подписке с кэшем — cache_denied вместо общего error."""
+        self.unsubscribe(conn, sid)  # отказ снимает прежнюю подписку и её media
+        conn.queue.put_nowait({"type": "cache_denied", "sid": sid, "text": text})
+
+    @staticmethod
+    def _cache_view(snap: dict[str, Any], conn: Conn, sid: str, cache: dict) -> dict[str, Any]:
+        suffix, block, media = cached_snapshot(snap.get("items"), cache)
+        conn.media[sid] = media
+        return {**snap, "items": suffix, "cache": block}
+
     def unsubscribe(self, conn: Conn, sid: str) -> None:
         self.events.unsubscribe(conn, sid)
+
+    def chat_media(self, conn: Conn, sid: str, key: Any) -> str | None:
+        """Исходная строка картинки из снимка текущей подписки этого подключения; иначе null."""
+        if not isinstance(key, str) or sid not in conn.subs:
+            return None
+        return conn.media.get(sid, {}).get(key)
 
     @staticmethod
     def _load_full(sid: str) -> tuple[list[dict], sdk.SDKSessionInfo | None, int | None]:

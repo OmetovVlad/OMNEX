@@ -10,6 +10,9 @@ class Conn:
 
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     subs: set[str] = field(default_factory=set)
+    # Картинки снимков этой подписки: sid → (omnex-media-ключ → исходная строка data:image/).
+    # Живут только пока идёт подписка и очищаются при отписке, замене и отключении.
+    media: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 class SessionEvents:
@@ -31,6 +34,7 @@ class SessionEvents:
 
     def unsubscribe(self, conn: Conn, sid: str) -> None:
         conn.subs.discard(sid)
+        conn.media.pop(sid, None)  # ссылки на картинки не переживают подписку
         if subscribers := self.subscribers.get(sid):
             subscribers.discard(conn)
             if not subscribers:
