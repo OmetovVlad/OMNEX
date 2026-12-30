@@ -63,8 +63,11 @@ async function checkSafariFeed(page) {
   const atBottom = () => page.waitForFunction(() => {
     const doc = document.scrollingElement
     const last = document.querySelector('.chat-scroll .space-y-4 > div:last-child')
-    return scrollY > 0 && doc.scrollHeight - scrollY - doc.clientHeight < 2 &&
-      last.getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top
+    if (!(scrollY > 0 && doc.scrollHeight - scrollY - doc.clientHeight < 2)) return false
+    // Конец ленты должен быть действительно виден: выше поля ввода и ниже шапки.
+    const end = last.getBoundingClientRect()
+    return end.bottom <= document.querySelector('.composer').getBoundingClientRect().top &&
+      end.bottom > document.querySelector('header').getBoundingClientRect().bottom
   })
   await atBottom()
   for (const theme of ['dark', 'light']) {
@@ -87,8 +90,10 @@ async function checkSafariFeed(page) {
     scrollTo(0, document.scrollingElement.scrollHeight)
   })
   await atBottom()
+  // Высота документа до фокуса: после закрытия клавиатуры она должна вернуться к этой же.
+  const docBefore = await page.evaluate(() => document.scrollingElement.scrollHeight)
   await field.focus()
-  for (const offset of [0, 140, 320, 440]) {
+  for (const offset of [0, 140, 320, 440, 0]) {
     await page.evaluate(offset => {
       Object.defineProperties(visualViewport, {
         height: { configurable: true, value: 430 },
@@ -104,12 +109,18 @@ async function checkSafariFeed(page) {
     ])
     assert.deepEqual(boxes, [offset, offset + 430 - 4], 'сдвиг видимой области при клавиатуре')
   }
+  // Закрываем клавиатуру до отложенного пересчёта отступа.
   await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, value: 100 })
+    visualViewport.dispatchEvent(new Event('scroll'))
+    document.querySelector('.composer textarea').blur()
     delete visualViewport.height
     delete visualViewport.offsetTop
     visualViewport.dispatchEvent(new Event('resize'))
   })
-  await field.blur()
+  await page.waitForTimeout(220) // дольше таймера в Composer (140 мс)
+  const docAfter = await page.evaluate(() => document.scrollingElement.scrollHeight)
+  assert.ok(Math.abs(docAfter - docBefore) <= 1, `после закрытия клавиатуры лишний отступ ленты: ${docAfter} против ${docBefore}`)
   await atBottom()
 }
 
@@ -354,6 +365,24 @@ try {
       const sendBox0 = await send.boundingBox()
       assert.ok(limitsBox && sendBox0 && limitsBox.x + limitsBox.width <= sendBox0.x, 'лимиты слева от кнопки отправки')
       assert.ok(limitsBox.y >= box.y && limitsBox.y + limitsBox.height <= box.y + box.height && limitsBox.x >= box.x, 'лимиты внутри окна ввода')
+      // Кнопки действия: равные отступы сверху, справа и снизу (padding 3px + рамка 1px = 4px).
+      const checkActionPadding = async (button, name) => {
+        const c = await composer.boundingBox()
+        const r = await button.boundingBox()
+        assert.ok(r && Math.round(r.width) === 44 && Math.round(r.height) === 44, 'кнопка действия 44×44')
+        const gaps = { сверху: r.y - c.y, справа: c.x + c.width - (r.x + r.width), снизу: c.y + c.height - (r.y + r.height) }
+        for (const [side, gap] of Object.entries(gaps)) {
+          assert.ok(Math.abs(gap - 4) <= .5,
+            `${width}px: «${name}» — отступ ${side} ${gap.toFixed(1)}px вместо 4px (${JSON.stringify(gaps)})`)
+        }
+      }
+      await checkActionPadding(send, 'Отправить')
+      await show(view({ state: { running: true, queued: 0, model: null, started: null } }))
+      const stopButton = composer.getByRole('button', { name: /^Остановить/ })
+      await stopButton.waitFor()
+      await checkActionPadding(stopButton, 'Остановить')
+      await show(view())
+      await send.waitFor()
       // Раскрытие настроек — стрелка вверх, «плюса» нет.
       const expand = composer.getByRole('button', { name: 'Действия и настройки сообщения' })
       assert.equal(await expand.locator('svg.lucide-chevron-up').count(), 1, 'Раскрытие — стрелка вверх')
@@ -621,6 +650,16 @@ try {
     await swipe(width - 160, 320, 140, 0)
     await rail.waitFor({ state: 'hidden' })
     await swipe(width - 54, 320, -150, 2)
+    await rail.waitFor()
+    // В открытом меню точка «Проводника» ровно по центру строки по вертикали и справа от подписи.
+    const dotInfo = await rail.locator('[data-tool="files"]').evaluate((el) => {
+      const b = el.getBoundingClientRect()
+      const d = el.querySelector('.workspace-tool-dot').getBoundingClientRect()
+      const l = el.querySelector('.workspace-tool-label').getBoundingClientRect()
+      return { center: d.top + d.height / 2 - (b.top + b.height / 2), gap: d.left - (l.left + l.width) }
+    })
+    assert.ok(Math.abs(dotInfo.center) <= .5, `${width}px: точка не по центру строки (${dotInfo.center.toFixed(2)}px)`)
+    assert.ok(dotInfo.gap > 0, `${width}px: точка не справа от подписи`)
     await rail.locator('[data-tool="files"]').tap()
     await rail.waitFor({ state: 'hidden' })
     const panel = page.locator('.app-files-panel')

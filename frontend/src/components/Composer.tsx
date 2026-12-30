@@ -152,24 +152,43 @@ export function Composer({ view }: { view: SessionView }) {
     if (!mobile || !input) { setKeyboardOpen(false); return }
     const viewport = window.visualViewport
     const chat = input.closest<HTMLElement>('[data-page-scroll]')
+    // Шапку и нижнюю группу ищем один раз: переменные позиционирования вешаем точечно на них, чтобы сообщения не наследовали их при скролле.
+    const heading = chat?.querySelector<HTMLElement>(':scope > .chat-heading')
+    const bottom = chat?.querySelector<HTMLElement>(':scope > .chat-bottom')
     const height = () => viewport?.height ?? window.innerHeight
     let restingHeight = height()
+    let lastEdge: string | null = null
+    let timer = 0
+    const resetViewport = () => {
+      clearTimeout(timer)
+      lastEdge = null
+      heading?.style.removeProperty('--chat-view-top')
+      bottom?.style.removeProperty('--chat-view-bottom')
+      chat?.style.removeProperty('--chat-rest-bottom')
+    }
     const update = () => {
-      if (viewport && viewport.scale !== 1) return
       const focused = document.activeElement === input
+      // Зум игнорируем только пока поле в фокусе, иначе зависнут свойства клавиатуры.
+      if (viewport && viewport.scale !== 1 && focused) return
       if (!focused) restingHeight = height()
       // Chromium can resize both viewports. On iOS only the visual viewport may shrink.
       const open = focused && Math.max(restingHeight, window.innerHeight) - height() > 120
       setKeyboardOpen(open)
-      // Safari при фокусе ещё и сдвигает видимую область. Отсчёт от её нижней
-      // границы не даёт второй раз компенсировать уже выполненный сдвиг.
       if (chat && viewport) {
         if (open) {
-          chat.style.setProperty('--chat-view-top', `${viewport.offsetTop}px`)
-          chat.style.setProperty('--chat-view-bottom', `${viewport.offsetTop + viewport.height}px`)
+          const edge = `${viewport.offsetTop + viewport.height}px`
+          heading?.style.setProperty('--chat-view-top', `${viewport.offsetTop}px`)
+          bottom?.style.setProperty('--chat-view-bottom', edge)
+          // Отступ ленты меняет высоту страницы, поэтому пишем его без пересчёта на каждом кадре.
+          if (edge !== lastEdge) {
+            clearTimeout(timer)
+            const reserve = () => chat.style.setProperty('--chat-rest-bottom', edge)
+            if (lastEdge === null) reserve()
+            else timer = window.setTimeout(reserve, 140)
+            lastEdge = edge
+          }
         } else {
-          chat.style.removeProperty('--chat-view-top')
-          chat.style.removeProperty('--chat-view-bottom')
+          resetViewport()
         }
       }
     }
@@ -185,8 +204,7 @@ export function Composer({ view }: { view: SessionView }) {
       window.removeEventListener('resize', update)
       viewport?.removeEventListener('resize', update)
       viewport?.removeEventListener('scroll', update)
-      chat?.style.removeProperty('--chat-view-top')
-      chat?.style.removeProperty('--chat-view-bottom')
+      resetViewport()
     }
   }, [mobile])
   const mirror = useRef<HTMLDivElement>(null)

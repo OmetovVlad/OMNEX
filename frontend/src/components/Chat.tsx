@@ -473,10 +473,15 @@ export function Chat({ view }: { view: SessionView }) {
       root.style.setProperty('--chat-bottom-h', `${height}px`)
     }
     apply()
-    const observer = new ResizeObserver(apply)
+    // Отступ меняет размер самой ленты. Обновляем его после завершения текущего цикла ResizeObserver.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; apply() })
+    })
     observer.observe(el)
     return () => {
       observer.disconnect()
+      cancelAnimationFrame(frame)
       root.style.removeProperty('--chat-bottom-h')
     }
   }, [])
