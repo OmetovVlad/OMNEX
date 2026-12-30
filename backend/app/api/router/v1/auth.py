@@ -15,6 +15,7 @@ from app.api.dependencies import (
     request_token,
 )
 from app.api.schemas.auth import LoginIn, TelegramIn
+from app.services.authentication import chat_cache_scope
 from app.services.updater import build_id
 
 router = APIRouter()
@@ -28,11 +29,16 @@ async def health(updater: UpdaterDep) -> dict:
 
 @router.get("/auth/me")
 async def me(cfg: ConfigDep, totp: TotpDep, request: Request) -> dict:
-    return {
-        "authenticated": authed(cfg, request_token(request)),
+    token = request_token(request)
+    result = {
+        "authenticated": authed(cfg, token),
         "totp": totp is not None,
         "telegram": bool(cfg.tg_bot_token and cfg.tg_allowed_ids),
     }
+    if result["authenticated"]:
+        # scope выдаём только по уже проверенному токену (authed выше).
+        result["chatCacheScope"] = chat_cache_scope(cfg, token)
+    return result
 
 
 @router.post("/auth/login")
@@ -47,12 +53,14 @@ async def login(service: AuthDep, body: LoginIn, request: Request, response: Res
         samesite="strict",
         path="/",
     )
-    return {"ok": True}
+    # Токен только что выдан успешной проверкой — привязка кэша считается по нему.
+    return {"ok": True, "chatCacheScope": chat_cache_scope(service.cfg, token)}
 
 
 @router.post("/auth/telegram")
 async def login_telegram(service: AuthDep, body: TelegramIn, request: Request) -> dict:
-    return {"token": service.telegram(client_ip(request), body.init_data)}
+    token = service.telegram(client_ip(request), body.init_data)
+    return {"token": token, "chatCacheScope": chat_cache_scope(service.cfg, token)}
 
 
 @router.post("/auth/logout")

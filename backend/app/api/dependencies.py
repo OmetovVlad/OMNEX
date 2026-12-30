@@ -14,6 +14,7 @@ from app.runner import Manager
 from app.scenarios.engine import Scenarios
 from app.services.accounts import AccountService
 from app.services.authentication import AuthService
+from app.services.chat_sync import ChatSync
 from app.services.files import FileService
 from app.services.jobs import JobService
 from app.services.limits import LimitService
@@ -21,7 +22,6 @@ from app.services.mcp import McpService
 from app.services.preferences import PreferenceService
 from app.services.project_sessions import ProjectSessionService
 from app.services.projects import ProjectService
-from app.services.session_queries import SessionQueryService
 from app.services.sessions import SessionService
 from app.services.skills import SkillService
 from app.services.storage import Storage
@@ -213,13 +213,11 @@ async def get_sessions(cfg: ConfigDep, mgr: ManagerDep) -> SessionService:
 SessionsDep = Annotated[SessionService, Depends(get_sessions)]
 
 
-async def get_session_queries(
-    cfg: ConfigDep, mgr: ManagerDep, jobs: JobsDep, scenarios: ScenariosDep
-) -> SessionQueryService:
-    return SessionQueryService(cfg, mgr, jobs, scenarios)
+async def get_chat_sync(state: ContainerDep) -> ChatSync:
+    return state.chat_sync
 
 
-SessionQueryDep = Annotated[SessionQueryService, Depends(get_session_queries)]
+ChatSyncDep = Annotated[ChatSync, Depends(get_chat_sync)]
 
 
 async def get_jobs_service(mgr: ManagerDep, jobs: JobsDep) -> JobService:

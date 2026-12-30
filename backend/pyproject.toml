@@ -26,6 +26,7 @@ files = [
     "app/runtime/events.py", "app/services/project_sessions.py",
     "app/services/sessions.py", "app/services/session_queries.py",
     "app/services/skills.py", "app/services/limits.py", "app/services/mcp.py",
+    "app/services/chat_sync.py", "app/services/history_sync.py",
 ]
 follow_imports = "silent"
 check_untyped_defs = true

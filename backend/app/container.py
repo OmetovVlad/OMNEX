@@ -7,6 +7,7 @@ from .browser import Browser
 from .config import Config
 from .runner import Manager
 from .scenarios.engine import Scenarios
+from .services.chat_sync import ChatSync
 from .services.mcp import McpService
 from .services.preferences import PreferenceService
 from .services.storage import Storage
@@ -29,3 +30,4 @@ class Container:
     storage: Storage
     preferences: PreferenceService
     mcp: McpService
+    chat_sync: ChatSync

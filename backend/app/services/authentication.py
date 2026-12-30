@@ -1,6 +1,9 @@
 """Login decisions. The HTTP transport handles cookies, client IP and authorization headers."""
 
 import asyncio
+import hashlib
+import hmac
+import json
 import logging
 from dataclasses import dataclass
 
@@ -9,6 +12,35 @@ from app.core.config import Config
 from app.core.exceptions import AccessDenied, NotFound, RateLimited, Unauthorized
 
 log = logging.getLogger(__name__)
+
+CACHE_SCOPE_DOMAIN = "omnex-chat-cache-v1"
+
+
+def chat_cache_scope(cfg: Config, token: str | None) -> str | None:
+    """Ключ привязки IndexedDB-кэша к авторизованному пользователю.
+
+    Стабилен при перевыпуске токена: считается из типа логина, auth_user, Telegram id,
+    хоста сервера и корневых папок через HMAC-SHA256 на secret_key с доменным разделителем;
+    сам токен или секрет в ключ не попадают. Принимать только уже проверенный или
+    только что выданный токен; при неподходящем токене — None.
+    """
+    if not token or "." not in token:
+        return None
+    try:
+        data = json.loads(auth._unb64(token.rsplit(".", 1)[0]))
+    except ValueError:
+        return None
+    tg_id = data.get("tg")
+    parts = [
+        CACHE_SCOPE_DOMAIN,
+        str(cfg.host),
+        cfg.auth_user,
+        "telegram" if tg_id is not None else "web",
+        "" if tg_id is None else str(tg_id),
+        str(cfg.data_dir),
+        "|".join(sorted(cfg.project_roots)),
+    ]
+    return hmac.new(cfg.secret_key, "\n".join(parts).encode(), hashlib.sha256).hexdigest()
 
 
 @dataclass(frozen=True)
