@@ -2,6 +2,7 @@ import { AlertTriangle, Check, HardDrive, Loader2 } from '../lib/icons'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import { closeWindow } from '../lib/windows'
+import { DeviceCache } from './DeviceCache'
 import { Window, WindowBody } from './Window'
 
 type Item = { engine: 'claude' | 'codex'; name: string; label: string; path: string; real: string; linked: boolean; exists: boolean; size: number }
@@ -67,10 +68,15 @@ export function ChatStorage() {
   return (
     <Window id="storage" title="Хранилище чатов" icon={<HardDrive size={16} />} onClose={() => closeWindow('storage')} mobile="sheet" size={{ w: 600, h: 620 }} min={{ w: 380, h: 320 }}>
       <WindowBody className="space-y-5 pt-4 text-[13px]">
-        <p className="text-muted">
-          История чатов Claude и Codex по умолчанию лежит в профиле пользователя (обычно на диске C).
-          Её можно перенести в любую папку: на старом месте останутся ссылки, и все программы продолжат работать как раньше.
-        </p>
+        <DeviceCache />
+
+        <section className="space-y-1.5">
+          <h3 className="text-sm font-semibold">На компьютере</h3>
+          <p className="text-muted">
+            История чатов Claude и Codex по умолчанию лежит в профиле пользователя (обычно на диске C).
+            Её можно перенести в любую папку: на старом месте останутся ссылки, и все программы продолжат работать как раньше.
+          </p>
+        </section>
 
         {!info && !error && <div className="flex items-center gap-2 text-muted"><Loader2 size={14} className="animate-spin" /> Подсчитываем размер папок…</div>}
 

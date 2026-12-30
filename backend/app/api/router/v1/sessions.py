@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.dependencies import SessionQueryDep, SessionsDep
+from app.api.dependencies import ChatSyncDep, SessionsDep
 from app.api.schemas.accounts import AccountSelection
 from app.api.schemas.sessions import AgentIn, NewSession, Rename, SessionFolder
 
@@ -11,12 +11,18 @@ router = APIRouter()
 
 @router.get("/sessions")
 async def sessions(
-    service: SessionQueryDep,
+    chat_sync: ChatSyncDep,
     cwd: str | None = None,
     limit: int | None = None,
     projectId: str | None = None,
-) -> list[dict]:
-    return await service.list_sessions(cwd, limit, projectId)
+    sync: bool | None = None,
+    since: str | None = None,
+) -> list[dict] | dict:
+    # Синхронизация — только по полному списку: при фильтрах cwd/limit/projectId игнорируется sync,
+    # иначе клиент получил бы «удалённые» чужого фильтра id. Без sync — прежний JSON-список.
+    if sync and cwd is None and limit is None and projectId is None:
+        return await chat_sync.delta(since)
+    return await chat_sync.rows(cwd, limit, projectId)
 
 
 @router.post("/sessions")

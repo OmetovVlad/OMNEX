@@ -174,9 +174,16 @@ async def handle(file_service: FileService, mgr: Manager, conn: Conn, data: dict
     if not isinstance(sid, str) or not sid:
         raise ValueError("Не указана сессия")
     if op == "subscribe":
-        await mgr.subscribe(conn, sid, data.get("cwd"))
+        cache = data.get("cache")
+        if isinstance(cache, dict):
+            await mgr.subscribe(conn, sid, data.get("cwd"), cache=cache)
+        else:  # старый клиент или кривой ввод — обычная подписка без версий
+            await mgr.subscribe(conn, sid, data.get("cwd"))
     elif op == "unsubscribe":
         mgr.unsubscribe(conn, sid)
+    elif op == "chat_media":
+        key = data.get("key")
+        conn.queue.put_nowait({"type": "chat_media", "sid": sid, "key": key, "src": mgr.chat_media(conn, sid, key)})
     elif op == "send":
         text = str(data.get("text", "")).strip()
         images = attachments.images(data.get("images"))

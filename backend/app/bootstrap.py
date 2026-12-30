@@ -22,11 +22,13 @@ from app.repositories.preferences import PreferenceRepository
 from app.runner import Manager
 from app.scenarios.engine import Scenarios
 from app.services import addons, argus, theme_assets
+from app.services.chat_sync import ChatSync
 from app.services.cli_updates import CliUpdates
 from app.services.job_results import report_job_result
 from app.services.mcp import McpService
 from app.services.model_catalog import refresh_models
 from app.services.preferences import PreferenceService
+from app.services.session_queries import SessionQueryService
 from app.services.storage import Storage
 from app.services.updater import Updater
 from app.terminal import TerminalAccess
@@ -79,11 +81,25 @@ def build_container(cfg: Config) -> Container:
         cli=CliUpdates(mgr, partial(refresh_models, cfg, mgr)),
     )
     storage = Storage(mgr, cfg.data_dir)
+    # Синхронизация списка чатов по HTTP: версии и дельты поверх реальных строк SessionQueryService.
+    chat_sync = ChatSync(SessionQueryService(cfg, mgr, jobs, scenarios).list_sessions)
 
     browser.report_result = partial(report_job_result, jobs)
     (cfg.data_dir / "uploads").mkdir(parents=True, exist_ok=True)
     return Container(
-        cfg, mgr, browser, jobs, scenarios, limiter, totp, terminal, updater, storage, preferences, mcp
+        cfg,
+        mgr,
+        browser,
+        jobs,
+        scenarios,
+        limiter,
+        totp,
+        terminal,
+        updater,
+        storage,
+        preferences,
+        mcp,
+        chat_sync,
     )
 
 

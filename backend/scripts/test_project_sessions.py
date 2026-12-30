@@ -11,10 +11,13 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="project-sessions-data
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
+
 from app import main, sessinfo
 from app.api.dependencies import require_auth
 from app.config import Config
 from app.runner import Manager
+from app.services.chat_sync import ChatSync
+from app.services.session_queries import SessionQueryService
 
 
 class ProjectSessionTests(unittest.TestCase):
@@ -33,7 +36,10 @@ class ProjectSessionTests(unittest.TestCase):
         self.mgr = Manager(self.cfg)
         self.scenarios = SimpleNamespace(session_links=lambda: {})
         jobs = {k: SimpleNamespace(run_links=lambda *args: {}) for k in ("claude", "codex", "api")}
-        app = main.create_app(SimpleNamespace(cfg=self.cfg, mgr=self.mgr, jobs=jobs, scenarios=self.scenarios))
+        chat_sync = ChatSync(SessionQueryService(self.cfg, self.mgr, jobs, self.scenarios).list_sessions)
+        app = main.create_app(
+            SimpleNamespace(cfg=self.cfg, mgr=self.mgr, jobs=jobs, scenarios=self.scenarios, chat_sync=chat_sync)
+        )
         app.dependency_overrides[require_auth] = lambda: None
         self.client = TestClient(app)
         self.project = self.mgr.projects.create("Alpha", [str(self.a), str(self.b)])
