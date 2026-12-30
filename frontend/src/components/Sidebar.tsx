@@ -335,7 +335,7 @@ function AccountMenu() {
             />
           )}
           <MenuItem icon={<Palette size={16} className="text-muted" />} label="Оформление" hint="тема, ширина, панели" onClick={go(() => { toggleSidebar(false); openWindow('appearance') })} />
-          <MenuItem icon={<HardDrive size={16} className="text-muted" />} label="Хранилище чатов" hint="папка истории, перенос на другой диск" onClick={go(() => { toggleSidebar(false); openWindow('storage') })} />
+          <MenuItem icon={<HardDrive size={16} className="text-muted" />} label="Хранилище чатов" hint="кэш устройства, перенос истории на ПК" onClick={go(() => { toggleSidebar(false); openWindow('storage') })} />
           {!inTelegram && <>
             <MenuDivider />
             <MenuItem icon={<LogOut size={16} className="text-muted" />} label="Выйти" onClick={go(logout)} />
