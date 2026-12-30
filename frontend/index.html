@@ -14,11 +14,22 @@
     <meta name="description" content="One workspace for every AI. One context across every device." />
     <meta name="application-name" content="OMNEX" />
     <meta name="apple-mobile-web-app-title" content="OMNEX" />
-    <!-- Мост Telegram Mini App. Вне Telegram его не загружаем: внешний скрипт не должен задерживать запуск. -->
+    <!-- Мост Telegram Mini App. selectFromHash заменяет хеш на внутренний адрес чата (#/s/<chat>),
+         поэтому при перезагрузке параметры tgWebApp* из URL исчезают — SDK всё ещё нужен,
+         если параметры запуска сохранены в sessionStorage['__telegram__initParams'].
+         Вне Telegram его не загружаем: внешний скрипт не должен задерживать запуск. -->
     <script>
-      if (/tgWebApp/i.test(location.hash + location.search)) {
-        document.write('<script src="https://telegram.org/js/telegram-web-app.js?59"><\/script>')
-      }
+      (function () {
+        var saved = false
+        try {
+          // битый JSON или недоступное хранилище не должны ломать запуск
+          var p = JSON.parse(sessionStorage.getItem('__telegram__initParams') || 'null')
+          saved = !!(p && typeof p.tgWebAppData === 'string' && p.tgWebAppData)
+        } catch (e) {}
+        if (/(?:^|[?#&])tgWebApp[A-Za-z]+=/i.test(location.hash + location.search) || saved) {
+          document.write('<script src="https://telegram.org/js/telegram-web-app.js?59"><\/script>')
+        }
+      })()
     </script>
     <script>
       // тема до отрисовки — без вспышки тёмного/светлого при загрузке (те же правила, что в lib/theme.ts)

@@ -4,6 +4,8 @@
 // ключ страницы, build.json и /api обходят кэш, старые кеши удаляются при активации,
 // свежий index обновления сохраняется и продолжает работать офлайн, а форма входа
 // показывает поле 2FA по флагу totp из анонимного /api/auth/me.
+// Дополнительно проверяется вход Telegram Mini App: после замены хеша на #/s/<chat> перезагрузка
+// подключает SDK из сохранённых параметров запуска и входит через /api/auth/telegram без /api/auth/me.
 // Запуск из папки frontend: node scripts/test-offline-launch.mjs
 // Собирает прод-бандл во временную папку (frontend/dist не трогает), поднимает
 // локальный статический сервер и мокает /api и WebSocket; реальные данные не нужны.
@@ -284,7 +286,102 @@ try {
     'При totp: false поле кода 2FA не должно появляться')
   await anonOff.context.close()
 
-  console.log(`offline launch: оболочка и история открыты из кэша за ${elapsed} мс при медленной сети и без сервера; защита кеша, обновление index и 2FA проверены`)
+  // 6. Telegram Mini App: при открытии чата selectFromHash заменяет URL на /#/s/<chat>, поэтому
+  //     параметры tgWebApp* исчезают из адреса. Перезагрузка обязана подключить SDK по сохранённым
+  //     параметрам запуска (sessionStorage['__telegram__initParams']) и войти через /api/auth/telegram.
+  //     Сам SDK подменяется стабом через route: HTML обязан подключил его сам, без addInitScript.
+  const TG_STUB = `;(function () {
+  var KEY = '__telegram__initParams'
+  var params = null
+  try {
+    var src = location.hash + location.search
+    var found = {}
+    var re = /(?:^|[?#&])(tgWebApp[A-Za-z]+)=([^&#]*)/g
+    var m
+    while ((m = re.exec(src))) found[m[1]] = decodeURIComponent(m[2])
+    if (found.tgWebAppData) {
+      params = found
+      try { sessionStorage.setItem(KEY, JSON.stringify(found)) } catch (e) {}
+    } else {
+      var saved = JSON.parse(sessionStorage.getItem(KEY) || 'null')
+      if (saved && typeof saved.tgWebAppData === 'string' && saved.tgWebAppData) params = saved
+    }
+  } catch (e) { return }
+  if (!params) return
+  window.Telegram = {
+    WebApp: {
+      initData: params.tgWebAppData, version: params.tgWebAppVersion || '8.0', colorScheme: 'light',
+      ready: function () {}, expand: function () {}, disableVerticalSwipes: function () {},
+      isVersionAtLeast: function () { return true },
+      setHeaderColor: function () {}, setBackgroundColor: function () {}, setBottomBarColor: function () {},
+      BackButton: { show: function () {}, hide: function () {}, onClick: function () {}, offClick: function () {} },
+      HapticFeedback: { notificationOccurred: function () {}, impactOccurred: function () {} }
+    }
+  }
+})()`
+
+  const tgCtx = await mockContext(mainMe)
+  const sdkLoads = []
+  const telegramAuth = []
+  let meRequests = 0
+  await tgCtx.context.route('https://telegram.org/js/telegram-web-app.js*', async (route) => {
+    sdkLoads.push(route.request().url())
+    await route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: TG_STUB })
+  })
+  // page.route приоритетнее context.route, поэтому наши обработчики auth перехватывают запросы раньше мока mockContext
+  await tgCtx.page.route('**/api/auth/telegram', async (route) => {
+    let initData = null
+    try { initData = JSON.parse(route.request().postData() || '{}').init_data } catch { /* тело не JSON */ }
+    telegramAuth.push(initData)
+    await route.fulfill({ json: { token: 'test-token', chatCacheScope: 'scope-A' } })
+  })
+  await tgCtx.page.route('**/api/auth/me', async (route) => {
+    meRequests++
+    await route.fulfill({ json: mainMe })
+  })
+  await tgCtx.page.goto(`${origin}/?s=chat-a#tgWebAppData=test-init-data&tgWebAppVersion=8.0&tgWebAppPlatform=ios`)
+  await tgCtx.page.getByText('Сохранённый ответ', { exact: true }).waitFor()
+  assert.equal(tgCtx.page.url(), `${origin}/#/s/chat-a`, 'Хеш не заменился на внутренний адрес чата')
+  assert.ok(!/tgWebApp/i.test(tgCtx.page.url()), 'В URL после перехода остались параметры Telegram')
+  assert.strictEqual(sdkLoads.length, 1, 'SDK не подключился по параметрам URL до перезагрузки')
+  const swReady = await tgCtx.page.evaluate(async () => {
+    await navigator.serviceWorker.ready
+    for (let i = 0; i < 100 && !navigator.serviceWorker.controller; i++) await new Promise((r) => setTimeout(r, 50))
+    return !!navigator.serviceWorker.controller
+  })
+  assert.ok(swReady, 'Service Worker не готов перед перезагрузкой Telegram-контекста')
+  assert.ok(await tgCtx.page.evaluate(() => document.documentElement.classList.contains('tg')), 'Класс html.tg не выставлен до перезагрузки')
+
+  await tgCtx.page.reload({ waitUntil: 'load' })
+  await tgCtx.page.getByText('Сохранённый ответ', { exact: true }).waitFor()
+  assert.ok(await tgCtx.page.evaluate(() => document.documentElement.classList.contains('tg')), 'После перезагрузки класс html.tg пропал')
+  assert.equal(tgCtx.page.url(), `${origin}/#/s/chat-a`, 'URL после перезагрузки неверен')
+  assert.deepStrictEqual(telegramAuth, ['test-init-data', 'test-init-data'], 'Ожидались два входа с init_data=test-init-data')
+  assert.strictEqual(meRequests, 0, 'При входе через Telegram не должно быть запросов /api/auth/me')
+  assert.strictEqual(sdkLoads.length, 2, 'Реальный SDK не был подключён до и/или после перезагрузки')
+  assert.deepStrictEqual(tgCtx.errors, [], `Ошибки страницы (Telegram): ${tgCtx.errors.join(', ')}`)
+  await tgCtx.context.close()
+
+  // 7. Вне Telegram SDK не подключаем: ни в обычном веб-контексте, ни при битом JSON в хранилище.
+  const webCheck = async (label, initScript) => {
+    const attempts = []
+    const web = await mockContext(mainMe, initScript)
+    await web.context.route('https://telegram.org/**', async (route) => {
+      attempts.push(route.request().url())
+      await route.abort()
+    })
+    await web.page.goto(`${origin}/#/s/chat-a`)
+    await web.page.getByText('Сохранённый чат', { exact: true }).first().waitFor()
+    assert.strictEqual(attempts.length, 0, `${label}: HTML подключил Telegram SDK без параметров запуска`)
+    assert.ok(!await web.page.evaluate(() => document.documentElement.classList.contains('tg')), `${label}: класс html.tg выставлен вне Telegram`)
+    await web.context.close()
+  }
+  await webCheck('Обычный веб-контекст')
+  await webCheck('Битый JSON в sessionStorage', () => {
+    try { sessionStorage.setItem('__telegram__initParams', '{битый json') } catch { /* без хранилища тест не идёт */ }
+  })
+
+  console.log(`offline launch: оболочка и история открыты из кэша за ${elapsed} мс при медленной сети и без сервера; защита кеша, обновление index, 2FA и Telegram Mini App проверены`)
 } catch (e) {
   console.error('offline launch: ОШИБКА', e)
   // Короткая диагностика: что сейчас на экране, чтобы понять, где сломался интерфейс.
