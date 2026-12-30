@@ -74,6 +74,9 @@ def cached_snapshot(
     удалить сохранённые картинки. Базу подтверждает только digest[count]==version или
     digest[count-1]==previous при положительном размере; baseCount=0 всегда даёт baseVersion=''.
     В tokens — настоящие token всех permission пропущенного префикса (в IndexedDB они пусты).
+    В permissionIds — исходные id тех же permission по позициям в снимке: клиент пишет их в
+    IndexedDB под маркерами 'cached-permission:<i>', поэтому восстанавливать токены приходится
+    строго по позиции. Пустую карту не отдаём.
     """
     canon, collected = _canonical(items if isinstance(items, list) else [])
     total = len(canon)
@@ -103,12 +106,18 @@ def cached_snapshot(
     matched = digests[base] if base else ""
 
     tokens: dict[str, str] = {}
-    for item in canon[:base]:
+    permission_ids: dict[str, str] = {}
+    for position, item in enumerate(canon[:base]):
         if isinstance(item, dict) and item.get("kind") == "permission":
             token, item_id = item.get("token"), item.get("id")
             if isinstance(token, str) and isinstance(item_id, str):
                 tokens[item_id] = token
+            # id нужен клиенту даже без токена: по позиции он снимает маркер кеша
+            if isinstance(item_id, str):
+                permission_ids[str(position)] = item_id
 
     block = {"baseCount": base, "baseVersion": matched, "version": digests[total],
              "previous": digests[total - 1] if total else "", "tokens": tokens}
+    if permission_ids:
+        block["permissionIds"] = permission_ids
     return canon[base:], block, dict(collected)

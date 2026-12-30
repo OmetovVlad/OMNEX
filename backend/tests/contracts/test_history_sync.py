@@ -91,6 +91,53 @@ def test_confirmed_history_sends_nothing_and_keeps_permission_tokens():
     assert media == {media_key(IMG): IMG}  # ссылки по всему снимку, даже если картинка в пропущенном префиксе
 
 
+# --- исходные id разрешений для маркеров кеша ('cached-permission:<i>' на клиенте) ---
+
+
+def confirm_items(items, count):
+    """Параметры клиента, подтверждающие префикс длиной count."""
+    ref = reference(items[:count]) if count else None
+    return {"count": count, "version": ref["version"] if ref else "",
+            "previous": ref["previous"] if ref else ""}
+
+
+def test_permission_ids_map_whole_prefix_positions_to_original_ids():
+    items = [permission(1, "tok-1"), text(2), permission(2, "tok-2"), user(3, IMG), permission(3, "tok-3")]
+    _, block, _ = cached_snapshot(items, confirm_items(items, len(items)))
+    # позиции — индексы во всём списке, отсчёт с нуля; карты токенов прежние
+    assert block["tokens"] == {"p1": "tok-1", "p2": "tok-2", "p3": "tok-3"}
+    assert block["permissionIds"] == {"0": "p1", "2": "p2", "4": "p3"}
+
+
+def test_composite_id_with_token_maps_position_to_original_id():
+    perm = {"kind": "permission", "id": "req-tok-9b3f-7", "token": "tok-9b3f", "tool": "Bash",
+            "input": {}, "title": "запуск", "reason": "", "can_always": False, "state": "pending"}
+    items = [text(1), perm]
+    _, block, _ = cached_snapshot(items, confirm_items(items, 2))
+    assert block["tokens"] == {"req-tok-9b3f-7": "tok-9b3f"}  # ключом остаётся исходный составной id
+    assert block["permissionIds"] == {"1": "req-tok-9b3f-7"}
+
+
+def test_previous_confirmation_stops_one_item_before_end():
+    # граница префикса: по previous последний элемент уходит в суффикс со своим разрешением
+    items = [text(1), permission(1, "tok-1"), permission(2, "tok-2")]
+    ref = reference(items)
+    params = {"count": 3, "version": "", "previous": ref["previous"]}
+    suffix, block, _ = cached_snapshot(items, params)
+    assert (block["baseCount"], block["baseVersion"]) == (2, ref["previous"])
+    assert block["permissionIds"] == {"1": "p1"}  # разрешение суффикса не маппится
+    assert [item["id"] for item in suffix] == ["p2"]
+
+
+def test_empty_or_full_response_omits_permission_ids():
+    # без подтверждённого префикса карта не нужна и не отдаётся
+    suffix, block, _ = cached_snapshot([permission(1, "tok-1")], {})
+    assert len(suffix) == 1
+    assert "permissionIds" not in block
+    suffix, block, _ = cached_snapshot([], confirm_items([], 0))
+    assert suffix == [] and "permissionIds" not in block
+
+
 def test_appended_items_arrive_as_suffix():
     old = [text(1), text(2)]
     ref = reference(old)
