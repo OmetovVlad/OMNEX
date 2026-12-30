@@ -7,17 +7,78 @@ export type CachedList = { version: string; sessions: SessionInfo[] }
 export type CachedHistory = { version: string; previous: string; items: Item[] }
 export type CacheSettings = { enabled: boolean; images: boolean; limitMB: number }
 export type CacheStats = { bytes: number; mediaBytes: number; chats: number; lastSync: number; available: boolean }
+/** События кеша для store: ручная очистка, включение/выключение, выход из другого окна. */
+export type CacheResetKind = 'clear' | 'disable' | 'enable' | 'logout'
 
 const SETTINGS_KEY = 'chatCache:settings:v1'
 const SCOPE_KEY = 'chatCache:scope:v1'
+const BOOT_KEY = 'chatCache:boot:v1'
+/** Межвкладочный сигнал. */
+const SIGNAL_KEY = 'chatCache:signal:v1'
 const DB_NAME = 'omnex-chat-cache'
 const DEFAULTS: CacheSettings = { enabled: true, images: true, limitMB: 100 }
 /** Мета-описания тел записей; вытеснение по дате обращения работает только по ним. */
 type MetaRec = { kind: 'list' | 'history' | 'media'; sid: string; bytes: number; at: number }
 
-/** Привязка последнего успешного входа: нужна, чтобы открыть сохранённый чат до ответа сети. */
+// ---- Межвкладочные уведомления: сигнальный ключ localStorage + storage-события.
+const RESET_KINDS = new Set<string>(['clear', 'disable', 'enable', 'logout'])
+const TAB_ID = Math.random().toString(36).slice(2)
+type SignalMsg = { kind?: string; tab?: string; sc?: string | null }
+let resetListener: ((kind: CacheResetKind) => void) | null = null
+/** Настройки вне хранилища (переполнение или запись из другой вкладки сорвалась): живут здесь. */
+let pendingSettings: CacheSettings | null = null
+/** Число внутри значения сигнала делает одинаковые подряд записи разными событиями storage. */
+let sigTick = 0
+
+/** Принять сигнал чужой вкладки. epoch поднимаем ДО оповещения store, но только если событие
+ *  принято: logout с чужим scope игнорируется целиком. Чужой уход не должен разлогинить свежий
+ *  вход и стереть его boot/ключи; свой tab тоже пропускаем. */
+function acceptSignal(msg: SignalMsg | null) {
+  if (!msg || msg.tab === TAB_ID || typeof msg.kind !== 'string' || !RESET_KINDS.has(msg.kind)) return
+  const kind = msg.kind as CacheResetKind
+  if (kind === 'logout') {
+    if (!msg.sc || scope === null || msg.sc !== scope) return
+    epoch++
+    scope = null // гасим локально: ответный setCacheScope(null) уже ничего не анонсирует
+  } else epoch++
+  try { resetListener?.(kind) } catch { /* ошибки store не ломают кеш */ }
+}
+
+try {
+  addEventListener('storage', (ev) => {
+    if (ev.key === SETTINGS_KEY) { pendingSettings = null; return } // настройки меняет другое окно
+    if (ev.key !== SIGNAL_KEY || !ev.newValue) return
+    let msg: unknown
+    try { msg = JSON.parse(ev.newValue) } catch { return }
+    acceptSignal(msg as SignalMsg | null)
+  })
+} catch { /* без рассылки кеш живёт в пределах одной вкладки */ }
+
+/** Подписка store на события кеша; вызывается синхронно и в своей вкладке, и в соседних. */
+export function onCacheReset(callback: (kind: CacheResetKind) => void) { resetListener = callback }
+
+/** Оповещает локальный store и соседние вкладки. logout зовётся только для соседей (notifySelf=false):
+ *  свой store вызвал выход сам. Циклов нет — storage-событие своя вкладка не получает. */
+function announce(kind: CacheResetKind, sc?: string | null, notifySelf = true) {
+  if (notifySelf) { try { resetListener?.(kind) } catch { /* ошибки store не ломают кеш */ } }
+  try {
+    // Значение всегда новое; отправитель сразу снимает ключ — привязка входа не остаётся на диске.
+    localStorage.setItem(SIGNAL_KEY, JSON.stringify({ tick: ++sigTick, kind, tab: TAB_ID, ...(sc !== undefined ? { sc } : {}) }))
+    localStorage.removeItem(SIGNAL_KEY)
+  } catch { /* промолчим */ }
+}
+
+/** Привязка последнего успешного входа: нужна, чтобы открыть сохранённый чат до ответа сети.
+ *  Пока кеш выключен, привязку не читаем и не держим: остатки прошлых сессий убираем сразу. */
 export function savedCacheScope(): string | null {
-  try { return localStorage.getItem(SCOPE_KEY) || null } catch { return null }
+  try {
+    if (!cacheSettings().enabled) {
+      localStorage.removeItem(SCOPE_KEY)
+      localStorage.removeItem(BOOT_KEY)
+      return null
+    }
+    return localStorage.getItem(SCOPE_KEY) || null
+  } catch { return null }
 }
 
 let scope: string | null = savedCacheScope()
@@ -44,8 +105,12 @@ function normalizeSettings(raw: unknown): CacheSettings {
 }
 
 export function cacheSettings(): CacheSettings {
-  try { return normalizeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null')) }
-  catch { return { ...DEFAULTS } }
+  if (pendingSettings) return pendingSettings
+  try {
+    const rec = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null')
+    if (rec !== null && typeof rec === 'object') return normalizeSettings(rec)
+    return { ...DEFAULTS }
+  } catch { return { ...DEFAULTS } }
 }
 
 /** Кеш активен только для авторизованного scope при включённом кеше. */
@@ -54,16 +119,29 @@ export function cacheActive(): boolean {
 }
 
 /** Вызывает store при входе/выходе: смена scope объявляет отложенные записи старого недействительными.
- *  Scope хранится в localStorage: при следующем открытии офлайн кэш уже привязан к пользователю. */
+ *  Scope хранится в localStorage: при следующем открытии офлайн кэш уже привязан к пользователю.
+ *  Пока кеш выключен, scope живёт только в памяти и в хранилище не сохраняется. */
 export function setCacheScope(next: string | null) {
   const value = next || null
-  try {
-    if (value) localStorage.setItem(SCOPE_KEY, value)
-    else localStorage.removeItem(SCOPE_KEY)
-  } catch { /* без localStorage останется кэш до перезагрузки */ }
-  if (value === scope) return
+  const prev = scope
+  if (value === prev) return
   scope = value
   epoch++
+  try {
+    if (cacheSettings().enabled) {
+      if (value) localStorage.setItem(SCOPE_KEY, value)
+      else {
+        // При уходе стираем привязку, если она ещё наша: чужой свежий вход не трогаем.
+        try {
+          if (localStorage.getItem(SCOPE_KEY) === prev) localStorage.removeItem(SCOPE_KEY)
+          if (JSON.parse(localStorage.getItem(BOOT_KEY) || 'null')?.scope === prev) localStorage.removeItem(BOOT_KEY)
+        } catch { /* без хранилища стирать нечем */ }
+      }
+    }
+  } catch { /* без localStorage останется кэш до перезагрузки */ }
+  // Выход и смена пользователя замечают соседние вкладки; свой store и так всё знает.
+  // Сигнал уходит со scope, который покидаем: чужой logout примут только при совпадении.
+  if (prev && prev !== value) announce('logout', prev, false)
 }
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -71,26 +149,60 @@ function openDb(): Promise<IDBDatabase | null> {
     dbPromise = new Promise((resolve) => {
       const fail = () => { dbPromise = undefined; resolve(null) } // следующая операция попробует снова
       try {
-        const req = indexedDB.open(DB_NAME, 1)
-        req.onupgradeneeded = () => {
+        const req = indexedDB.open(DB_NAME, 2)
+        req.onupgradeneeded = (ev) => {
           const db = req.result
+          const tx = req.transaction
+          if (!db || !tx) return
           if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta')
           if (!db.objectStoreNames.contains('data')) db.createObjectStore('data')
+          if (ev.oldVersion < 2) migrateHistories(tx) // с v1: вычищаем токены
         }
         req.onsuccess = () => {
           const db = req.result
           // Закрытие соединения (смена версии другой вкладкой, выгрузка страницы) сбрасывает
           // промис, иначе все транзакции навсегда остались бы на мёртвой базе.
-          db.onversionchange = () => db.close()
+          db.onversionchange = () => { dbPromise = undefined; db.close() }
           db.addEventListener('close', () => { dbPromise = undefined })
           resolve(db)
         }
         req.onerror = fail
-        req.onblocked = fail
+        req.onblocked = fail // blocked не вешает запуск: база считается отсутствующей
       } catch { fail() }
     })
   }
   return dbPromise
+}
+
+/** Миграция версий до 2: разрешения писались с токеном и id вида perm:<token>. Обходим записи
+ *  курсором и приводим истории всех scope к безопасному виду; битые и небезопасные удаляем
+ *  вместе с их meta, нормальные списки и картинки не трогаем. Ошибка на отдельной записи не
+ *  рвёт апгрейд: такую историю стираем локально и идём дальше. Старая база могла остаться,
+ *  даже когда кеш был выключен или без привязки, — миграцию от этого не зависим. */
+function migrateHistories(tx: IDBTransaction) {
+  const meta = tx.objectStore('meta')
+  const data = tx.objectStore('data')
+  const req = data.openCursor()
+  req.onsuccess = () => {
+    const cursor = req.result
+    if (!cursor) return
+    const key = String(cursor.primaryKey)
+    try {
+      if (key.split('|')[1] === 'h') { // ключи историй любого scope: <scope>|h|<sid>
+        const value = validateHistory(cursor.value)
+        let items: Item[] | null = null
+        try { items = value ? preparedItems(value.items) : null } catch { items = null }
+        if (!value || !items) { meta.delete(key); data.delete(key) } // битая или небезопасная
+        else if (items !== value.items) {
+          const fixed = { ...value, items }
+          data.put(fixed, key)
+          const mreq = meta.get(key)
+          mreq.onsuccess = () => { if (isMetaRec(mreq.result)) meta.put({ ...mreq.result, bytes: byteSize(fixed) }, key) }
+        }
+      }
+    } catch { /* одна битая запись не ломает весь апгрейд */ }
+    cursor.continue()
+  }
 }
 
 function result<T>(req: IDBRequest<T>): Promise<T | undefined> {
@@ -164,15 +276,30 @@ function byteSize(value: unknown): number {
   try { return new Blob([JSON.stringify(value) ?? '']).size } catch { return 0 }
 }
 
-/** Токен разрешения обнуляем. неотправленное сообщение (pending) или data:-URL во вложениях
- *  означают, что снимок ещё не доехал до сервера: такой снимок пропускаем целиком, а не
- *  переписываем данные. */
+/** У разрешений реальный id имеет вид perm:<token> или child:turn:perm:<token>: чистим токен и
+ *  заменяем опасный id на cached-permission:i (i — позиция в списке), обычные id не трогаем.
+ *  Неотправленное сообщение (pending) или data:-URL во вложениях означают, что снимок ещё не
+ *  доехал до сервера: такой снимок пропускаем целиком. Токен не должен остаться ни в одном поле
+ *  снимка: если просочился — не кэшируем вовсе, а не переписываем данные выборочно. */
 function preparedItems(items: Item[]): Item[] | null {
   if (items.some((it) => it.kind === 'user' && (it.pending === true || it.media?.some((m) => m.startsWith('data:'))))) return null
   let out: Item[] | null = null
+  const tokens: string[] = []
   for (let i = 0; i < items.length; i++) {
     const it = items[i]
-    if (it.kind === 'permission' && it.token) { out ??= items.slice(); out[i] = { ...it, token: '' } }
+    if (it.kind !== 'permission') continue
+    const token = typeof it.token === 'string' ? it.token : ''
+    if (token) tokens.push(token)
+    // Токен внутри id (в т.ч. child:turn:perm:<token>) делает id небезопасным.
+    const badId = it.id.includes('perm:') || (!!token && it.id.includes(token))
+    if (!badId && !token) continue
+    out ??= items.slice()
+    out[i] = { ...it, token: '', ...(badId ? { id: `cached-permission:${i}` } : {}) }
+  }
+  if (tokens.length) {
+    // Один снимок всего массива на все токены: токен в любом поле — снимок не кэшируем.
+    const dump = JSON.stringify(out ?? items)
+    if (tokens.some((t) => dump.includes(t))) return null
   }
   return out ?? items
 }
@@ -202,7 +329,8 @@ async function put(key: string, kind: MetaRec['kind'], sid: string, data: unknow
   if (!cacheActive()) return
   const ep = epoch
   const db = await openDb()
-  if (!db || !scope || ep !== epoch) return // scope сменился, пока ждали базу: запись отменяется
+  // Пока ждали базу, кеш могли выключить или сменить scope: отложенная запись отменяется.
+  if (!db || !scope || ep !== epoch || !cacheSettings().enabled) return
   const sc = scope
   const ok = await run(db, 'readwrite', ['meta', 'data'], (tx) => {
     tx.objectStore('meta').put({ kind, sid, bytes: byteSize(data), at: Date.now() }, key)
@@ -308,6 +436,34 @@ export async function forgetHistory(sid: string): Promise<void> {
   } catch { /* без кеша достаточно повторить запрос у сервера */ }
 }
 
+/** Стирает сироты текущего scope: истории и картинки чатов, которых нет в живом списке.
+ *  Одна транзакция по meta; список и чужие scope не трогаются. Вызывается при полной синхронизации. */
+export async function pruneCachedChats(live: Set<string>): Promise<void> {
+  try {
+    const sc = scope
+    if (!sc || !cacheSettings().enabled) return
+    const ep = epoch
+    const db = await openDb()
+    // Пока ждали базу, scope могли сменить или кеш выключить: чистим только своей эпохи.
+    if (!db || !scope || sc !== scope || ep !== epoch || !cacheSettings().enabled) return
+    await run(db, 'readwrite', ['meta', 'data'], (tx) => {
+      const meta = tx.objectStore('meta')
+      const data = tx.objectStore('data')
+      const req = meta.openCursor(rangeOf(`${enc(sc)}|`))
+      req.onsuccess = () => {
+        const cursor = req.result
+        if (!cursor) return
+        const rec = cursor.value
+        if (isMetaRec(rec) && (rec.kind === 'history' || rec.kind === 'media') && !live.has(rec.sid)) {
+          cursor.delete()
+          data.delete(String(cursor.primaryKey))
+        }
+        cursor.continue()
+      }
+    })
+  } catch { /* подчистка не критична: сироты доживут до вытеснения по лимиту */ }
+}
+
 export async function readMedia(sid: string, key: string): Promise<string | null> {
   try {
     const sc = scope
@@ -331,16 +487,27 @@ export async function writeMedia(sid: string, key: string, src: string): Promise
   } catch { /* картинка не закэшируется — запросим заново при показе */ }
 }
 
-/** Очищает кеш активного scope (настройки не трогает). Удаляет по сохранённому scope даже если
- *  вызывающий сбросил его во время ожидания: одна транзакция по ключевому диапазону. */
-export async function clearCache(): Promise<void> {
-  epoch++ // отложенные записи этого scope отменяются, даже если уже в полёте
+/** Стирает данные активного scope одной транзакцией по ключевому диапазону; epoch отменяет
+ *  отложенные записи, даже если они уже в полёте. Вызывается при ручной очистке и выключении. */
+async function wipeScopeData(): Promise<void> {
+  epoch++
+  const sc = scope
+  if (!sc) return
+  const db = await openDb()
+  if (!db) return
+  await dropRange(db, rangeOf(`${enc(sc)}|`))
+}
+
+/** По умолчанию это ручная очистка: отменяет прежние операции, стирает привязку входа (boot),
+ *  уведомляет локальный store и соседние вкладки событием 'clear'. notify=false — тихий выход:
+ *  без уведомления, boot стирает store отдельно. Настройки и черновики не трогаются. */
+export async function clearCache(notify = true): Promise<void> {
   try {
-    const sc = scope
-    if (!sc) return
-    const db = await openDb()
-    if (!db) return
-    await dropRange(db, rangeOf(`${enc(sc)}|`))
+    if (notify) {
+      try { localStorage.removeItem(BOOT_KEY) } catch { /* без хранилища нечего стирать */ }
+      announce('clear')
+    }
+    await wipeScopeData()
   } catch { /* недоступную базу очистить нечем и нечего бояться */ }
 }
 
@@ -368,11 +535,26 @@ export async function cacheStats(): Promise<CacheStats> {
 }
 
 export async function updateCacheSettings(patch: Partial<CacheSettings>): Promise<void> {
+  const prevEnabled = cacheSettings().enabled
   const next = normalizeSettings({ ...cacheSettings(), ...patch })
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)) }
-  catch { /* без хранилища настройка живёт до перезагрузки страницы */ }
+  let saved = false
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); saved = true; pendingSettings = null }
+  catch { /* хранилище переполнено: настройка живёт в памяти */ }
+  if (!saved) pendingSettings = next // кеш сразу считает себя выключенным, записи не возобновятся
   try {
-    if (!next.enabled) { await clearCache(); return } // выключение стирает кеш, настройки остаются
+    if (!next.enabled) {
+      // Стираем привязку входа и сразу уведомляем: IndexedDB добирается в фоне, не задерживая.
+      epoch++
+      try { localStorage.removeItem(BOOT_KEY); localStorage.removeItem(SCOPE_KEY) } catch { /* игнорируем */ }
+      if (prevEnabled) announce('disable')
+      await wipeScopeData()
+      return
+    }
+    if (!prevEnabled) {
+      // При повторном включении возвращаем привязку текущей авторизации: она жила в памяти.
+      if (scope) { try { localStorage.setItem(SCOPE_KEY, scope) } catch { /* игнорируем */ } }
+      announce('enable')
+    }
     const sc = scope
     if (!sc) return
     const db = await openDb()

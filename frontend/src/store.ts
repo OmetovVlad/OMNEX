@@ -5,7 +5,7 @@ import { ACTIVE, focusAgent, handleAgentsMessage } from './agents'
 import { ATTACH_MARK, fileSize, saveSessionFiles, type Uploaded } from './lib/files'
 import { draftTitle, loadDrafts, saveDrafts, type Draft } from './lib/drafts'
 import type { Attachment } from './lib/images'
-import { cacheActive, clearCache, forgetHistory, readHistory, readList, savedCacheScope, setCacheScope, writeHistory, writeList, type CachedHistory, type CachedList } from './lib/chat-cache'
+import { cacheActive, clearCache, forgetHistory, onCacheReset, pruneCachedChats, readHistory, readList, savedCacheScope, setCacheScope, writeHistory, writeList, type CachedHistory, type CachedList } from './lib/chat-cache'
 import { notifyChatSnapshot, receiveChatMedia, resetChatMedia } from './lib/chat-media'
 import { applyItemTokens, applyListDelta, mergeHistoryItems, parseDelta, parseFullSync, readSnapshotCache } from './lib/chat-sync'
 import { haptic, tg } from './lib/telegram'
@@ -173,21 +173,25 @@ let cacheScope: string | null = savedCacheScope()
 const historyBases = new Map<string, CachedHistory>()
 /** Sid с прочитанной базой (даже пустой): до resync IndexedDB не перечитываем. */
 const baseLoaded = new Set<string>()
+/** Sid, для которых ждём серверный снимок после его завершения (running:false), чтобы
+ *  обновить кеш без лишних повторных подписок; снятие — при снимке, сбросе и удалении чата. */
+const finishRequested = new Set<string>()
 /** Неизменный кеш списка отдельно от экранного состояния: дельты накладываются на него. */
 let cachedList: CachedList | null = null
 /** Поколение данных: растёт при сбросе и новом входе — запоздалые ответы отсеиваются. */
 let dataEpoch = 0
 /** Готовность кеша списка: первый запрос списка ждёт её, чтобы сразу уйти на since. */
 let listReady: Promise<void> = Promise.resolve()
-/** Первый hello список не повторяет — его загружает start; переподключения повторяют. */
-let helloSeen = false
+/** Сохранённая сессия уже восстановлена локально на этом экране: повторные проверки /me
+ *  не перечитывают boot и не перетирают живой экран устаревшей копией. Сбрасывается выходом. */
+let localRestored = false
 
 /** Небольшой снимок метаданных для первого кадра офлайн: проекты, meta и подсказки папок. */
 const BOOT_KEY = 'chatCache:boot:v1'
 type CachedBoot = { scope: string; meta: Meta; projects: Project[]; knownFolders: KnownFolder[] }
 
 function readCachedBoot(): CachedBoot | null {
-  if (!cacheScope) return null
+  if (!cacheActive()) return null // кеш выключен — boot-снимок не читаем
   try {
     const value = JSON.parse(localStorage.getItem(BOOT_KEY) || 'null')
     if (!value || value.scope !== cacheScope || !value.meta || !Array.isArray(value.projects) || !Array.isArray(value.knownFolders)) return null
@@ -202,10 +206,11 @@ function writeCachedBoot(meta: Meta, projects: Project[], knownFolders: KnownFol
 }
 
 /** Синхронный выход из кеша пользователя: состояние и scope отпускаем сразу,
- *  clearCache захватывает scope сам и добирает IndexedDB в фоне. */
+ *  clearCache(false) захватывает scope сам и добирает IndexedDB в фоне без оповещений.
+ *  Состояние старого пользователя (проекты, папки, таймеры повторов) сбрасывается здесь же. */
 function resetChatCache() {
   dataEpoch++
-  helloSeen = false
+  localRestored = false
   resetChatMedia()
   pendingEvents = []
   flushScheduled = false
@@ -213,16 +218,39 @@ function resetChatCache() {
   cacheScope = null
   historyBases.clear()
   baseLoaded.clear()
+  finishRequested.clear()
   sessionsRequest++
-  try { localStorage.removeItem(BOOT_KEY) } catch { /* нечего очищать */ }
-  void clearCache()
-  setCacheScope(null)
+  sessionsBusy = null
+  sessionsBusyEpoch = -1
+  clearTimeout(initialRetryTimer)
+  initialRetryTimer = undefined
+  initialRetryDelay = 0
+  clearInterval(pingTimer)
+  subscribeOrder.clear() // отложенные чтения readHistory прошлой сессии сами отсеиваются эпохой
+  set({ projects: [], knownFolders: [], hiddenProjects: [] })
+  void clearCache(false)
+  setCacheScope(null) // библиотека стирает свой scope и boot; чужую привязку другого окна не трогаем
 }
+
+/** Подписка на события кеша других вкладок и настроек: выход соседней вкладке сообщается
+ *  событием logout, её свежий boot не уничтожаем; очистка/выключение/включение стёртого scope
+ *  отпускают экранную память, но экран, черновики и вход не трогают. */
+onCacheReset((kind) => {
+  if (kind === 'logout') { onAuthLost(); return }
+  // disable/clear/enable: данные кеша обнулены — синхронная память тоже
+  cachedList = null
+  historyBases.clear()
+  baseLoaded.clear()
+  finishRequested.clear()
+  subscribeOrder.clear() // отложенные чтения readHistory устаревшего scope сами отсеиваются эпохой
+  sessionsRequest++ // запоздалые ответы HTTP-списка после очистки не применяем
+})
 
 /** Убрать данные чата из кеша и views; черновик остаётся — он жив до подтверждения сервером. */
 function dropCachedChat(sid: string) {
   historyBases.delete(sid)
   baseLoaded.delete(sid)
+  finishRequested.delete(sid)
   void forgetHistory(sid)
   const views = { ...get().views }
   delete views[sid]
@@ -232,11 +260,13 @@ function dropCachedChat(sid: string) {
 /** Ручная перепроверка: базы сброшены, запрошен полный список (in-flight ответ отброшен)
  *  и полная подписка текущего чата без префикса. */
 export async function resyncChatCache(): Promise<void> {
+  const epoch = dataEpoch
+  // кеш списка не обнуляем: сироты после удаления на сервере стёрты applyServerList по прежнему списку
+  if (!await loadSessions(true) || epoch !== dataEpoch || get().auth !== 'in') return // неудача — данные сохраняем
+  // базы сбрасываем только после успешного списка — до переподписки текущего чата
   historyBases.clear()
   baseLoaded.clear()
-  cachedList = null
-  sessionsRequest++
-  await loadSessions(true)
+  finishRequested.clear()
   const sid = get().current
   if (sid && get().auth === 'in') await subscribeChat(sid, true)
 }
@@ -257,127 +287,247 @@ async function restoreCachedList() {
 
 // ---------- вход ----------
 let authChecking: Promise<void> | null = null
+/** Поколение входа: растёт при выходе и потере авторизации. Успехи и ошибки проверок
+ *  (/me, Telegram, login) прошлых поколений не применяются к новому состоянию. */
+let loginGen = 0
+/** Повтор проверки входа с ограниченным backoff: локальную историю не теряем, ждём сеть. */
+let authRetryTimer: number | undefined
+let authRetryDelay = 0
+/** Сохранённый вход ещё не подтверждён сервером: по online и таймеру повторяем /me. */
+let confirmPending = false
+
 /** React StrictMode вызывает эффект дважды: параллельная проверка переиспользуется,
- *  второй start() не запускается. */
+ *  второй запуск не дублируется; выход обрывает проверку — следующий вызов начинается заново. */
 export function checkAuth(): Promise<void> {
-  if (!authChecking) authChecking = checkAuthOnce().finally(() => { authChecking = null })
+  if (!authChecking) {
+    const running = checkAuthOnce()
+    authChecking = running
+    // снимаем только свой промис: выход мог уже обнулить связку, новый запуск не мешаем
+    void running.finally(() => { if (authChecking === running) authChecking = null })
+  }
   return authChecking
 }
 
+/** Повторная проверка входа с общим экспоненциальным backoff 1..30с: повторяем даже при
+ *  auth 'in' без scope (старый сервер, потеря связи) — вход подтверждается заново. */
+function scheduleAuthRetry() {
+  if (authRetryTimer !== undefined) return // повтор уже назначен
+  confirmPending = true
+  authRetryDelay = Math.min(30_000, authRetryDelay ? authRetryDelay * 2 : 1_000)
+  authRetryTimer = window.setTimeout(() => {
+    authRetryTimer = undefined
+    if (get().auth === 'in') void checkAuth()
+  }, authRetryDelay)
+}
+
+/** Повтор авторизации больше не нужен: вход подтвердился или пользователь вышел. */
+function stopAuthRetry() {
+  clearTimeout(authRetryTimer)
+  authRetryTimer = undefined
+  authRetryDelay = 0
+  confirmPending = false
+}
+
+window.addEventListener('online', () => {
+  // Вернулась сеть при сохранённом входе: повтор без ожидания backoff
+  if (confirmPending && get().auth === 'in') {
+    clearTimeout(authRetryTimer)
+    authRetryTimer = undefined
+    authRetryDelay = 0
+    void checkAuth()
+  }
+})
+
 async function checkAuthOnce() {
+  const gen = loginGen
+  const stale = () => gen !== loginGen // пока ждали ответ, вышли или вошли заново
   if (tg) {
     // Mini App: входим подписанными данными Telegram, без пароля
     try {
       const { token, chatCacheScope } = await api<{ token: string; chatCacheScope?: string }>('/api/auth/telegram', { method: 'POST', json: { init_data: tg.initData } })
+      if (stale()) return
       setToken(token)
+      stopAuthRetry()
+      if ((chatCacheScope ?? null) !== cacheScope && cacheScope) {
+        // Сервер сменил привязку пользователя: старый экран и его метаданные не показываем
+        socket?.close()
+        socket = null
+        resetChatCache()
+        set({ views: {}, sessions: [], current: null, meta: null, projects: [], knownFolders: [], hiddenProjects: [] })
+      }
       cacheScope = chatCacheScope ?? null
       set({ auth: 'in' })
       start()
       return
     } catch (e: any) {
+      if (stale()) return
       setToken(null)
-      cacheScope = null
       toast(e.message || 'Не удалось войти через Telegram')
     }
   }
   // Прошлый вход сохранён: интерфейс и кэш уже на экране, /auth/me лишь подтверждает вход в фоне.
+  // До подтверждения не запускаем сокет и сетевые загрузки — только локальное восстановление;
+  // повторные проверки его не повторяют: живой экран устаревшим boot не перетираем.
   const optimistic = get().auth === 'in' && !!cacheScope
-  if (optimistic) start()
+  if (optimistic && !localRestored) restoreLocalSession()
   try {
-    const me = await api<{ authenticated: boolean; totp: boolean; chatCacheScope?: string }>('/api/auth/me')
+    // Зависшая сеть не держит проверку вечность: AbortSignal.timeout рвёт запрос сам,
+    // промах уходит в повтор по backoff или событию online.
+    const me = await api<{ authenticated: boolean; totp: boolean; chatCacheScope?: string }>('/api/auth/me', { signal: AbortSignal.timeout(15_000) })
+    if (stale()) return
     if (!me.authenticated) {
-      onAuthLost()
+      // форма входа помнит про включённую на сервере обязательную 2FA
+      onAuthLost(me.totp)
       return
     }
     const nextScope = me.chatCacheScope ?? null
-    if (optimistic && nextScope === cacheScope) {
-      set({ totp: me.totp })
-      return
-    }
-    if (optimistic) {
-      // Сервер теперь привязан к другому пользователю/конфигурации: старый кэш не показываем.
+    if (nextScope !== cacheScope && cacheScope) {
+      // Сервер теперь привязан к другому пользователю/конфигурации: старый кэш не показываем
       socket?.close()
       socket = null
       resetChatCache()
-      set({ views: {}, sessions: [], current: null })
+      set({ views: {}, sessions: [], current: null, meta: null, projects: [], knownFolders: [], hiddenProjects: [] })
     }
+    stopAuthRetry()
     cacheScope = nextScope
     set({ auth: 'in', totp: me.totp })
     start()
   } catch (e) {
+    if (stale()) return
     if (e instanceof ApiError && e.status === 401) {
       onAuthLost()
       return
     }
-    if (optimistic) return // сети нет или она очень медленная: остаёмся на сохранённом
+    // сети нет или она очень медленная: остаёмся на текущем и повторяем проверку —
+    // в том числе при auth 'in' без scope (старый сервер), например после потери связи
+    if (get().auth === 'in') {
+      scheduleAuthRetry()
+      return
+    }
     set({ auth: 'out' })
     toast('Сервер на ПК недоступен')
   }
 }
 
 export async function login(username: string, password: string, code: string) {
+  const gen = loginGen + 1 // эта форма закрывает предыдущую проверку; её запоздалый ответ не применяем
+  loginGen = gen
   const result = await api<{ ok?: boolean; chatCacheScope?: string }>('/api/auth/login', { method: 'POST', json: { username, password, code } })
+  if (gen !== loginGen) return // пока ждали сервер, вышел или вошли заново
+  stopAuthRetry()
   cacheScope = result?.chatCacheScope ?? null
   set({ auth: 'in' })
   start()
 }
 
+/** Выход: POST с действующим токеном уходит сразу, локальное состояние завершается не дожидаясь ответа. */
 export async function logout() {
-  await api('/api/auth/logout', { method: 'POST' }).catch(() => {})
-  setToken(null)
-  socket?.close()
-  socket = null
-  resetChatCache()
-  set({ auth: 'out', meta: null, views: {}, sessions: [], current: null, accountsOpen: false, accountLogins: {} })
+  const request = api('/api/auth/logout', { method: 'POST' }).catch(() => {})
+  onAuthLost()
+  return request
 }
 
-function onAuthLost() {
+/** Немедленный выход из сеанса: токен, сокет и все таймеры гасим сразу, состояние старого
+ *  пользователя сбрасываем (черновики не трогаем), поколение входа закрываем для ответов. */
+function onAuthLost(totp?: boolean) {
+  loginGen++
+  stopAuthRetry()
+  authChecking = null // незавершённая проверка прошлого поколения больше не связывает новые вызовы
   setToken(null)
   socket?.close()
   socket = null
   resetChatCache()
-  set({ auth: 'out', meta: null, accountsOpen: false, accountLogins: {}, views: {}, sessions: [], current: null })
+  set({
+    auth: 'out', conn: 'offline', meta: null, projects: [], knownFolders: [], hiddenProjects: [],
+    running: new Set(), unread: new Set(), accounts: [], defaultAccount: { claude: null, codex: null, api: null },
+    accountsOpen: false, accountLogins: {},
+    views: {}, sessions: [], current: null,
+    ...(typeof totp === 'boolean' ? { totp } : {}),
+  })
 }
 
 // ---------- данные ----------
-async function start() {
+/** Локальное восстановление сохранённого входа: boot-снимок, список из кеша и чат по хешу
+ *  в режиме сохранённой копии. Сокет и сетевые запросы не запускаем — их стартует start()
+ *  после подтверждения /me; при недоступной сети локальная история остаётся на экране. */
+function restoreLocalSession() {
   const epoch = ++dataEpoch
-  helloSeen = false
-  setCacheScope(cacheScope)
+  localRestored = true
   const boot = readCachedBoot()
   if (boot) {
     set({ meta: boot.meta, knownFolders: boot.knownFolders })
     applyProjects(boot.projects)
   }
-  connect()
-  refreshAccounts().catch((e) => {
-    if (e instanceof ApiError && e.status === 401) onAuthLost()
-  })
-  listReady = restoreCachedList() // первый запрос списка ждёт кеш, чтобы сразу уйти на since
+  listReady = restoreCachedList() // первый запрос списка ждёт её, чтобы сразу уйти на since
   // Открытый из сохранённого списка чат показываем до ответа сети.
   void listReady.then(() => {
     if (epoch !== dataEpoch || get().auth !== 'in') return
     selectFromHash()
   }).catch(() => {})
+}
+
+/** Сетевой старт подтверждённого входа: сокет, аккаунты, метаданные, список и задания. */
+function start() {
+  const epoch = ++dataEpoch
+  localRestored = true // экран восстановлен этим стартом: реконнект старый boot не перечитывает
+  clearTimeout(initialRetryTimer)
+  initialRetryTimer = undefined
+  initialRetryDelay = 0
+  setCacheScope(cacheScope)
+  connect()
+  refreshAccounts().catch((e) => {
+    // устаревший 401 прошлого поколения не трогает новое состояние
+    if (epoch !== dataEpoch || get().auth !== 'in') return
+    if (e instanceof ApiError && e.status === 401) onAuthLost()
+  })
   // Сеть догружаем параллельно с показом кэша: медленный /api/meta не задерживает список и чат.
-  void (async () => {
-    try {
-      const [meta, projects, knownFolders] = await Promise.all([
-        api<Meta>('/api/meta'), api<Project[]>('/api/projects'), api<KnownFolder[]>('/api/projects/known-folders'),
-      ])
-      if (epoch !== dataEpoch || get().auth !== 'in') return
-      set({ meta, knownFolders })
-      applyProjects(projects)
-      writeCachedBoot(meta, projects, knownFolders)
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) onAuthLost()
-    }
-  })()
+  // Провал стартовой загрузки повторяется таймером — офлайн-старт не остаётся без свежего списка.
+  void loadServerMeta(epoch).then((ok) => { if (!ok) scheduleInitialRetry(epoch) })
+  listReady = restoreCachedList() // первый запрос списка ждёт кеш, чтобы сразу уйти на since
+  // Открытый из сохранённого списка чат показываем до ответа сети, а не после всех HTTP-загрузок
+  void listReady.then(() => {
+    if (epoch !== dataEpoch || get().auth !== 'in') return
+    selectFromHash()
+  }).catch(() => {})
+  void refreshSessions().then((ok) => { if (!ok) scheduleInitialRetry(epoch) })
+  void loadJobs()
   if (epoch !== dataEpoch || get().auth !== 'in') return
   void loadScenarios()
-  await Promise.allSettled([refreshSessions(), loadJobs()])
-  if (epoch !== dataEpoch || get().auth !== 'in') return
-  selectFromHash()
+}
+
+/** Метаданные, проекты и папки с сервера; успех записывается в boot-снимок. Возвращает успех. */
+async function loadServerMeta(epoch: number): Promise<boolean> {
+  try {
+    // Зависшая сеть не держит стартовую загрузку: общий таймаут рвёт все три GET разом
+    const signal = AbortSignal.timeout(15_000)
+    const [meta, projects, knownFolders] = await Promise.all([
+      api<Meta>('/api/meta', { signal }), api<Project[]>('/api/projects', { signal }), api<KnownFolder[]>('/api/projects/known-folders', { signal }),
+    ])
+    if (epoch !== dataEpoch || get().auth !== 'in') return false
+    set({ meta, knownFolders })
+    applyProjects(projects)
+    writeCachedBoot(meta, projects, knownFolders)
+    return true
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401 && epoch === dataEpoch && get().auth === 'in') onAuthLost()
+    return false
+  }
+}
+
+/** Повтор стартовой загрузки после провала (офлайн-старт): список с since и метаданные.
+ *  Таймер с ограниченным backoff; дубликаты отсекаются, выход сбрасывает повтор. */
+let initialRetryTimer: number | undefined
+let initialRetryDelay = 0
+
+function scheduleInitialRetry(epoch: number) {
+  if (initialRetryTimer !== undefined || epoch !== dataEpoch || get().auth !== 'in') return
+  initialRetryDelay = Math.min(15_000, initialRetryDelay ? initialRetryDelay * 2 : 2_000)
+  initialRetryTimer = window.setTimeout(() => {
+    initialRetryTimer = undefined
+    if (epoch !== dataEpoch || get().auth !== 'in') return
+    void loadServerMeta(epoch).then((metaOk) => { if (!metaOk) scheduleInitialRetry(epoch) })
+    void refreshSessions().then((ok) => { if (!ok) scheduleInitialRetry(epoch) })
+  }, initialRetryDelay)
 }
 
 /** Проекты с сервера: список и производный список скрытых папок для старой проверки «убрано из панели». */
@@ -389,53 +539,75 @@ export function applyProjects(projects: Project[]) {
 }
 
 let sessionsRequest = 0
-let sessionsBusy = false
+/** Выполняющийся запрос списка: параллельные вызовы присоединяются к нему, а запрос старого
+ *  поколения данных не блокирует новый старт (иначе зависший запрос держал бы всю сессию). */
+let sessionsBusy: Promise<boolean> | null = null
+let sessionsBusyEpoch = -1
 let sessionsAgain = false
 
 /** Список сессий. Новый сервер отвечает версиями: ?sync=1&since=<version> даёт дельту, первый
- *  запрос или промах — полный снимок; без scope (старый сервер) — обычный /api/sessions.
- *  Дельты накладываются на неизменный cachedList. События sessions_changed во время запроса
- *  не теряются: список перечитывается сразу после текущего. Первый запрос ждёт кеш списка,
- *  чтобы при наличии базы сразу уйти на since одним запросом. */
-export async function refreshSessions() {
-  if (sessionsBusy) { sessionsAgain = true; return }
-  sessionsBusy = true
-  try {
+ *  запрос или промах — полный снимок; при выключенном кеше и на старом сервере — обычный
+ *  /api/sessions. Дельты накладываются на неизменный cachedList. События sessions_changed во
+ *  время запроса не теряются: список перечитывается сразу после текущего. Первый запрос ждёт
+ *  готового списка, чтобы при наличии базы сразу уйти на since одним запросом. Возвращает успех
+ *  последнего запроса: провал повторяет таймер, успешный старт hello не дублирует. */
+export function refreshSessions(): Promise<boolean> {
+  const epoch = dataEpoch
+  if (sessionsBusy && sessionsBusyEpoch === epoch) { sessionsAgain = true; return sessionsBusy }
+  const running: Promise<boolean> = (async () => {
+    let ok = false
     do {
       sessionsAgain = false
-      await loadSessions(false)
-    } while (sessionsAgain && get().auth === 'in')
-  } finally {
-    sessionsBusy = false
-  }
+      ok = await loadSessions(false)
+    } while (sessionsAgain && get().auth === 'in' && epoch === dataEpoch)
+    return ok
+  })()
+  // Завершение старого запроса не гасит уже начавшийся новый
+  void running.finally(() => { if (sessionsBusy === running) sessionsBusy = null })
+  sessionsBusy = running
+  sessionsBusyEpoch = epoch
+  return running
 }
 
-async function loadSessions(retryFull: boolean) {
-  await listReady // без кеша списка Since не выбрать: иначе лишний полный запрос на reload
+async function loadSessions(retryFull: boolean): Promise<boolean> {
+  const epoch = dataEpoch
+  await listReady // без готовности списка Since не выбрать: иначе лишний полный запрос на reload
+  if (epoch !== dataEpoch || get().auth !== 'in') return false // ожидание переживало смену эпохи
   const request = ++sessionsRequest
   try {
+    // Кеш списка живёт только при активном кеше: выключенный режим всегда спрашивает сервер целиком
+    const sync = cacheActive()
     const version = cachedList?.version
     let url = '/api/sessions'
-    if (cacheScope) url = version && !retryFull ? `/api/sessions?sync=1&since=${encodeURIComponent(version)}` : '/api/sessions?sync=1'
-    const body = await api<unknown>(url)
-    if (request !== sessionsRequest || get().auth !== 'in') return
-    if (!cacheScope) {
-      if (!Array.isArray(body)) return // старый сервер: прежний плоский список без версий
+    if (sync) url = version && !retryFull ? `/api/sessions?sync=1&since=${encodeURIComponent(version)}` : '/api/sessions?sync=1'
+    const body = await api<unknown>(url, { signal: AbortSignal.timeout(15_000) }) // зависшая сеть не держит загрузку списка вечно
+    if (epoch !== dataEpoch || request !== sessionsRequest || get().auth !== 'in') return false // запоздалый ответ
+    if (!sync) {
+      if (!Array.isArray(body)) return false // старый сервер: прежний плоский список без версий
       applyServerList(body as SessionInfo[], '')
-      return
+      return true
     }
     const full = parseFullSync(body)
-    if (full) { applyServerList(full.sessions, full.version); return }
+    if (full) {
+      applyServerList(full.sessions, full.version)
+      // Полный снимок зачистит дисковых сирот по живому списку — ждём зачистку до подписки resync
+      await pruneCachedChats(new Set(full.sessions.map((s) => s.id)))
+      return true
+    }
     const delta = parseDelta(body)
     const merged = delta && cachedList ? applyListDelta(cachedList.sessions, delta) : null
     if (!merged) {
       // непригодная дельта или потерянная база — полная загрузка вместо дельты
-      if (!retryFull) await loadSessions(true)
-      return
+      if (!retryFull) return loadSessions(true)
+      return false
     }
     applyServerList(merged, delta!.version)
+    return true
   } catch (e) {
+    // устаревший 401 прошлого поколения не трогает новое состояние
+    if (epoch !== dataEpoch || get().auth !== 'in') return false
     if (e instanceof ApiError && e.status === 401) onAuthLost()
+    return false
   }
 }
 
@@ -445,7 +617,8 @@ function applyServerList(sessions: SessionInfo[], version: string) {
   const prev = cachedList
   cachedList = { version, sessions }
   const live = new Set(sessions.map((s) => s.id))
-  const removed = prev ? prev.sessions.filter((s) => !live.has(s.id)).map((s) => s.id) : []
+  // Без прежнего списка удалённых не видно: сравниваем с экранной сессией прошлой загрузки
+  const removed = (prev ? prev.sessions : get().sessions).filter((s) => !live.has(s.id)).map((s) => s.id)
   if (get().current && removed.includes(get().current!)) select(null)
   for (const sid of removed) dropCachedChat(sid)
   const drafts = { ...get().drafts }
@@ -457,19 +630,20 @@ function applyServerList(sessions: SessionInfo[], version: string) {
 
 // ---------- WebSocket ----------
 let socket: WebSocket | null = null
-let retry = 0
 let pingTimer: number | undefined
 
 function connect() {
-  if (socket) return
+  if (socket || get().auth !== 'in') return // выход и неподтверждённый вход сокет не получают
+  const gen = loginGen
   set({ conn: 'connecting' })
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   const ws = new WebSocket(`${proto}://${location.host}/api/ws`)
   socket = ws
   ws.onopen = () => {
+    // onopen старого сокета после выхода или другого входа на новое состояние не влияет
+    if (socket !== ws || gen !== loginGen) return
     const token = getToken()
     if (token) ws.send(JSON.stringify({ op: 'auth', token }))
-    retry = 0
     set({ conn: 'online' })
     const sid = get().current
     if (sid) void subscribeChat(sid)
@@ -485,17 +659,18 @@ function connect() {
     set({ conn: 'offline' })
     if (e.code === 4401) return onAuthLost()
     if (get().auth !== 'in') return
-    const delay = Math.min(15000, 500 * 2 ** retry++)
-    window.setTimeout(connect, delay)
+    // Ждущие снимки finish-подписок этого подключения не придут — ожидания снимаем
+    finishRequested.clear()
+    // Переподключение — через полную проверку входа (/me сверяет scope и 401 до сокета),
+    // а не слепым реконнектом; backoff общий у auth-повторов
+    scheduleAuthRetry()
   }
 }
 
 document.addEventListener('visibilitychange', () => {
-  // мобильные браузеры рвут сокет в фоне — при возврате переподключаемся сразу
-  if (document.visibilityState === 'visible' && !socket && get().auth === 'in') {
-    retry = 0
-    connect()
-  }
+  // мобильные браузеры рвут сокет в фоне — при возврате переподключаемся через проверку входа:
+  // /me сверяет scope и авторизацию до сокета, слепой connect не запускаем
+  if (document.visibilityState === 'visible' && !socket && get().auth === 'in') void checkAuth()
   markCurrentRead()
 })
 
@@ -516,7 +691,10 @@ async function subscribeChat(sid: string, forceFull = false) {
   subscribeOrder.set(sid, order)
   const epoch = dataEpoch
   const ws = socket
-  const stale = () => subscribeOrder.get(sid) !== order || epoch !== dataEpoch || socket !== ws || get().auth !== 'in' || get().current !== sid
+  // фоновый снимок finish-подписки: серверный ответ должен обновить и экран открытого чата,
+  // иначе старый кеш переживёт перезагрузку; подписка на неактивный sid остаётся в силе
+  const stale = () => subscribeOrder.get(sid) !== order || epoch !== dataEpoch || socket !== ws || get().auth !== 'in'
+    || (get().current !== sid && !finishRequested.has(sid))
   // у нового черновика базы нет и IDB не ждём — подписка уходит сразу с cache:{}
   let cachedHistory: CachedHistory | null = null
   if (!forceFull && !get().drafts[sid] && cacheActive() && !baseLoaded.has(sid)) {
@@ -539,6 +717,9 @@ async function subscribeChat(sid: string, forceFull = false) {
     msg.cache = base ? { count: base.items.length, version: base.version, previous: base.previous } : {}
   }
   send(msg)
+  // Finish-снимок завершённого чата, с которого уже ушли: сервер обрабатывает запросы
+  // последовательно и снимок всё равно придёт — отписываемся сразу после подписки
+  if (finishRequested.has(sid) && get().current !== sid) send({ op: 'unsubscribe', sid })
 }
 
 function patchView(sid: string, fn: (v: SessionView) => Partial<SessionView>) {
@@ -618,7 +799,14 @@ function stitchSnapshot(m: any): Item[] | null {
     return null
   }
   const stitched = mergeHistoryItems(historyBases.get(m.sid)?.items ?? null, cache!.baseCount, items)
-  const restored = applyItemTokens(stitched, cache!.tokens)
+  const restored = applyItemTokens(stitched, cache!.tokens, cache!.permissionIds, cache!.baseCount)
+  // Маркеры 'cached-permission:...' в префиксе не восстановлены — база непригодна:
+  // убираем её и просим полный снимок без префикса
+  if (restored.slice(0, cache!.baseCount).some((x) => x.kind === 'permission' && x.id.startsWith('cached-permission:'))) {
+    historyBases.delete(m.sid)
+    void subscribeChat(m.sid, true)
+    return null
+  }
   const confirmed: CachedHistory = { version: cache!.version, previous: cache!.previous, items: restored }
   const prev = historyBases.get(m.sid)
   historyBases.set(m.sid, confirmed)
@@ -642,11 +830,10 @@ function handle(m: any) {
       if (m.accountLogins) set({ accountLogins: Object.fromEntries(m.accountLogins.map((login: AccountLogin) => [login.id, login])) })
       if (Array.isArray(m.projects)) applyProjects(m.projects)
       if (m.uiPrefs && typeof m.uiPrefs === 'object') applyServerPrefs(m.uiPrefs, true)
-      loadOffice()  // после переподключения могли пропустить события офиса
-      void loadScenarios()
-      // первый hello список не повторяет: его загружает start одним запросом с since
-      if (helloSeen) void refreshSessions()
-      helloSeen = true
+      // Личные подгрузки после переподключения: офис догружаем (могли пропустить события),
+      // списком занимается сам start/повтор — hello его не дублирует; провал списка
+      // повторяет scheduleInitialRetry. Сценарии грузит старт, здесь их не повторяем.
+      loadOffice()
       break
     }
     case 'update': {
@@ -667,11 +854,15 @@ function handle(m: any) {
       if (Array.isArray(m.items)) applyProjects(m.items)
       break
     case 'snapshot': {
-      notifyChatSnapshot(m.sid)
-      // поздний кеш-снимок уже неактуального чата не применяем: он переписал бы базу впустую
-      if (m.cache && get().current !== m.sid) break
+      const background = get().current !== m.sid
+      // Запоздалый кеш-снимок чужого чата не показываем; ожидаемый снимок finish-подписки
+      // склеивается и обновляет кеш, экран фонового чата не трогаем
+      if (background && m.cache && !finishRequested.has(m.sid)) break
       const items = stitchSnapshot(m)
       if (!items) break // база не совпала: ждём полный снимок без префикса
+      finishRequested.delete(m.sid)
+      if (background && m.cache) break
+      notifyChatSnapshot(m.sid)
       const pending = (get().views[m.sid]?.items || []).filter((x) => x.kind === 'user' && x.pending)
       set({
         views: {
@@ -717,6 +908,14 @@ function handle(m: any) {
       if (!m.running) {
         haptic('success')
         if (m.sid !== get().current) notify(`${get().views[m.sid]?.engine === 'codex' ? 'Codex' : 'Claude'} закончил`, titleOf(m.sid))
+        // Ход завершён: обновить кеш серверным снимком с известным префиксом — на каждое
+        // событие потока это не делается. Только текущий чат или чат, открытый в этом
+        // сеансе (есть база или экран); выключенный кеш не трогаем.
+        if (cacheActive() && (m.sid === get().current || historyBases.has(m.sid) || get().views[m.sid])
+          && !finishRequested.has(m.sid)) {
+          finishRequested.add(m.sid)
+          void subscribeChat(m.sid)
+        }
       }
       break
     }
@@ -1054,8 +1253,12 @@ export function applyAccounts({ accounts, defaultAccount }: AccountsState) {
   set({ accounts, defaultAccount, ...(fallback ? { engine: 'claude' as AgentEngine } : {}) })
 }
 
+/** Аккаунты с сервера. Ответ старого поколения (выход, другой вход) не применяем. */
 export async function refreshAccounts() {
-  applyAccounts(await api<AccountsState>('/api/accounts'))
+  const epoch = dataEpoch
+  const accounts = await api<AccountsState>('/api/accounts')
+  if (epoch !== dataEpoch || get().auth !== 'in') return
+  applyAccounts(accounts)
 }
 
 // Аккаунты и провайдеры — плавающие окна: повторное открытие поднимает уже открытое.
@@ -1223,6 +1426,7 @@ export async function compactSession(sid: string): Promise<boolean> {
 }
 
 export function answerPermission(sid: string, token: string, choice: 'allow' | 'always' | 'deny', extra: { message?: string; updated_input?: unknown } = {}) {
+  if (!token) return // пустой токен разрешения сервер не примет
   send({ op: 'permission', sid, token, choice, ...extra })
 }
 

@@ -1,6 +1,6 @@
 import { ShieldAlert, ShieldCheck, ShieldX } from '../lib/icons'
 import { memo, useState } from 'react'
-import { answerPermission, setPrefs } from '../store'
+import { answerPermission, setPrefs, useStore } from '../store'
 import { EDIT_TOOLS, toolName, toolSummary } from '../lib/tools'
 import type { Item } from '../types'
 import { LinkText } from './Links'
@@ -131,9 +131,16 @@ function FromAgent({ sid, agentId }: { sid: string; agentId: string }) {
   return <div className="mt-0.5 text-xs text-accent">Просит субагент {node ? `${node.name}${node.description ? ` · ${node.description}` : ''}` : agentId}</div>
 }
 
+/** Токен разрешения ещё не доехал с сервера — отвечать нельзя, показывает только подпись. */
+const WaitingNote = () => <div className="text-xs text-muted">Ожидание синхронизации разрешения</div>
+
 export const PermissionCard = memo(function PermissionCard({ sid, item, cwd }: { sid: string; item: Perm; cwd: string | null }) {
   const [deny, setDeny] = useState(false)
   const [message, setMessage] = useState('')
+  const conn = useStore((s) => s.conn)
+  // Кеш истории хранит разрешения без токена и без соединения отвечать нельзя:
+  // до восстановления токена или возврата WS кнопки скрыты.
+  const waiting = !item.token || conn !== 'online'
   if (item.state !== 'pending') return <Resolved item={item} />
 
   const special = item.tool === 'AskUserQuestion' ? 'q' : item.tool === 'ExitPlanMode' ? 'plan' : null
@@ -153,8 +160,9 @@ export const PermissionCard = memo(function PermissionCard({ sid, item, cwd }: {
         </div>
       </div>
 
-      {special === 'q' && <Questions sid={sid} item={item} />}
-      {special === 'plan' && <Plan sid={sid} item={item} />}
+      {special === 'q' && !waiting && <Questions sid={sid} item={item} />}
+      {special === 'plan' && !waiting && <Plan sid={sid} item={item} />}
+      {special !== null && waiting && <WaitingNote />}
 
       {!special && (
         <>
@@ -173,7 +181,9 @@ export const PermissionCard = memo(function PermissionCard({ sid, item, cwd }: {
               )}
             </div>
           )}
-          {!deny ? (
+          {waiting ? (
+            <WaitingNote />
+          ) : !deny ? (
             <div className="flex flex-wrap gap-2">
               <button autoFocus className={`${btn} bg-accent text-on-accent hover:bg-accent-hi`} onClick={() => answerPermission(sid, item.token, 'allow')}>
                 Разрешить

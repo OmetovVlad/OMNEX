@@ -2,6 +2,9 @@
 // Запуск: из папки frontend — `node scripts/test-device-cache.mjs`.
 // Собственный vite (configFile:false, __BUILD_ID__) на 127.0.0.1:свободный порт,
 // Chromium 390x844 в изолированном контексте, моки /api и WebSocket, без реального сервера.
+// Дополнительно: опасные id разрешений с миграцией v1→v2, resync после удалений на сервере,
+// настройки кеша через updateCacheSettings, web-режим без Telegram (hello сразу при соединении),
+// запоздалый /me после выхода, потеря сети с повтором по событию online и межвкладочный выход.
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { dirname, resolve } from 'node:path'
@@ -12,6 +15,9 @@ import { createServer } from 'vite'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const MEDIA_KEY = `omnex-media:${'ab'.repeat(32)}`
+// Реальный id разрешения с токеном внутри: на диск токен не должен попасть ни в token, ни в id.
+const DANGER_ID = 'child:turn:perm:tok-secret'
+const LEGACY_MEDIA_SRC = 'https://media.invalid/x.png'
 
 const sess = (id, title) => ({ id, title, cwd: 'D:/Projects/Test', updated: Date.now(), created: null, branch: null, running: false })
 const text = (id, t) => ({ kind: 'text', id, text: t })
@@ -42,29 +48,43 @@ function createSim() {
     mediaSrc: 'https://media.invalid/pixel.png',
     cacheDenied: null,
     holdNext: false, gateReady: null,
-    wsConnected: false, lastSocket: null,
+    // сеть «лежит»: /api обрываются, новые WebSocket-соединения не устанавливаются
+    offline: false,
+    // первый /me держится до meRelease — для проверки запоздалого ответа после выхода
+    holdMe: false, meGate: null,
+    wsConnected: false, lastSocket: null, wsAccepts: 0,
     helloCount: 0, apiCalls: [], wsOps: [], unexpected: [],
   }
 }
 
-async function newTestPage(browser, sim, { brokenIdb = false } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } })
+// web — режим без Telegram (window.Telegram не объявляем вовсе); presetScope — сохранённый scope входа;
+// ctx — готовый контекст для второй вкладки того же пользователя.
+async function newTestPage(browser, sim, { brokenIdb = false, web = false, presetScope = null, ctx = null } = {}) {
+  const created = ctx ?? await browser.newContext({ viewport: { width: 390, height: 844 } })
   if (brokenIdb) {
-    await ctx.addInitScript(() => {
+    await created.addInitScript(() => {
       Object.defineProperty(window, 'indexedDB', { configurable: true, get() { throw new Error('IndexedDB недоступна') } })
     })
   }
-  await ctx.addInitScript(() => {
-    window.Telegram = {
-      WebApp: {
-        initData: 'test-init-data', isVersionAtLeast: () => true,
-        ready() {}, expand() {}, disableVerticalSwipes() {}, setHeaderColor() {}, setBackgroundColor() {}, setBottomBarColor() {},
-        BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
-        HapticFeedback: { notificationOccurred() {}, impactOccurred() {} },
-      },
-    }
-  })
-  const page = await ctx.newPage()
+  if (!web) {
+    await created.addInitScript(() => {
+      window.Telegram = {
+        WebApp: {
+          initData: 'test-init-data', isVersionAtLeast: () => true,
+          ready() {}, expand() {}, disableVerticalSwipes() {}, setHeaderColor() {}, setBackgroundColor() {}, setBottomBarColor() {},
+          BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
+          HapticFeedback: { notificationOccurred() {}, impactOccurred() {} },
+        },
+      }
+    })
+  }
+  if (presetScope) {
+    // Сохранённая привязка кеша до загрузки модулей: стор стартует уже с auth 'in'
+    await created.addInitScript((sc) => {
+      try { localStorage.setItem('chatCache:scope:v1', sc) } catch { /* без хранилища тест не идёт */ }
+    }, presetScope)
+  }
+  const page = await created.newPage()
   page.setDefaultTimeout(20000)
   const errors = []
   const external = []
@@ -94,8 +114,10 @@ async function newTestPage(browser, sim, { brokenIdb = false } = {}) {
     const url = new URL(route.request().url())
     const call = { method: route.request().method(), path: url.pathname, search: url.search, done: false }
     sim.apiCalls.push(call)
+    if (sim.offline) { await route.abort(); return } // сеть лежит: ответа «сервера» нет вовсе
     let data = {}
     if (call.path === '/api/auth/telegram' || call.path === '/api/auth/me') {
+      if (call.path.endsWith('/me') && sim.holdMe) await sim.meGate // медленный /me держим до разблокировки
       data = call.path.endsWith('/me') ? { authenticated: true, totp: false } : { token: 'test-token' }
       if (sim.scope) data.chatCacheScope = sim.scope // отсутствие поля = старый сервер
     } else if (call.path === '/api/auth/logout') {
@@ -129,15 +151,18 @@ async function newTestPage(browser, sim, { brokenIdb = false } = {}) {
   })
 
   await page.routeWebSocket('**/api/ws', (ws) => {
+    sim.wsAccepts++
+    if (sim.offline) { ws.close(); return } // в период обрыва соединение не устанавливается
     sim.lastSocket = ws
     sim.wsConnected = true
     const send = (m) => ws.send(JSON.stringify(m))
     const hello = () => { sim.helloCount++; send({ type: 'hello', running: [] }) }
+    if (web) hello() // web-сервер ждёт лишь соединения: hello приходит сразу, без авторизации
     ws.onMessage((raw) => {
       let m
       try { m = JSON.parse(String(raw)) } catch { return }
       sim.wsOps.push(m)
-      if (m.op === 'auth') { hello(); return } // как сервер: hello только после авторизации
+      if (m.op === 'auth') { if (!web) hello(); return } // Telegram-сервер: hello только после авторизации
       if (m.op === 'subscribe') {
         if (sim.cacheDenied === m.sid) {
           sim.cacheDenied = null
@@ -161,7 +186,7 @@ async function newTestPage(browser, sim, { brokenIdb = false } = {}) {
     })
   })
 
-  return { ctx, page, errors, external }
+  return { ctx: created, page, errors, external }
 }
 
 const poll = async (read, ok, label, timeout = 20000) => {
@@ -189,7 +214,7 @@ const stateSummary = (page) => page.evaluate(async () => {
       items: (v.items ?? []).map((i) => ({ id: i.id, kind: i.kind, token: typeof i.token === 'string' ? i.token : null })),
     }
   }
-  return { auth: st.auth, current: st.current ?? null, sessions: st.sessions.map((s) => ({ id: s.id, title: s.title })), views }
+  return { auth: st.auth, conn: st.conn, current: st.current ?? null, sessions: st.sessions.map((s) => ({ id: s.id, title: s.title })), views }
 })
 
 const waitFor = (page, predicate, arg, label) => poll(() => stateSummary(page), (st) => predicate(st, arg), label)
@@ -290,9 +315,15 @@ try {
   await page.reload()
   await login(page)
   await waitFor(page, (st) => st.sessions.length === 2, null, 'После перезагрузки список не взялся из IndexedDB до ответа сервера')
+  // без poll срез мог встать раньше первого запроса списка — ждём его появления и чтения по хешу
+  await poll(async () => sim.apiCalls.slice(callsBeforeReload).find((c) => c.path === '/api/sessions') ?? null,
+    (v) => v !== null, 'После перезагрузки запрос /api/sessions не ушёл')
+  await waitFor(page, (st) => st.current === 'chat-a' && (st.views['chat-a']?.items ?? []).some((i) => i.id === 'txt-1'),
+    null, 'История chat-a по хешу не открылась до ответа сервера')
   const sinceReload = sim.apiCalls.slice(callsBeforeReload)
   const held = sinceReload.find((c) => c.path === '/api/sessions')
   assert.ok(held, 'После перезагрузки запрос /api/sessions не ушёл')
+  assert.strictEqual(held.done, false, 'До открытия шлюза ответ на список уже пришёл')
   assert.strictEqual(held.search, '?sync=1&since=list-v1', 'Запрос списка после перезагрузки ушёл не с since=list-v1')
   assert.strictEqual(sinceReload.filter((c) => c.path === '/api/sessions').length, 1, 'До открытия шлюза ушёл не один запрос списка')
   sim.deltas = [{ version: 'list-v1', changed: [], removed: [] }]
@@ -453,13 +484,374 @@ try {
   assert.strictEqual(stats9.available, false, 'cacheStats.available не false без IndexedDB')
   assert.deepStrictEqual(ndbPage.errors, [], `Ошибки страницы (без IndexedDB): ${ndbPage.errors.join(', ')}`)
 
+  // ---------- 11. Опасный id разрешения: диск, миграция v1 → v2, восстановление после reload ----------
+  const simA = createSim()
+  simA.histories['chat-a'] = { version: 'hT0', previous: '', items: [permission(DANGER_ID, 'tok-secret'), text('txt-t1', 'Обычный ответ')] }
+  const pa = await newTestPage(browser, simA)
+  contexts.push(pa.ctx)
+  await pa.page.goto(`${origin}/__device_cache_test`)
+  // запись старой схемы создаём до первого обращения приложения: открывается уже второй версией,
+  // то есть миграция обязана вычистить опасный id даже при пустом token и не тронуть остальное
+  await pa.page.evaluate(({ dangerId, mediaSrc }) => new Promise((resolve, reject) => {
+    const req = indexedDB.open('omnex-chat-cache', 1)
+    req.onupgradeneeded = () => { req.result.createObjectStore('meta'); req.result.createObjectStore('data') }
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      const rec = { version: 'v1', previous: '', items: [{ kind: 'permission', id: dangerId, token: '', tool: 'Bash' }] }
+      const tx = db.transaction(['meta', 'data'], 'readwrite')
+      tx.objectStore('data').put(rec, 'legacy|h|old')
+      tx.objectStore('meta').put({ kind: 'history', sid: 'old', bytes: 1, at: Date.now() }, 'legacy|h|old')
+      tx.objectStore('data').put(mediaSrc, 'legacy|m|old|k')
+      tx.objectStore('meta').put({ kind: 'media', sid: 'old', bytes: mediaSrc.length, at: Date.now() }, 'legacy|m|old|k')
+      tx.oncomplete = () => { db.close(); resolve(true) }
+      tx.onerror = () => reject(tx.error)
+    }
+  }), { dangerId: DANGER_ID, mediaSrc: LEGACY_MEDIA_SRC })
+  await login(pa.page)
+  await waitFor(pa.page, (st) => st.sessions.length === 2, null, 'На странице миграции список не загрузился')
+  const legacy = await pa.page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('omnex-chat-cache') // текущая версия: миграция уже прошла
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      const tx = db.transaction(['data'], 'readonly')
+      const rec = tx.objectStore('data').get('legacy|h|old')
+      const media = tx.objectStore('data').get('legacy|m|old|k')
+      rec.onsuccess = () => {
+        media.onsuccess = () => { db.close(); resolve({ rec: rec.result ?? null, media: media.result ?? null }) }
+      }
+      media.onerror = () => reject(media.error)
+    }
+  }))
+  assert.ok(legacy.rec, 'Запись v1 пропала вместо миграции')
+  assert.ok(!JSON.stringify(legacy.rec).includes('tok-secret'), 'Токен из записи v1 пережил миграцию')
+  assert.ok(!legacy.rec.items[0].id.includes('perm:'), 'Опасный id из записи v1 пережил миграцию')
+  assert.strictEqual(legacy.media, LEGACY_MEDIA_SRC, 'Миграция тронула медиа чужого scope')
+  assert.notEqual(await idb(pa.page, 'readList'), null, 'Миграция повредила кеш списка')
+
+  await storeCall(pa.page, 'select', 'chat-a')
+  const viewA = await waitFor(pa.page, (st) => !!st.views['chat-a']?.loaded, null, 'Чат с опасным id не открылся')
+  assert.ok(viewA.views['chat-a'].items.some((i) => i.id === DANGER_ID && i.token === 'tok-secret'), 'Живой снимок потерял id или токен разрешения')
+  const histA = await poll(async () => idb(pa.page, 'readHistory', 'chat-a'), (h) => h && h.version === 'hT0', 'Первая история с опасным id не записана')
+  assert.ok(!JSON.stringify(histA).includes('tok-secret'), 'Токен или id с токеном попали на диск')
+  assert.strictEqual(histA.items[0].id, 'cached-permission:0', 'Опасный id на диске заменён не маркером позиции')
+
+  // после reload сервер присылает tokens по исходному id и permissionIds по позициям:
+  // в памяти для patch обязан восстановиться настоящий id вместе с токеном
+  simA.overrides['chat-a'] = (m) => ({
+    ...snapshot('chat-a', null, {
+      baseCount: typeof m.cache?.count === 'number' ? m.cache.count : 0,
+      baseVersion: typeof m.cache?.version === 'string' ? m.cache.version : '',
+      version: 'hT1', previous: 'hT0',
+      tokens: { [DANGER_ID]: 'tok-secret' },
+      permissionIds: { '0': DANGER_ID },
+    }),
+    items: [text('txt-t2', 'Суффикс поверх маркеров')],
+  })
+  // Чат после reload выбирается сам по хешу: явный повторный select съел бы override вторым полным снимком.
+  const opsBeforeReloadA = simA.wsOps.length
+  await pa.page.reload()
+  await login(pa.page)
+  await waitFor(pa.page, (st) => st.sessions.length === 2, null, 'После reload список не загрузился')
+  const subA = await poll(async () => simA.wsOps.slice(opsBeforeReloadA).find((m) => m.op === 'subscribe' && m.sid === 'chat-a') ?? null,
+    (v) => v !== null, 'Подписка после reload не ушла')
+  assert.strictEqual(subA.cache?.version, 'hT0', 'После reload подписка ушла не с базой hT0')
+  await waitFor(pa.page, (st) => {
+    const it = st.views['chat-a']?.items ?? []
+    return it.some((i) => i.id === DANGER_ID && i.token === 'tok-secret') && it.some((i) => i.id === 'txt-t2')
+  }, null, 'Исходные id и токен не восстановлены после reload либо суффикс не применён')
+  const histA2 = await poll(async () => idb(pa.page, 'readHistory', 'chat-a'), (h) => h && h.version === 'hT1', 'Версия hT1 не записана после reload')
+  assert.ok(!JSON.stringify(histA2).includes('tok-secret'), 'Токен снова просочился на диск после восстановления')
+
+  // ---------- 12. Снимок в IDB после событий и running:false, а не перезапись на каждое событие ----------
+  const prefixSubs = () => simA.wsOps.filter((m) => m.op === 'subscribe' && m.sid === 'chat-a' && m.cache && m.cache.count > 0).length
+  const subsBefore12 = prefixSubs()
+  await sendWs(simA, { type: 'event', sid: 'chat-a', seq: 8, ev: { op: 'add', item: { kind: 'user', id: 'u-ev8', text: 'Событие восемь', images: 0 } } })
+  await sendWs(simA, { type: 'event', sid: 'chat-a', seq: 9, ev: { op: 'add', item: { kind: 'user', id: 'u-ev9', text: 'Событие девять', images: 0 } } })
+  await waitFor(pa.page, (st) => {
+    const it = st.views['chat-a']?.items ?? []
+    return it.some((i) => i.id === 'u-ev8') && it.some((i) => i.id === 'u-ev9')
+  }, null, 'События после восстанавливающегося снимка не применены')
+  await sleep(300)
+  assert.strictEqual(prefixSubs(), subsBefore12, 'На каждое событие ушёл лишний subscribe с префиксом')
+  assert.strictEqual((await idb(pa.page, 'readHistory', 'chat-a')).version, 'hT1', 'События перезаписали историю в IndexedDB')
+  simA.overrides['chat-a'] = (m) => ({
+    ...snapshot('chat-a', null, {
+      baseCount: typeof m.cache?.count === 'number' ? m.cache.count : 0,
+      baseVersion: typeof m.cache?.version === 'string' ? m.cache.version : '',
+      version: 'hT2', previous: 'hT1', tokens: {}, permissionIds: {},
+    }),
+    items: [text('fin', 'Финальный снимок')],
+  })
+  await sendWs(simA, { type: 'status', sid: 'chat-a', running: false })
+  // старый subscribe с префиксом уже был до событий: берём именно новый и его версию базы
+  const newPref = () => {
+    const arr = simA.wsOps.filter((m) => m.op === 'subscribe' && m.sid === 'chat-a' && m.cache && m.cache.count > 0)
+    return arr.length > subsBefore12 ? arr[arr.length - 1] : null
+  }
+  const subPref = await poll(newPref, (v) => v !== null, 'После running:false subscribe с префиксом не ушёл')
+  assert.strictEqual(subPref.cache.version, 'hT1', 'Новый subscribe с префиксом ушёл не с базой hT1')
+  assert.strictEqual(prefixSubs(), subsBefore12 + 1, 'После running:false subscribe с префиксом ушёл не один раз')
+  await waitFor(pa.page, (st) => (st.views['chat-a']?.items ?? []).some((i) => i.id === 'fin'), null, 'Снимок после running:false не применён')
+  await poll(async () => idb(pa.page, 'readHistory', 'chat-a'), (h) => h && h.version === 'hT2', 'Снимок после running:false не обновил IndexedDB')
+  await sleep(300)
+  assert.strictEqual(prefixSubs(), subsBefore12 + 1, 'После снимка ушёл лишний повторный subscribe')
+  assert.strictEqual((await idb(pa.page, 'readHistory', 'chat-a')).version, 'hT2', 'IndexedDB перезаписан лишним разом')
+
+  // ---------- 13. Ручной resync после удаления другого чата на сервере ----------
+  const simC = createSim()
+  simC.sessions = [sess('chat-a', 'Первый чат'), sess('chat-b', 'Второй чат'), sess('chat-c', 'Третий чат')]
+  simC.histories['chat-c'] = { version: 'hC1', previous: '', items: [text('txt-c1', 'История третьего чата')] }
+  const pc = await newTestPage(browser, simC)
+  contexts.push(pc.ctx)
+  await pc.page.goto(`${origin}/__device_cache_test`)
+  await login(pc.page)
+  await waitFor(pc.page, (st) => st.sessions.length === 3, null, 'Список из трёх чатов не загрузился')
+  await pc.page.evaluate(async ({ key, src }) => {
+    const cache = await import('/src/lib/chat-cache.ts')
+    await cache.writeMedia('chat-a', key, src)
+    await cache.writeMedia('chat-b', key, src)
+  }, { key: MEDIA_KEY, src: simC.mediaSrc })
+  await poll(async () => idb(pc.page, 'readMedia', 'chat-a', MEDIA_KEY), Boolean, 'Картинка chat-a не записана')
+  // chat-a открываем по-настоящему: его история обязана лечь в IndexedDB, иначе удалять нечего
+  await storeCall(pc.page, 'select', 'chat-a')
+  await waitFor(pc.page, (st) => !!st.views['chat-a']?.loaded, null, 'Чат chat-a не открылся для кеша')
+  await poll(async () => idb(pc.page, 'readHistory', 'chat-a'), (h) => h && h.version === 'hA1', 'История chat-a не записана')
+  await storeCall(pc.page, 'select', 'chat-b')
+  const histCb = await waitIdb(pc.page, 'readHistory', ['chat-b'], 'История chat-b не записана')
+  assert.strictEqual(histCb.version, 'hB1')
+  // сервер удалил chat-a: ручной resync сносит его историю и медиа, остальные чаты и текущий целы
+  simC.sessions = [sess('chat-b', 'Второй чат'), sess('chat-c', 'Третий чат')]
+  delete simC.histories['chat-a']
+  await storeCall(pc.page, 'resyncChatCache')
+  await poll(async () => idb(pc.page, 'readHistory', 'chat-a'), (h) => h === null, 'Resync не стёр историю удалённого на сервере чата')
+  await poll(async () => idb(pc.page, 'readMedia', 'chat-a', MEDIA_KEY), (v) => v === null, 'Resync не стёр медиа удалённого чата')
+  await waitFor(pc.page, (st) => st.current === 'chat-b', null, 'Resync закрыл текущий чат без причины')
+  assert.ok(await idb(pc.page, 'readHistory', 'chat-b'), 'Resync стёр историю сохранившегося чата')
+  assert.strictEqual(await idb(pc.page, 'readMedia', 'chat-b', MEDIA_KEY), simC.mediaSrc, 'Resync стёр медиа сохранившегося чата')
+  // удаление текущего: resync закрывает чат и стирает его кеш
+  simC.sessions = [sess('chat-c', 'Третий чат')]
+  await storeCall(pc.page, 'resyncChatCache')
+  await waitFor(pc.page, (st) => st.current === null, null, 'Удаление текущего чата не закрыло его')
+  await poll(async () => idb(pc.page, 'readHistory', 'chat-b'), (h) => h === null, 'Кеш удалённого текущего чата не стёрт')
+  await poll(async () => idb(pc.page, 'readMedia', 'chat-b', MEDIA_KEY), (v) => v === null, 'Медиа удалённого текущего чата не стёрто')
+  const stateC = await waitFor(pc.page, (st) => st.sessions.map((s) => s.id).join(',') === 'chat-c', null, 'Список после второго resync неверен')
+  assert.ok(!stateC.views['chat-b'], 'Views удалённого чата не очищены')
+
+  // ---------- 14. Настройки кеша: выключение, включение, ручная очистка ----------
+  const simD = createSim()
+  const pd = await newTestPage(browser, simD)
+  contexts.push(pd.ctx)
+  await pd.page.goto(`${origin}/__device_cache_test`)
+  await login(pd.page)
+  await waitFor(pd.page, (st) => st.sessions.length === 2, null, 'Для теста настроек список не загрузился')
+  await poll(async () => pd.page.evaluate(() => localStorage.getItem('chatCache:boot:v1')), (v) => !!v, 'boot-снимок не записан в localStorage')
+  const storageKeys = () => pd.page.evaluate(() => ({
+    boot: localStorage.getItem('chatCache:boot:v1'),
+    scope: localStorage.getItem('chatCache:scope:v1'),
+    settings: localStorage.getItem('chatCache:settings:v1'),
+  }))
+  assert.strictEqual((await storageKeys()).scope, 'scope-A', 'Scope входа не привязан к хранилищу')
+  await pd.page.evaluate(async () => {
+    const cache = await import('/src/lib/chat-cache.ts')
+    await cache.updateCacheSettings({ enabled: false })
+  })
+  const afterOff = await storageKeys()
+  assert.strictEqual(afterOff.boot, null, 'Выключение кеша не стёрло boot из localStorage')
+  assert.strictEqual(afterOff.scope, null, 'Выключение кеша не стёрло scope из localStorage')
+  assert.notStrictEqual(afterOff.settings, null, 'Выключение кеша потеряло сами настройки')
+  await waitFor(pd.page, (st) => st.auth === 'in' && st.sessions.length === 2, null, 'Выключение кеша сломало авторизацию')
+  // повторное включение возвращает привязку scope текущего входа
+  await pd.page.evaluate(async () => {
+    const cache = await import('/src/lib/chat-cache.ts')
+    await cache.updateCacheSettings({ enabled: true })
+  })
+  await poll(async () => pd.page.evaluate(() => localStorage.getItem('chatCache:scope:v1')), (v) => v === 'scope-A',
+    'Повторное включение не вернуло scope')
+  // при включённом кеше записи снова проходят: ручная очистка обязана стереть их под ноль
+  await pd.page.evaluate(async () => {
+    const cache = await import('/src/lib/chat-cache.ts')
+    await cache.writeList({ version: 'after-enable', sessions: [] })
+  })
+  await poll(async () => (await idb(pd.page, 'cacheStats')).bytes > 0, Boolean, 'Повторное включение не восстановило запись на диск')
+  // ручная очистка: данных нет, boot стёрт, вход цела
+  await pd.page.evaluate(async () => {
+    const cache = await import('/src/lib/chat-cache.ts')
+    await cache.clearCache()
+  })
+  await poll(async () => {
+    const stats = await idb(pd.page, 'cacheStats')
+    return { bytes: stats.bytes, boot: await pd.page.evaluate(() => localStorage.getItem('chatCache:boot:v1')) }
+  }, (v) => v.bytes === 0 && v.boot === null, 'Ручная очистка не освободила данные')
+  // выход и повторный вход с выключенным кешем: обычный список, диска не касаются
+  await storeCall(pd.page, 'logout')
+  await waitFor(pd.page, (st) => st.auth === 'out', null, 'Выход не состоялся')
+  await pd.page.evaluate(async () => {
+    const cache = await import('/src/lib/chat-cache.ts')
+    await cache.updateCacheSettings({ enabled: false })
+  })
+  await login(pd.page)
+  await waitFor(pd.page, (st) => st.sessions.length === 2, null, 'Повторный вход с выключенным кешем не загрузил список')
+  const statsD = await idb(pd.page, 'cacheStats')
+  assert.strictEqual(statsD.available, true)
+  assert.strictEqual(statsD.bytes, 0, 'При выключенном кеше данные остались на диске')
+  assert.strictEqual(await idb(pd.page, 'readList'), null, 'При выключенном кеше список читается с диска')
+  assert.strictEqual(await pd.page.evaluate(() => localStorage.getItem('chatCache:scope:v1')), null,
+    'При выключенном кеше scope сохранился в localStorage')
+  const lastSessD = [...simD.apiCalls].reverse().find((c) => c.path === '/api/sessions')
+  assert.ok(lastSessD && lastSessD.search === '', `Вход с выключенным кешем пошёл не обычным списком (query: ${lastSessD?.search})`)
+
+  // ---------- 15. Web: медленный /me при сохранённом scope; выход и поздний ответ вход не возвращают ----------
+  const simE = createSim()
+  simE.holdMe = true
+  simE.meGate = new Promise((res) => { simE.meRelease = res })
+  const pe = await newTestPage(browser, simE, { web: true, presetScope: 'scope-A' })
+  contexts.push(pe.ctx)
+  await pe.page.goto(`${origin}/__device_cache_test`)
+  // проверка входа запущена, /me держится шлюзом: выходим, не дожидаясь ответа сервера
+  await pe.page.evaluate(async () => {
+    const store = await import('/src/store.ts')
+    window.__meCheck = store.checkAuth() // обещание ждём только после выхода: /me ответит позже
+  })
+  await poll(async () => simE.apiCalls.some((c) => c.path === '/api/auth/me'), Boolean, '/me не был запрошен')
+  await storeCall(pe.page, 'logout')
+  await waitFor(pe.page, (st) => st.auth === 'out', null, 'Выход до ответа /me не состоялся')
+  assert.strictEqual(await pe.page.evaluate(() => localStorage.getItem('chatCache:boot:v1')), null, 'Выход оставил boot-снимок в localStorage')
+  assert.strictEqual(await pe.page.evaluate(() => localStorage.getItem('chatCache:signal:v1')), null, 'Выход оставил межвкладочный сигнал в localStorage')
+  simE.meRelease()
+  await pe.page.evaluate(() => window.__meCheck) // проверка входа завершилась вместе с поздним ответом
+  const stE = await stateSummary(pe.page)
+  assert.strictEqual(stE.auth, 'out', 'Поздний /me восстановил вход после выхода')
+  assert.deepStrictEqual(stE.sessions, [], 'После позднего /me сессии снова появились')
+  assert.deepStrictEqual(stE.views, {}, 'После позднего /me views снова появились')
+  assert.strictEqual(await pe.page.evaluate(() => localStorage.getItem('chatCache:scope:v1')), null,
+    'Поздний /me вернул сохранённый scope входа')
+
+  // ---------- 16. Web без сети: событие online повторяет /me и список, догружает открытую историю ----------
+  const simF = createSim()
+  simF.histories['chat-a'] = { version: 'hA1', previous: '', items: [text('t1', 'История первого чата')] }
+  const pf = await newTestPage(browser, simF, { web: true })
+  contexts.push(pf.ctx)
+  // Хеш с открытым чатом: офлайн-перезапуск обязана показать локальную историю по нему
+  await pf.page.goto(`${origin}/__device_cache_test#/s/chat-a`)
+  await login(pf.page)
+  await waitFor(pf.page, (st) => st.sessions.length === 2, null, 'В web-режиме список не загрузился')
+  await poll(async () => simF.helloCount, (n) => n >= 1, 'В web-режиме hello не пришёл при соединении')
+  assert.strictEqual(simF.helloCount, 1, 'В web-режиме hello должен прийти ровно один раз и сразу при соединении')
+  assert.strictEqual(simF.wsOps.filter((m) => m.op === 'auth').length, 0, 'В web-режиме WS-авторизация не нужна')
+  await storeCall(pf.page, 'select', 'chat-a')
+  await waitFor(pf.page, (st) => !!st.views['chat-a']?.loaded, null, 'Открытая история в web-режиме не загрузилась')
+  const histF = await waitIdb(pf.page, 'readHistory', ['chat-a'], 'История web-чата не записана')
+  assert.strictEqual(histF.version, 'hA1')
+  // сеть падает: API обрываются, sockets не устанавливаются; офлайн-перезапуск показывает локальную копию
+  simF.offline = true
+  simF.lastSocket?.close()
+  await waitFor(pf.page, (st) => st.conn !== 'online', null, 'Потеря соединения не отражена в состоянии')
+  const callsOffline = simF.apiCalls.length
+  await pf.page.reload()
+  await pf.page.evaluate(async () => {
+    const store = await import('/src/store.ts')
+    store.checkAuth() // офлайн-старт: /me отобьётся, вход останется сохранённым
+  })
+  await waitFor(pf.page, (st) => st.sessions.length === 2, null, 'Офлайн-старт не показал сохранённый список')
+  await waitFor(pf.page, (st) => (st.views['chat-a']?.items ?? []).some((i) => i.id === 't1'), null,
+    'Офлайн-старт не показал текст истории открытого чата по хешу')
+  await poll(async () => simF.apiCalls.length > callsOffline, Boolean, 'Офлайн-запросы не происходили')
+  assert.ok(simF.apiCalls.slice(callsOffline).some((c) => !c.done), 'Отключённая сеть не отбила ни один запрос')
+  // период backoff-повторов офлайн-фазы: ни одного нового соединения с сокетом быть не должно
+  const acceptsOffline = simF.wsAccepts
+  await sleep(1200)
+  assert.strictEqual(simF.wsAccepts, acceptsOffline, 'В период обрыва WebSocket всё-таки соединялся')
+  // возврат сети: событие online повторяет /me, затем список с since=list-v1 и открытую историю
+  simF.offline = false
+  simF.deltas = [{ version: 'list-v2', changed: [sess('chat-d', 'Четвёртый чат')], removed: [] }]
+  simF.sessions = [...simF.sessions, sess('chat-d', 'Четвёртый чат')]
+  simF.overrides['chat-a'] = (m) => ({
+    ...snapshot('chat-a', null, {
+      baseCount: typeof m.cache?.count === 'number' ? m.cache.count : 0,
+      baseVersion: typeof m.cache?.version === 'string' ? m.cache.version : '',
+      version: 'hA2', previous: 'hA1', tokens: {}, permissionIds: {},
+    }),
+    items: [text('net-item', 'Сообщение, пришедшее после возврата сети')],
+  })
+  const meBefore16 = simF.apiCalls.filter((c) => c.path === '/api/auth/me').length
+  const sinceBefore16 = simF.apiCalls.filter((c) => c.path === '/api/sessions' && c.search.includes('since=list-v1')).length
+  await pf.page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await poll(async () => simF.apiCalls.filter((c) => c.path === '/api/auth/me').length > meBefore16, Boolean,
+    'После возврата сети /me не повторялся', 25000)
+  await poll(async () => simF.apiCalls.filter((c) => c.path === '/api/sessions' && c.search.includes('since=list-v1')).length > sinceBefore16, Boolean,
+    'После возврата сети список не повторялся с since=list-v1', 25000)
+  await waitFor(pf.page, (st) => st.sessions.map((s) => s.id).includes('chat-d'), null, 'Список после возврата сети не обновился')
+  await waitFor(pf.page, (st) => (st.views['chat-a']?.items ?? []).some((i) => i.id === 'net-item'), null,
+    'Открытая история после возврата сети не обновилась')
+  await waitFor(pf.page, (st) => st.conn === 'online', null, 'Соединение после возврата сети не восстановлено')
+
+  // ---------- 17. Завершённый фоновый чат обновляется без смены экрана ----------
+  const simG = createSim()
+  const pg = await newTestPage(browser, simG)
+  contexts.push(pg.ctx)
+  await pg.page.goto(`${origin}/__device_cache_test`)
+  await login(pg.page)
+  await waitFor(pg.page, (st) => st.sessions.length === 2, null, 'Для фонового обновления список не загрузился')
+  await storeCall(pg.page, 'select', 'chat-a')
+  await poll(async () => idb(pg.page, 'readHistory', 'chat-a'), (h) => h && h.version === 'hA1', 'База chat-a не записана')
+  await storeCall(pg.page, 'select', 'chat-b')
+  await waitFor(pg.page, (st) => !!st.views['chat-b']?.loaded, null, 'Фоновым стал не тот чат')
+  simG.overrides['chat-a'] = (m) => ({
+    ...snapshot('chat-a', null, {
+      baseCount: typeof m.cache?.count === 'number' ? m.cache.count : 0,
+      baseVersion: typeof m.cache?.version === 'string' ? m.cache.version : '',
+      version: 'gA2', previous: 'hA1', tokens: {}, permissionIds: {},
+    }),
+    items: [text('bg-item', 'Сообщение завершившегося фонового чата')],
+  })
+  const opsBefore17 = simG.wsOps.length
+  await sendWs(simG, { type: 'status', sid: 'chat-a', running: false })
+  // slice делается внутри каждого опроса: фиксированный срез сразу после status всегда пуст
+  await poll(() => simG.wsOps.slice(opsBefore17).find((m) => m.op === 'subscribe' && m.sid === 'chat-a' && m.cache && m.cache.count > 0) ?? null,
+    (v) => v !== null, 'Завершение фонового чата не вызвало subscribe с префиксом')
+  await poll(() => simG.wsOps.slice(opsBefore17).find((m) => m.op === 'unsubscribe' && m.sid === 'chat-a') ?? null,
+    (v) => v !== null, 'Фоновая подписка не закрыта после обновления')
+  await poll(async () => idb(pg.page, 'readHistory', 'chat-a'), (h) => h && h.version === 'gA2',
+    'Фоновый снимок не обновил IndexedDB')
+  assert.strictEqual((await stateSummary(pg.page)).current, 'chat-b', 'Экран сменился на фоновый чат')
+
+  // ---------- 18. Вторая вкладка: выход в одной гасит вход другой, черновики целы ----------
+  const simH = createSim()
+  const t1 = await newTestPage(browser, simH)
+  contexts.push(t1.ctx)
+  const t2 = await newTestPage(browser, simH, { ctx: t1.ctx })
+  await t1.page.goto(`${origin}/__device_cache_test`)
+  await t2.page.goto(`${origin}/__device_cache_test`)
+  await login(t1.page)
+  await login(t2.page)
+  await waitFor(t1.page, (st) => st.sessions.length === 2, null, 'Основная вкладка не вошла')
+  await waitFor(t2.page, (st) => st.sessions.length === 2, null, 'Вторая вкладка не вошла')
+  await poll(async () => t2.page.evaluate(() => localStorage.getItem('chatCache:boot:v1')), (v) => !!v,
+    'boot-снимок второй вкладки не записан в localStorage')
+  // Черновик задаём прямо в store второй вкладки: newSession трогает сервер, тест изолированнее
+  await t2.page.evaluate(async () => {
+    const store = await import('/src/store.ts')
+    store.useStore.setState({ drafts: { 'draft-tab': { cwd: 'D:/Projects/Test', title: 'Черновик второй вкладки', updated: Date.now() } } })
+  })
+  await storeCall(t1.page, 'logout')
+  await waitFor(t2.page, (st) => st.auth === 'out', null, 'Вторая вкладка не увидела выход из соседней')
+  assert.strictEqual(await t2.page.evaluate(() => localStorage.getItem('chatCache:boot:v1')), null, 'Межвкладочный выход не стёр boot')
+  assert.strictEqual(await t2.page.evaluate(() => localStorage.getItem('chatCache:scope:v1')), null, 'Межвкладочный выход не стёр scope')
+  const draftsH = await t2.page.evaluate(async () => Object.keys((await import('/src/store.ts')).useStore.getState().drafts))
+  assert.deepStrictEqual(draftsH, ['draft-tab'], 'Черновик второй вкладки потерян при межвкладочном выходе')
+  assert.strictEqual((await stateSummary(t2.page)).sessions.length, 0, 'Сессии второй вкладки не очищены при межвкладочном выходе')
+
   // ---------- финальные проверки ----------
   const allowedOps = new Set(['auth', 'subscribe', 'unsubscribe', 'ping', 'chat_media'])
-  for (const s of [sim, sim8, sim9]) {
+  for (const s of [sim, sim8, sim9, simA, simC, simD, simE, simF, simG, simH]) {
     for (const m of s.wsOps) assert.ok(allowedOps.has(m.op), `Недопустимая WS-операция: ${m.op}`)
     assert.deepStrictEqual(s.unexpected, [], `Неожиданные запросы: ${JSON.stringify(s.unexpected)}`)
   }
-  for (const [name, p] of [['основной', main], ['старый сервер', oldPage], ['без IDB', ndbPage]]) {
+  for (const [name, p] of [['основной', main], ['старый сервер', oldPage], ['без IDB', ndbPage],
+    ['опасный id', pa], ['ресинк', pc], ['настройки кеша', pd], ['медленный /me', pe], ['возврат сети', pf],
+    ['фоновый чат', pg], ['вторая вкладка', t1], ['вторая вкладка 2', t2]]) {
     assert.deepStrictEqual(p.errors, [], `Ошибки страницы (${name}): ${p.errors.join(', ')}`)
     assert.deepStrictEqual(p.external, [], `Внешние запросы (${name}): ${JSON.stringify(p.external)}`)
   }
