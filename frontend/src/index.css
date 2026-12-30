@@ -598,7 +598,7 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   .composer {
     --composer-tint: #101012;
     --composer-opacity: 46%;
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 2px 4px;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 3px;
     border: 1px solid rgb(255 255 255 / .10);
     border-radius: min(calc(26px * var(--radius-scale, 1)), var(--radius-pill, 26px));
     background: color-mix(in srgb, var(--composer-tint) var(--composer-opacity), transparent);
@@ -637,8 +637,12 @@ input, textarea, [contenteditable='true'] { caret-color: var(--color-accent); }
   .composer-send { grid-column: 3; align-self: end; }
   .app-tool-rail { position: fixed; inset: 0 0 0 auto; z-index: 40; width: min(245px, 80vw); align-items: stretch; padding: max(8px, var(--sat)) max(8px, var(--sar)) max(8px, var(--sab)) 8px; overflow-y: auto; overscroll-behavior: contain; translate: 100% 0; visibility: hidden; transition: translate .2s, visibility 0s .2s; }
   .app-tool-rail[data-open] { visibility: visible; translate: 0 0; transition-delay: 0s; }
-  .app-tool-rail .workspace-tool { width: 100%; min-height: 44px; flex-shrink: 0; justify-content: flex-start; gap: 12px; padding: 0 10px; }
-  .app-tool-rail .workspace-tool-label { position: static; opacity: 1; background: transparent; padding: 0; border: 0; box-shadow: none; }
+  .app-tool-rail .workspace-tool { width: 100%; min-height: 44px; height: auto; flex-shrink: 0; justify-content: flex-start; gap: 12px; padding: 0 10px; }
+  /* Строка с длинным именем не должна сжимать иконку. */
+  .app-tool-rail .workspace-tool > svg { flex-shrink: 0; }
+  .app-tool-rail .workspace-tool-label { position: static; opacity: 1; background: transparent; padding: 0; border: 0; box-shadow: none; min-width: 0; overflow-wrap: anywhere; }
+  /* Точка — часть строки кнопки: по центру по вертикали (flex кнопки), прижата к правому краю. */
+  .app-tool-rail .workspace-tool-dot { position: static; order: 1; margin-left: auto; flex-shrink: 0; }
   .app-tool-panel { right: 0; padding-right: var(--sar); }
 }
 
@@ -652,7 +656,7 @@ html:has([data-page-scroll]), body:has([data-page-scroll]),
 .app-main:has(> [data-page-scroll]) { container-type: normal; }
 [data-page-scroll] {
   --chat-gap: max(8px, var(--sab));
-  --chat-lift: max(0px, 100dvh - var(--chat-view-bottom, 100dvh));
+  --chat-lift: max(0px, 100dvh - var(--chat-rest-bottom, 100dvh));
   height: auto;
   min-height: 100dvh;
 }

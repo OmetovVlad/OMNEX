@@ -74,7 +74,8 @@ try {
     const stream = (ms) => page.evaluate((ms) => new Promise((done) => {
       let n = 0
       const t = setInterval(() => window.__stream(`\n\nСтрока потока ${n++}: ещё немного текста ответа.`), 40)
-      setTimeout(() => { clearInterval(t); done() }, ms)
+      // два кадра запаса: последний React-апдейт и ResizeObserver успеют отработать до замеров
+      setTimeout(() => { clearInterval(t); requestAnimationFrame(() => requestAnimationFrame(done)) }, ms)
     }), ms)
     // ждём, пока лента докатится по инерции
     const settle = async () => {
@@ -162,6 +163,60 @@ try {
     await page.waitForTimeout(300)
     await stream(500)
     check((await pos()).gap < 4, `после отправки сообщения лента не у низа (gap ${(await pos()).gap})`)
+
+    // 7. Ветка страницы (эмуляция Safari) с открытой клавиатурой: плавный сдвиг видимой
+    // области при чтении не должен менять нижний отступ и высоту документа, обрезать
+    // scrollTop и возвращать пользователя к низу ленты
+    if (pageScroll) {
+      const field = page.locator('.composer textarea')
+      await field.focus()
+      await page.evaluate(() => {
+        Object.defineProperties(visualViewport, {
+          height: { configurable: true, value: 430 },
+          offsetTop: { configurable: true, value: 0 },
+        })
+        visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await page.locator('.composer-dock.keyboard-open').waitFor()
+      // стабилизация у нижней границы: лента докатана до конца
+      await page.waitForFunction(() => {
+        const doc = document.scrollingElement
+        return scrollY > 0 && doc.scrollHeight - scrollY - doc.clientHeight < 2
+      })
+      await settle()
+      // небольшой жест чтения вверх и явная позиция в 80 px от низа: слежение уже выключено
+      await scrollUp(60)
+      await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 80 })
+      const placed = await pos()
+      check(Math.abs(placed.gap - 80) <= 1, `не удалось встать на 80 px от низа перед серией (gap ${placed.gap})`)
+      // серия кадров: плавный сдвиг offsetTop при неизменной высоте видимой области
+      const drift = await page.evaluate(async (offsets) => {
+        const doc = document.scrollingElement
+        const startHeight = doc.scrollHeight, startTop = doc.scrollTop
+        let maxHeightDrift = 0, maxTopDrift = 0
+        for (const offset of offsets) {
+          Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, value: offset })
+          visualViewport.dispatchEvent(new Event('scroll'))
+          await new Promise(done => requestAnimationFrame(() => done()))
+          maxHeightDrift = Math.max(maxHeightDrift, Math.abs(doc.scrollHeight - startHeight))
+          maxTopDrift = Math.max(maxTopDrift, Math.abs(doc.scrollTop - startTop))
+        }
+        return { startTop, maxHeightDrift, maxTopDrift }
+      }, [40, 110, 180, 120, 40, 0])
+      check(drift.maxHeightDrift <= 1, `сдвиг видимой области при клавиатуре меняет высоту документа (отклонение до ${drift.maxHeightDrift}px)`)
+      check(drift.maxTopDrift <= 1, `сдвиг видимой области при клавиатуре двигает scrollTop (отклонение до ${drift.maxTopDrift}px)`)
+      await settle()
+      check(Math.abs((await pos()).top - drift.startTop) < 2, `позиция не сохранилась после серии сдвигов: ${drift.startTop} → ${(await pos()).top}`)
+      await stream(400)
+      const glued = await pos()
+      check(Math.abs(glued.top - drift.startTop) < 2, `лента прилипла к низу во время потока: ${drift.startTop} → ${glued.top}`)
+      await page.evaluate(() => {
+        delete visualViewport.height
+        delete visualViewport.offsetTop
+        visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await field.blur()
+    }
 
     check(errors.length === 0, `ошибки страницы: ${errors.join('; ')}`)
     } catch (e) {
